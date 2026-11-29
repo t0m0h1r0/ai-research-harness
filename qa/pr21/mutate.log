@@ -1,0 +1,17 @@
+killed   no roles -> exit 0
+killed   registry errors -> exit 0
+killed   missing sessions dir silent
+killed   pid missing treated alive
+killed   file name (pid) in output
+killed   free text copied (token)
+killed   free text copied (version)
+killed   free text copied (model)
+killed   free text copied (timestamp)
+killed   existing file mode kept
+killed   busy without time silent
+killed   4': stale records ignored after an error
+SURVIVED 4': unreadable time silent
+SURVIVED 4': stale only for rate limit, not other API errors
+killed   raw timestamp: dead process, user record
+SURVIVED raw timestamp: dead process, normal answer
+SURVIVED (control: no-op, must survive)

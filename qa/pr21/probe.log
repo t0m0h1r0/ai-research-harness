@@ -1,0 +1,11 @@
+rate limit, then user record 7200 s ago, busy              running      attention=False
+rate limit, then user record 7201 s ago, busy              running      attention=True
+rate limit, then user record 86400 s ago, busy             running      attention=True
+rate limit, then user record with no readable time         running      attention=True
+rate limit is last, busy updated 1 min ago, error 1 day old running      attention=True
+other API error, then user record 7200 s ago, busy         running      attention=False
+other API error, then user record 7201 s ago, busy         running      attention=True
+other API error, then user record 86400 s ago, busy        running      attention=True
+other API error, then user record with no readable time    running      attention=True
+other API error is last, busy updated 1 min ago, error 1 day old running      attention=True
+rate limit, user record in the future (+1 h)               running      attention=False
