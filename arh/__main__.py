@@ -1,5 +1,8 @@
 """arh：ai-research-harness の操作の入口（標準ライブラリだけ）。
 
+  python3 -m arh config-check <profile.toml> [--local local.toml]
+  python3 -m arh doctor [--profile <profile.toml>] [--local …] [--json] [--offline]
+  python3 -m arh queue --profile <profile.toml> [--local …] [--no-sessions] [--state FILE]
   python3 -m arh sessions [--claude-home DIR] [--roles a,b] [--map FILE]
                           [--include-ids] [--output FILE] [--now ISO]
 
@@ -18,7 +21,7 @@ import os
 import sys
 import time
 
-from . import sessionstate
+from . import config, doctor, queue, sessionstate
 
 
 def _duration(text: str) -> float | None:
@@ -54,12 +57,18 @@ def cmd_sessions(a: argparse.Namespace) -> int:
         now = t
     roles = [r.strip().lower() for r in a.roles.split(",")] if a.roles else None
     explicit = _load_map(a.map) if a.map else None
+    named = None
     stale = _duration(a.stale)
     if stale is None:
         print("--stale の形が読めない（例 2h、90min）", file=sys.stderr)
         return 2
+    if a.profile:
+        cfg = config.load(a.profile, a.local)
+        roles = roles or sorted(cfg["roles"])
+        named = {r: {"session_name": v["session_name"]} for r, v in cfg["roles"].items() if "session_name" in v}
     results, errors = sessionstate.detect(os.path.expanduser(a.claude_home), now, roles,
-                                          explicit=explicit, stale=stale)
+                                          explicit=explicit, stale=stale,
+                                          overrides=named if explicit is None else None)
     problems = list(errors)
     if not results:
         problems.append("役割が 1 つも見つからない（--roles か --map で期待する役割を指定する）")
@@ -83,21 +92,102 @@ def cmd_sessions(a: argparse.Namespace) -> int:
     return 3 if doc["needs_attention"] else 0
 
 
+def cmd_config_check(a: argparse.Namespace) -> int:
+    try:
+        d = config.load(a.profile, a.local)
+    except config.ConfigError as e:
+        for line in e.errors:
+            print(f"誤り: {line}", file=sys.stderr)
+        return 1
+    for k in config.unpinned(d):
+        print(f"未固定: {k}")
+    print(f"正しい: 役割 {', '.join(sorted(d['roles']))}")
+    return 0
+
+
+def cmd_doctor(a: argparse.Namespace) -> int:
+    checks = doctor.run_all(a.profile, a.local, claude_home=a.claude_home, network=not a.offline)
+    summ = doctor.summary(checks)
+    if a.json:
+        print(json.dumps({**summ, "checks": [c.to_dict() for c in checks]}, ensure_ascii=False, indent=2))
+    else:
+        for c in checks:
+            print(f"{c.result:8} {c.name:28} {c.detail}")
+        print(f"結果：{'合格の前提を満たす' if summ['ok'] else '満たさない'} {summ['counts']}")
+    return 0 if summ["ok"] else 1
+def cmd_queue(a: argparse.Namespace) -> int:
+    cfg = config.load(a.profile, a.local)
+    if a.fixture_dir:
+        def fetch(key, url):
+            path = os.path.join(a.fixture_dir, f"{key}.jsonl")
+            if not os.path.exists(path):
+                return queue.RepoRead(False, error="試験のデータが無い")
+            with open(path, encoding="utf-8") as f:
+                return queue.parse_lines(key, f.read())
+    else:
+        fetch = queue.fetch_gh
+    reads = queue.read_all(cfg, fetch)
+    sessions = None
+    if not a.no_sessions:
+        now = time.time()
+        named = {r: {"session_name": v["session_name"]} for r, v in cfg["roles"].items() if "session_name" in v}
+        results, _ = sessionstate.detect(os.path.expanduser(a.claude_home), now, sorted(cfg["roles"]),
+                                         overrides=named or None)
+        sessions = {r.role: r.to_dict() for r in results}
+    state = None
+    if a.state:
+        try:
+            with open(a.state, encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            state = {"roles": {r: {"last_run": "invalid"} for r in cfg["roles"]}}  # 読めない記録 = 全て不明
+    now = time.time()
+    doc = {"checked_at": sessionstate._iso(now), "dry_run": True,
+           **queue.judge(cfg, reads, sessions, now=now, state=state)}
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="arh")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sessions", help="役割のセッションの状態（読み取りだけ）")
     s.add_argument("--claude-home", default="~/.claude")
     s.add_argument("--roles", help="対象の役割（例 a,c,e）。省略時は見つかった全て")
+    s.add_argument("--profile", help="設定のプロファイル（役割の一覧と session_name を読む）")
+    s.add_argument("--local", help="プロファイルに重ねるローカルの上書き")
     s.add_argument("--map", help="役割とセッションの対応の TOML（[roles.<r>] session_name か session_id）")
     s.add_argument("--include-ids", action="store_true", help="セッションの ID と PID を出す（共有しない出力だけに）")
     s.add_argument("--output", help="出力のファイル（0600 で作る）")
     s.add_argument("--now", help="判定の時刻（試験用。ISO 8601）")
     s.add_argument("--stale", default="2h", help="停滞を要対応にする経過の時間（既定 2h）")
     s.set_defaults(func=cmd_sessions)
+    c = sub.add_parser("config-check", help="設定（プロファイル＋ローカルの上書き）の検証")
+    c.add_argument("profile")
+    c.add_argument("--local", help="ローカルの上書き（リポジトリの外）")
+    c.set_defaults(func=cmd_config_check)
+    dr = sub.add_parser("doctor", help="前提の検査（読み取りだけ）")
+    dr.add_argument("--profile")
+    dr.add_argument("--local")
+    dr.add_argument("--claude-home", default="~/.claude")
+    dr.add_argument("--json", action="store_true")
+    dr.add_argument("--offline", action="store_true", help="GitHub への問い合わせをしない")
+    dr.set_defaults(func=cmd_doctor)
+    q = sub.add_parser("queue", help="GitHub のキューから、役割ごとに起こすべきかを出す（読み取りだけ・dry-run）")
+    q.add_argument("--profile", required=True)
+    q.add_argument("--local")
+    q.add_argument("--no-sessions", action="store_true",
+                   help="セッションの状態を見ない（試験用。全ての役割が不明 = 起こさない）")
+    q.add_argument("--state", help="前回の実行の記録（JSON。読むだけ。無ければ初回として扱う）")
+    q.add_argument("--claude-home", default="~/.claude")
+    q.add_argument("--fixture-dir", help="GitHub の代わりに <repo のキー>.jsonl を読む（試験用）")
+    q.set_defaults(func=cmd_queue)
     a = p.parse_args(argv)
     try:
         return a.func(a)
+    except config.ConfigError as e:
+        print("arh: 設定の誤り\n" + str(e), file=sys.stderr)
+        return 2
     except (OSError, ValueError) as e:
         print(f"arh: {e}", file=sys.stderr)
         return 2

@@ -397,6 +397,13 @@ def classify(role: str, entry: RegistryEntry | None, records: list[dict] | None,
         if (entry.status == "busy" and su is not None and err_t is not None and su > err_t
                 and (last_asst_idx < len(records) - 1 or now - su <= stale)):
             res.state, res.reason = RUNNING, "誤りの後に、登録が busy に更新されている（再開済み）"
+            # 規則 6 と同じ停滞の検査（C の軽微 1・E の Minor 3：busy のまま記録が進まない場合を見逃さない）
+            if age is None:
+                res.attention = True
+                res.reason += "（最後の記録の時刻を読めない）"
+            elif age > stale:
+                res.attention = True
+                res.reason += f"（最後の記録から {int(age // 60)} 分、更新が無い）"
             return res
         if _is_rate_limit(err):
             # 最後の正常の応答より後の、連続した利用枠の誤りの最初を停止の時刻とする
@@ -460,11 +467,27 @@ def classify(role: str, entry: RegistryEntry | None, records: list[dict] | None,
 DEFAULT_NAME_PATTERN = r"^\[(?P<role>[A-Za-z])"
 
 
+def _select(entries: Iterable[RegistryEntry], sel: dict[str, str]) -> list[RegistryEntry]:
+    return [e for e in entries
+            if (sel.get("session_id") and e.session_id == sel["session_id"])
+            or (sel.get("session_name") and e.name == sel["session_name"])]
+
+
 def assign_roles(entries: Iterable[RegistryEntry], name_pattern: str = DEFAULT_NAME_PATTERN,
-                 explicit: dict[str, dict[str, str]] | None = None
+                 explicit: dict[str, dict[str, str]] | None = None,
+                 overrides: dict[str, dict[str, str]] | None = None
                  ) -> dict[str, list[RegistryEntry]]:
-    """役割 → 登録の一覧。explicit は {役割: {"session_name": …} か {"session_id": …}}。"""
+    """役割 → 登録の一覧。
+    explicit：{役割: {"session_name": …} か {"session_id": …}}。その役割だけを対応づける（--map）。
+    overrides：一部の役割だけの指定（プロファイルの session_name）。指定の無い役割は名前の型で対応づける。"""
+    entries = list(entries)
     out: dict[str, list[RegistryEntry]] = {}
+    if overrides:
+        claimed = {id(e) for sel in overrides.values() for e in _select(entries, sel)}
+        base = assign_roles([e for e in entries if id(e) not in claimed], name_pattern)
+        for role, sel in overrides.items():
+            base[role] = _select(entries, sel)
+        return base
     if explicit:
         for role, sel in explicit.items():
             out[role] = [e for e in entries
@@ -482,9 +505,10 @@ def assign_roles(entries: Iterable[RegistryEntry], name_pattern: str = DEFAULT_N
 def detect(claude_home: str, now: float, roles: list[str] | None = None,
            name_pattern: str = DEFAULT_NAME_PATTERN,
            explicit: dict[str, dict[str, str]] | None = None,
-           stale: float = DEFAULT_STALE) -> tuple[list[Result], list[str]]:
+           stale: float = DEFAULT_STALE,
+           overrides: dict[str, dict[str, str]] | None = None) -> tuple[list[Result], list[str]]:
     entries, errors = load_registry(claude_home)
-    by_role = assign_roles(entries, name_pattern, explicit)
+    by_role = assign_roles(entries, name_pattern, explicit, overrides)
     wanted = roles if roles is not None else sorted(by_role)
     results = []
     for role in wanted:

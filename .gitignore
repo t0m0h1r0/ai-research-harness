@@ -8,3 +8,6 @@
 __pycache__/
 *.pyc
 /local/
+
+# ホストのローカルの上書き（実際のパス・セッションの名前）
+profiles/*/local.toml

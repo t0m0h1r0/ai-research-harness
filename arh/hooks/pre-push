@@ -1,0 +1,10 @@
+#!/bin/sh
+# 漏えいの検査の pre-push のフックのひな形（#17）。デプロイが役割のクローンの .git/hooks/pre-push に置く。
+# ARH_LEAKCHECK は道具の絶対の場所（検査される側のリポジトリの外。デプロイが書き込む）。
+# -I：カレントのディレクトリ・PYTHONPATH を読み込みの経路に入れない（対象のリポジトリが道具を差し替えられない）。
+ARH_LEAKCHECK="${ARH_LEAKCHECK:-/opt/arh/arh/leakcheck.py}"
+if [ ! -r "$ARH_LEAKCHECK" ]; then
+  echo '{"mode": "pre-push", "error": "漏えいの検査の道具が見つからない（検査できない）"}' >&2
+  exit 2
+fi
+exec python3 -I "$ARH_LEAKCHECK" --repo "$(git rev-parse --show-toplevel)" pre-push
