@@ -1,0 +1,23 @@
+kill points 193 | rerun failed or differs from an uninterrupted deploy: 0
+== another umask (same inputs)
+umask 0o22: modes differing from the umask 022 tree: 0 {}
+umask 0o77: modes differing from the umask 022 tree: 0 {}
+umask 0o2: modes differing from the umask 022 tree: 0 {}
+=== abnormal
+== two roles with the same work directory / a work directory that is not a plain name
+roles a and c share workdir                  first: uncaught ConfigError   second: uncaught ConfigError | created outside the prefix: -
+workdir = '.' (the root itself)              first: uncaught ConfigError   second: uncaught ConfigError | created outside the prefix: -
+workdir = ''                                 first: uncaught ConfigError   second: uncaught ConfigError | created outside the prefix: -
+workdir = 'a/../b' (another role's)          first: uncaught ConfigError   second: uncaught ConfigError | created outside the prefix: -
+deploy.state = deploy.root                   first: uncaught ConfigError   second: uncaught ConfigError | created outside the prefix: -
+deploy.root climbs out with ..               first: uncaught ConfigError   second: uncaught ConfigError | created outside the prefix: -
+== registry
+live session without cwd                     stopped at prefix
+pid = 10**30                                 stopped at prefix
+== absolute paths in the report (the doc says the report has none)
+a file appears after inspect                 stopped at apply | problems contain the absolute prefix: False
+disk full during apply                       exit 1 | JSON report printed: True | absolute prefix in output: False
+== more overlaps
+deploy.root = '//srv/arh/x', state inside it first: completed              | something written: True
+deploy.root inside role a's home             first: stopped at plan        | something written: False
+deploy.root = '/'                            first: uncaught ConfigError   | something written: False

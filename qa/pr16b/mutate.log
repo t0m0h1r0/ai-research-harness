@@ -1,0 +1,25 @@
+killed   preflight failures ignored
+killed   preflight: UNKNOWN passes
+killed   prefix problems ignored
+killed   conflicts ignored
+killed   different content = same
+killed   file creation overwrites
+SURVIVED no fsync
+killed   live temp removed
+killed   verify mismatch ignored
+killed   NOT RUN / MISSING count as pass
+SURVIVED ready despite unimplemented stages
+killed   killall allowed
+SURVIVED prefix / allowed
+killed   prefix containing home allowed
+SURVIVED plan conflicts ignored
+killed   plan duplicates ignored
+killed   role dir containment ignored
+SURVIVED outside-prefix plan items allowed
+killed   config: shared workdir allowed
+killed   config: any workdir
+killed   config: deploy places may overlap
+SURVIVED config: relative / .. allowed
+killed   session without cwd ignored
+killed   parent mode changed
+SURVIVED (control: no-op, must survive)
