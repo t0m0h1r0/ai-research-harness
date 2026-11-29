@@ -1,0 +1,26 @@
+Ran 293 tests in 9.914s
+
+OK
+model in this profile for role a: claude-opus-5-5
+== 1. output of an unexpected shape (hold expected whenever the run can not be verified)
+control: normal                                      end_reason=completed problems=0            hold=False record=ended
+rate limit with resetsAt in milliseconds             end_reason=rate_limited problems=0         hold=False record=ended
+wrong model, and 'message' is a string               end_reason=failed problems=1               hold=True  record=ended
+wrong model reported as a list                       end_reason=failed problems=1               hold=True  record=ended
+'modelUsage' is a list                               end_reason=failed problems=1               hold=True  record=ended
+init without the 'tools' and 'mcp_servers' fields    end_reason=failed problems=1               hold=True  record=ended
+init lists the skills 'loop' and 'schedule'          end_reason=failed problems=1               hold=True  record=ended
+== 2. what bounds relaunching (queue unchanged; one cycle per 5 min)
+rate limit, reset time in the future (control)                           claude launched 1 times in 8 cycles | end_reason=rate_limited failures=0 hold=False
+rate limit that persists, the reported reset time already past           claude launched 1 times in 24 cycles | end_reason=rate_limited failures=0 hold=False
+failure every time (control: the retry limit)                            claude launched 3 times in 24 cycles | end_reason=failed failures=3 hold=False
+== 3. a damaged record (written by the privileged step or by an operator)
+dispatch ran; launched: ['b', 'c']
+== 4. after a crashed record end (wrong model, 'message' a string): later cycles
+further launches in 24 hourly cycles: 0 | hold=True (the run with the wrong model was never held)
+== 5. new rules and their edges
+rate limit every time, no reset time (6 h apart)                         claude launched 3 times in 24 cycles | end_reason=failed failures=1 hold=True
+reset 30 days ahead                                launched in 25 weekly cycles: 1 | now wake=False none | notes about a: 0
+reset 200 years ahead (inside the accepted range)  launched in 25 weekly cycles: 0 | now wake=False rate-limited | notes about a: 0
+init lists slash commands loop/schedule            end_reason=failed problems=1 hold=True
+record with Infinity: dispatch for ALL roles CRASHED (OverflowError)
