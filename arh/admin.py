@@ -91,6 +91,7 @@ class Plan:
     actions: list[str] = field(default_factory=list)     # 行った（dry-run では行う）操作
     ok: list[str] = field(default_factory=list)          # 既に設計どおり
     problems: list[str] = field(default_factory=list)    # 止める理由
+    timer: str | None = None                             # 判定の timer の今の状態（scheduling の段）
 
 
 def _cmd(sysx: Sys, argv: list[str], dry: bool, plan: Plan, what: str) -> None:
@@ -323,17 +324,28 @@ def scheduling_texts(cfg: dict, python: str = "/usr/bin/python3", tool: str = TO
     return out
 
 
-def stage_scheduling(cfg: dict, sysx: Sys, dry: bool, plan: Plan, enable_timer: bool = False, **kw) -> None:
+def stage_scheduling(cfg: dict, sysx: Sys, dry: bool, plan: Plan, enable_timer: bool = False,
+                     disable_timer: bool = False, **kw) -> None:
     """判定の unit・timer と polkit の規則を置く。timer は置くだけで、--enable-timer の明示のときだけ有効にする
     （有効にすると自動の起動が始まる）。"""
     for real, text in scheduling_texts(cfg, **kw).items():
         _put(sysx, real, text, dry, plan)
     # 役割の unit・判定の unit の両方を置いた後に、毎回 1 回（C の判定 PR #40・#41 の軽微）
     _cmd(sysx, ["systemctl", "daemon-reload"], dry, plan, "systemctl daemon-reload")
+    if enable_timer and disable_timer:
+        raise AdminError(["--enable-timer と --disable-timer は同時に指定できない"])
     if enable_timer:
         _cmd(sysx, ["systemctl", "enable", "--now", "arh-dispatch.timer"], dry, plan, "判定の timer を有効にする")
-    else:
-        plan.ok.append("判定の timer は有効にしない（--enable-timer の明示が無い）")
+    elif disable_timer:
+        _cmd(sysx, ["systemctl", "disable", "--now", "arh-dispatch.timer"], dry, plan, "判定の timer を止める")
+    # 今の状態を報告する（前に有効にした timer は、明示が無ければそのまま。E の判定 PR #41 の Minor）
+    try:
+        p = sysx.run(["systemctl", "is-enabled", "arh-dispatch.timer"], capture_output=True, text=True)
+        now = (p.stdout or "").strip() or "unknown"
+    except OSError:
+        now = "unknown"
+    plan.ok.append(f"判定の timer の今の状態：{now}")
+    plan.timer = now
 
 
 def dropin_text(cfg: dict, r: str) -> str:
@@ -396,8 +408,10 @@ def run_admin(cfg: dict, dry_run: bool = False, sysx: Sys | None = None, require
         except AdminError as e:
             plan.problems = e.problems
             status = "failed"
-        report["stages"].append({"stage": name, "status": status, "actions": plan.actions,
-                                 "ok": len(plan.ok), "problems": plan.problems})
+        entry = {"stage": name, "status": status, "actions": plan.actions, "ok": len(plan.ok), "problems": plan.problems}
+        if plan.timer is not None:
+            entry["timer"] = plan.timer
+        report["stages"].append(entry)
         if status == "failed":
             break
     report["ok"] = all(s["status"] != "failed" for s in report["stages"]) and len(report["stages"]) == len(stages)

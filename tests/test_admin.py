@@ -116,7 +116,7 @@ class AdminTests(unittest.TestCase):
         self.assertIn("linger arh-a を有効にする", acts)
         self.assertTrue(any(a.startswith(f"{self.st}/a/jobs：arh-a") for a in acts))
         self.assertIn("systemctl daemon-reload", acts)
-        self.assertEqual(self.sys.calls, [])                               # 命令を動かさない
+        self.assertEqual(self.sys.calls, [["systemctl", "is-enabled", "arh-dispatch.timer"]])   # 読むだけの命令だけ
         self.assertFalse(os.path.exists(self.p("/etc/systemd/system/arh-role@.service")))
         after = {d: os.lstat(os.path.join(d, n)).st_uid for d, _, ns in os.walk(self.root) for n in ns}
         self.assertEqual(before, after)
@@ -145,7 +145,7 @@ class AdminTests(unittest.TestCase):
         rep = self.admin()                                                 # 2 回目は daemon-reload だけ（毎回呼ぶ）
         self.assertTrue(rep["ok"])
         self.assertEqual([a for s in rep["stages"] for a in s["actions"]], ["systemctl daemon-reload"])
-        self.assertEqual(self.sys.calls, [["systemctl", "daemon-reload"]])
+        self.assertEqual(self.sys.calls, [["systemctl", "daemon-reload"], ["systemctl", "is-enabled", "arh-dispatch.timer"]])
 
     def test_existing_user_in_admin_group_refused(self):
         self.sys.users["arh-a"] = User("arh-a", 60500)
@@ -290,6 +290,32 @@ class AdminTests(unittest.TestCase):
         with open(self.p("/etc/systemd/system/arh-dispatch.service")) as f:
             self.assertIn("--no-lease", f.read())
         self.assertEqual(sum(c == ["systemctl", "daemon-reload"] for c in self.sys.calls), 1)
+
+    def test_timer_state_reported_and_disable(self):
+        def run(argv, **k):
+            r = self.sys.fake_run(argv, **k)
+            if argv[:2] == ["systemctl", "is-enabled"]:
+                return subprocess.CompletedProcess(argv, 0, "enabled\n", "")
+            return r
+        self.sys.run = run
+        rep = self.admin()                                                 # 前に有効にした timer：そのまま・状態を出す
+        st = next(x for x in rep["stages"] if x["stage"] == "scheduling")
+        self.assertEqual(st["timer"], "enabled")
+        self.assertFalse(any(c[:2] == ["systemctl", "disable"] for c in self.sys.calls))
+        rep = ad.run_admin(self.c, sysx=self.sys, require_root=False, disable_timer=True)
+        self.assertIn(["systemctl", "disable", "--now", "arh-dispatch.timer"], self.sys.calls)
+        rep = ad.run_admin(self.c, sysx=self.sys, require_root=False, disable_timer=True, enable_timer=True)
+        self.assertFalse(rep["ok"])
+
+    def test_dispatch_unit_args_load_config(self):
+        from arh import config as cfgmod
+        self.admin()
+        with open(self.p("/etc/systemd/system/arh-dispatch.service")) as f:
+            line = next(ln for ln in f.read().splitlines() if ln.startswith("ExecStart="))
+        args = line.split("bin/arh", 1)[1].split()
+        prof, local = args[args.index("--profile") + 1], args[args.index("--local") + 1]
+        self.assertTrue(os.path.isfile(self.p(local)))                     # 判定の unit の local.toml がある（#41 の C の重要）
+        self.assertTrue(cfgmod.load(self.p(prof), self.p(local)))
 
     def test_polkit_rule_regex_allows_only_role_units(self):
         import re

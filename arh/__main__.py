@@ -203,7 +203,8 @@ def cmd_deploy_admin(a: argparse.Namespace) -> int:
     cfg = config.load(a.profile, a.local)
     try:
         rep = admin.run_admin(cfg, dry_run=a.dry_run, sysx=admin.Sys(root=a.root), python=a.python,
-                              runtime_max=a.runtime_max, enable_timer=a.enable_timer, no_lease=a.no_lease)
+                              runtime_max=a.runtime_max, enable_timer=a.enable_timer, disable_timer=a.disable_timer,
+                              no_lease=a.no_lease)
     except admin.AdminError as e:
         rep = {"dry_run": a.dry_run, "ok": False, "problems": e.problems}
     print(json.dumps(rep, ensure_ascii=False, indent=2))
@@ -331,6 +332,7 @@ def main(argv: list[str] | None = None) -> int:
     da.add_argument("--python", default="/usr/bin/python3")
     da.add_argument("--runtime-max", default="6h", help="役割の 1 回の起動の時間の上限（unit の RuntimeMaxSec）")
     da.add_argument("--enable-timer", action="store_true", help="判定の timer を有効にする（自動の起動が始まる）")
+    da.add_argument("--disable-timer", action="store_true", help="判定の timer を止める（自動の起動を止める）")
     da.add_argument("--no-lease", action="store_true", help="判定に --no-lease を渡す（単一のホストの試験だけ。M4 は未実装）")
     da.set_defaults(func=cmd_deploy_admin)
     rr = sub.add_parser("role-run", help="1 役割の 1 回の起動の本体（systemd の unit の中身。記録は書かない）")
