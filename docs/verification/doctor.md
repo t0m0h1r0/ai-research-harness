@@ -1,6 +1,7 @@
 # 前提の検査 `arh doctor`（#13）
 
-- 対象：`arh/doctor.py`、`python3 -m arh doctor [--profile <profile>] [--local <local>] [--json] [--offline]`
+- 対象：`arh/doctor.py`、`python3 -I <道具>/bin/arh doctor [--profile <profile>] [--local <local>] [--json] [--offline]`
+  （**起動の入口は `bin/arh`**：`-I` でカレントのディレクトリ・`PYTHONPATH` を読まず、`bin` の親の道具の根だけを読み込みの経路に足す。作業の場所の同名のパッケージや偽の標準ライブラリに差し替えられない。試験 `tests/test_launcher.py`。道具のリポジトリの中で手で試すときは `python3 -m arh doctor …` でもよい）
 - 要求：R-DEP-1 (1)(3)、R-DEP-5、R-DEP-8、R-OPS-2、R-SEC-5・7
 - **読み取りだけ**：ファイルを書かない。プロセスに信号を送らない（`/proc/*/cmdline` を読むだけ）。GitHub には読み取りの API だけ（`--offline` で無し）。
 - 終了の状態：FAIL か UNKNOWN が 1 つでもあれば 1、無ければ 0（WARN は 0）。デプロイの検証（R-DEP-6）では、1 なら自律の研究を開始しない。**0 でも開始の条件は満たさない**（未固定の依存・動いている既存の環境・クラウドの定期の起動は WARN のまま）。開始には、R-DEP-9 の動作の確認の全ての PASS と、旧の起動の停止の確認（R-REC-7）が要る。
