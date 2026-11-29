@@ -433,7 +433,11 @@ class Review2Tests(Base):
         self.assertEqual(len(prev), 1)                            # 前の写しは名前を変えて残す
         self.assertTrue(os.path.exists(os.path.join(self.st.jobs, prev[0], "result.txt")))
         with open(os.path.join(self.st.out(a["id"]), "out.txt")) as f:
-            self.assertEqual(f.read().splitlines(), ["o", "o"])    # 出力の置き場所は消さない
+            self.assertEqual(f.read().splitlines(), ["o"])         # --fresh の後の出力の場所は新しい
+        prev_out = [n for n in os.listdir(self.st.jobs) if n.startswith(os.path.basename(self.st.out(a["id"])) + ".prev-")]
+        self.assertEqual(len(prev_out), 1)                        # 前の出力も名前を変えて残す（E の Minor）
+        with open(os.path.join(self.st.jobs, prev_out[0], "out.txt")) as f:
+            self.assertEqual(f.read().splitlines(), ["o"])
 
     def test_pythonpath_and_absolute_argv_use_the_snapshot(self):
         env = git_repo(self.cwd)
@@ -455,6 +459,52 @@ class Review2Tests(Base):
         spec = jb.read_json(self.st.argv(jb.unit_name("abs", jb.job_key(cmd, self.cwd, [], jb.Source(self.cwd))[0])))
         self.assertTrue(spec["run_argv"][1].startswith(self.st.jobs))
         self.assertTrue(spec["run_env"]["PYTHONPATH"].startswith(self.st.jobs))
+
+    def test_many_files_do_not_deadlock(self):
+        import threading
+        env = git_repo(self.cwd)
+        for i in range(3000):                                      # C・E の再現：3000 ファイルで戻らなかった
+            write(os.path.join(self.cwd, "d", f"f{i:04d}.txt"), "x" * 1024)
+        commit_all(self.cwd, env)
+        out = {}
+        t = threading.Thread(target=lambda: out.setdefault("cwd", jb.Source(self.cwd).make(os.path.join(self.tmp.name, "snap"))), daemon=True)
+        t.start()
+        t.join(60)
+        self.assertFalse(t.is_alive(), "写しの作成が 60 秒で戻らない")
+        self.assertEqual(len(os.listdir(os.path.join(self.tmp.name, "snap", "d"))), 3000)
+
+    def test_venv_python_by_absolute_path_is_checked(self):
+        self.repo()
+        venv = os.path.join(self.tmp.name, "venv")
+        write(os.path.join(venv, "pyvenv.cfg"), "home = /usr/bin\n")
+        os.makedirs(os.path.join(venv, "bin"))
+        os.symlink(PY, os.path.join(venv, "bin", "python"))
+        write(os.path.join(venv, "lib", "python3.13", "site-packages", "__editable__.pkg.pth"),
+              os.path.realpath(self.cwd) + "\n")
+        cmd = [os.path.join(venv, "bin", "python"), "-c", "pass"]
+        self.assertEqual(jb.Source(self.cwd)._venvs(cmd[0], {"PATH": "/usr/bin"}), [venv])   # 解釈系の場所から割り出す
+        with mock.patch.dict(os.environ, {"VIRTUAL_ENV": ""}):     # 有効化しない
+            with self.assertRaises(jb.JobError):
+                jb.run_job(self.st, cmd, self.cwd, label="vp", launcher="direct")
+
+    def test_interpreter_sys_path_into_tree_is_detected(self):
+        self.repo()
+        site = os.path.join(self.tmp.name, "site")
+        write(os.path.join(site, "into-tree.pth"), os.path.realpath(self.cwd) + "\n")   # 解釈系の sys.path が作業のツリーへ
+        cmd = ["python3", "-c", "pass"]
+        with mock.patch.dict(os.environ, {"VIRTUAL_ENV": "", "PYTHONPATH": "", "PYTHONUSERBASE": self.tmp.name}):
+            src = jb.Source(self.cwd)
+            fake = subprocess.CompletedProcess([], 0, json.dumps(["/usr/lib/python3", os.path.realpath(self.cwd)]), "")
+            with mock.patch.object(jb.subprocess, "run", return_value=fake):
+                self.assertEqual(src.editable_installs(dict(os.environ), cmd), 1)
+
+    def test_rewritten_args_are_reported(self):
+        self.repo()
+        out = os.path.join(self.cwd, "data.out")
+        res = jb.run_job(self.st, ["sh", "-c", "true", out], self.cwd, label="rw", launcher="direct")
+        self.procs.append(res["_proc"])
+        res["_proc"].wait(timeout=10)
+        self.assertEqual(res["rewritten_args"], [3])               # 写しに向けた引数の位置を投入の結果に出す
 
     def test_editable_install_pointing_to_tree_refused_unless_allowed(self):
         self.repo()

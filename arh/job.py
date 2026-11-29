@@ -170,9 +170,22 @@ class Source:
                 continue
             entries.append((mode, sha, rel))
         p = subprocess.Popen(["git", "-C", self.top, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        import threading
+
+        def feed():   # 書きながら読む（全部書いてから読むと、出力のパイプが詰まって双方が待ち続ける。C・E の判定 PR #32）
+            try:
+                for _, sha, _ in entries:
+                    p.stdin.write(sha + b"\n")
+            except BrokenPipeError:
+                pass
+            finally:
+                try:
+                    p.stdin.close()
+                except BrokenPipeError:
+                    pass
+        writer = threading.Thread(target=feed, daemon=True)
+        writer.start()
         try:
-            p.stdin.write(b"".join(sha + b"\n" for _, sha, _ in entries))
-            p.stdin.close()
             total = self.size
             for mode, sha, rel in entries:
                 head = p.stdout.readline().split()
@@ -193,6 +206,7 @@ class Source:
         finally:
             p.stdout.close()
             p.wait()
+            writer.join(timeout=5)
 
     def make(self, dest: str) -> str:
         """dest（無いこと）に写しを作り、実行の場所（dest の下の元と同じ相対の場所）を返す。既にある写しは消さない。"""
@@ -228,24 +242,49 @@ class Source:
     def to_snapshot(self, path: str, dest: str) -> str:
         return os.path.join(dest, os.path.relpath(os.path.realpath(path), os.path.realpath(self.top)))
 
-    def editable_installs(self, env: dict) -> int:
-        """仮想環境の editable install（.pth・.egg-link・__editable__）が、このリポジトリを指している数。
-        指していれば、写しでなく作業のツリーのコードが動く（C の判定 PR #32 の重要 2）。"""
-        venv = env.get("VIRTUAL_ENV")
-        if not venv:
-            return 0
+    def _venvs(self, argv0: str, env: dict) -> list[str]:
+        """調べる仮想環境：VIRTUAL_ENV と、コマンドの解釈系（PATH で引いた後、リンクを解く前）の位置の pyvenv.cfg。
+        有効化せずに <venv>/bin/python を絶対パスで呼ぶ形も見る（C・E の判定 PR #32）。"""
+        out = []
+        if env.get("VIRTUAL_ENV"):
+            out.append(env["VIRTUAL_ENV"])
+        exe = argv0 if os.path.isabs(argv0) else shutil.which(argv0, path=env.get("PATH"))
+        if exe:
+            d = os.path.dirname(os.path.abspath(exe))
+            for cand in (os.path.dirname(d), d):
+                if os.path.isfile(os.path.join(cand, "pyvenv.cfg")) and cand not in out:
+                    out.append(cand)
+        return out
+
+    def editable_installs(self, env: dict, argv: list[str] | None = None) -> int:
+        """作業のツリーのコードが写しの代わりに動く経路の数：仮想環境の editable install（.pth・.egg-link・__editable__）が
+        このリポジトリを指す。解釈系が python なら、その sys.path（PYTHONPATH の作業のツリーの項目は写しに置き換えるので除く）
+        がリポジトリを指すかも実際に聞く（C の判定 PR #32 の重要 2）。"""
         import glob
         top = os.path.realpath(self.top)
         n = 0
-        for pat in ("lib/python*/site-packages/*.pth", "lib/python*/site-packages/*.egg-link",
-                    "lib/python*/site-packages/__editable__*"):
-            for f in glob.glob(os.path.join(venv, pat)):
-                try:
-                    with open(f, encoding="utf-8", errors="replace") as fh:
-                        if top in fh.read():
-                            n += 1
-                except OSError:
-                    continue
+        for venv in self._venvs((argv or [""])[0], env):
+            for pat in ("lib/python*/site-packages/*.pth", "lib/python*/site-packages/*.egg-link",
+                        "lib/python*/site-packages/__editable__*"):
+                for f in glob.glob(os.path.join(venv, pat)):
+                    try:
+                        with open(f, encoding="utf-8", errors="replace") as fh:
+                            if top in fh.read():
+                                n += 1
+                    except OSError:
+                        continue
+        if argv and os.path.basename(argv[0]).startswith("python"):
+            q = dict(env)
+            if q.get("PYTHONPATH"):
+                q["PYTHONPATH"] = os.pathsep.join(x for x in q["PYTHONPATH"].split(os.pathsep)
+                                                  if x and not self.under_top(x))
+            try:
+                p = subprocess.run([argv[0], "-c", "import json,sys;print(json.dumps(sys.path[1:]))"], env=q,
+                                   cwd="/", capture_output=True, text=True, timeout=30)
+                paths = json.loads(p.stdout) if p.returncode == 0 else []
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                paths = []
+            n += sum(1 for x in paths if isinstance(x, str) and x and self.under_top(x))
         return n
 
 
@@ -413,7 +452,7 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
     env = dict(os.environ)
     inputs = [os.path.realpath(os.path.join(cwd, p)) for p in inputs]   # resume が別の場所から読めるよう絶対に（C の軽微 2）
     src = Source(cwd, snapshot_max) if snapshot else None
-    live = src.editable_installs(env) if src else 0
+    live = src.editable_installs(env, argv) if src else 0
     if live and not allow_live_source:
         raise JobError("仮想環境の editable install が作業のツリーを指している（写しでなく作業のツリーのコードが動く）。"
                        "そのまま動かすなら --allow-live-source を明示（記録に残る）")
@@ -439,7 +478,10 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
                 if not fresh:
                     raise JobError("前の実行の写しがある（結果・途中の保存を含みうる）。続けるなら resume、"
                                    "作り直すなら --fresh（前の写しは名前を変えて残す）", 3)
-                os.rename(dest, f"{dest}.prev-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}")
+                stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+                os.rename(dest, f"{dest}.prev-{stamp}")
+                if os.path.lexists(state.out(jid)):   # 出力の場所も名前を変えて残す（E の判定 PR #32 の Minor）
+                    os.rename(state.out(jid), f"{state.out(jid)}.prev-{stamp}")
             run_cwd = os.path.join(dest, src.rel) if reuse_src and os.path.isdir(dest) else src.make(dest)
             # 作業のツリーを指す PYTHONPATH・コマンドの絶対のパスは写しに置き換える（C の重要 2）
             if env.get("PYTHONPATH"):
@@ -451,6 +493,7 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
         os.makedirs(state.out(jid), mode=0o700, exist_ok=True)
         meta["live_source"] = bool(live)
         meta["argv_rewritten"] = run_argv != list(argv)
+        rewritten = [i for i, (a0, a1) in enumerate(zip(argv, run_argv)) if a0 != a1]
         os.makedirs(os.path.dirname(state.argv(jid)), exist_ok=True)
         fd = os.open(state.argv(jid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -470,7 +513,7 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
             if p.returncode != 0:
                 write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "launch-failed"})
                 raise JobError("systemd-run が失敗した", 1)
-            return {"id": jid, "unit": jid, "launched": "systemd"}
+            return {"id": jid, "unit": jid, "launched": "systemd", "rewritten_args": rewritten}
         env = dict(env, **run_env, **{v: str(threads) for v in THREAD_VARS})
         proc = subprocess.Popen(wrapper, cwd=run_cwd, env=env, start_new_session=True)
         # 投入の排他の中で、包むプロセスの pid を先に記録する（本体が記録を書く前の重複の確認のすき間を無くす）
@@ -483,7 +526,7 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
         cur = read_json(state.rec(jid)) or {}
         if cur.get("status") == "submitted":
             write_json(state.rec(jid), {**cur, "status": "running", "pid": proc.pid, "proc_start": st})
-        return {"id": jid, "pid": proc.pid, "launched": "direct", "_proc": proc}
+        return {"id": jid, "pid": proc.pid, "launched": "direct", "rewritten_args": rewritten, "_proc": proc}
 
 
 class _flock:
