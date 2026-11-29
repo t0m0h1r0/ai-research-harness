@@ -1,0 +1,15 @@
+killed   preflight failures ignored
+SURVIVED preflight: UNKNOWN passes
+killed   prefix problems ignored
+killed   conflicts ignored
+killed   different content = same
+killed   file creation overwrites
+SURVIVED no fsync
+killed   live temp removed
+SURVIVED verify mismatch ignored
+killed   NOT RUN / MISSING count as pass
+SURVIVED ready despite unimplemented stages
+SURVIVED killall allowed
+SURVIVED prefix / allowed
+killed   prefix containing home allowed
+SURVIVED (control: no-op, must survive)

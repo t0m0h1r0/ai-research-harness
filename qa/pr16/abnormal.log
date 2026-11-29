@@ -1,0 +1,13 @@
+== two roles with the same work directory / a work directory that is not a plain name
+roles a and c share workdir                  first: stopped at apply       second: completed    | created outside the prefix: -
+workdir = '.' (the root itself)              first: stopped at apply       second: stopped at inspect | created outside the prefix: -
+workdir = ''                                 first: stopped at apply       second: stopped at inspect | created outside the prefix: -
+workdir = 'a/../b' (another role's)          first: uncaught FileExistsError second: stopped at apply | created outside the prefix: -
+deploy.state = deploy.root                   first: stopped at apply       second: stopped at apply | created outside the prefix: -
+deploy.root climbs out with ..               first: stopped at inspect     second: stopped at inspect | created outside the prefix: -
+== registry
+live session without cwd                     completed
+pid = 10**30                                 uncaught OverflowError
+== absolute paths in the report (the doc says the report has none)
+a file appears after inspect                 stopped at apply | problems contain the absolute prefix: True
+disk full during apply                       exit 2 | JSON report printed: False | absolute prefix in output: True

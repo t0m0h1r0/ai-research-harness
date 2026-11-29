@@ -1,0 +1,5 @@
+kill points 177 | rerun failed or differs from an uninterrupted deploy: 0
+== another umask (same inputs)
+umask 0o22: modes differing from the umask 022 tree: 0 {}
+umask 0o77: modes differing from the umask 022 tree: 8 {'etc': ('0o755', '0o700'), 'etc/arh': ('0o755', '0o700'), 'home': ('0o755', '0o700'), 'srv': ('0o755', '0o700')}
+umask 0o2: modes differing from the umask 022 tree: 4 {'etc': ('0o755', '0o775'), 'srv': ('0o755', '0o775'), 'var': ('0o755', '0o775'), 'var/lib': ('0o755', '0o775')}
