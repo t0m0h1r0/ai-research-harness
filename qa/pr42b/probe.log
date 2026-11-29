@@ -1,0 +1,80 @@
+######## wt-42base: 8994fa4
+== 1. the venv ACTIVATED (VIRTUAL_ENV set), editable install of the work tree
+  python3 tools/run.py                                 refused (2)
+  sh launch.sh (outside the tree)                      refused (2)
+  sh -c '<launch.sh>'                                  refused (2)
+  bash -c 'exec $PY …' (interpreter in a variable)     refused (2)
+  env -S 'python3 tools/run.py'                        refused (2)
+== 2. not activated, the interpreter inside a wrapper
+  env <venv>/bin/python                                ACCEPTED completed live_source=False imported=EDITED
+  sh -c '<venv>/bin/python …'                          ACCEPTED completed live_source=False imported=EDITED
+  bash -lc '<venv>/bin/python …'                       ACCEPTED completed live_source=False imported=EDITED
+  bash -ec '<venv>/bin/python …'                       ACCEPTED completed live_source=False imported=EDITED
+  sh -c 'true;<venv>/bin/python …' (no space)          ACCEPTED completed live_source=False imported=EDITED
+  timeout 60 <venv>/bin/python                         ACCEPTED completed live_source=False imported=EDITED
+== 3. a file whose name starts with python, named inside sh -c: run at submission?
+  executions at submission (before the job reached it): 0 | in all: 1
+== 4. --fresh that fails midway with an error other than a refusal (disk full while copying)
+  raised: OSError
+  previous snapshot at its name: False | previous output at its name: False | renamed copies left: 2
+Traceback (most recent call last):
+  File "<TMP>", line 3, in <module>
+    open(os.path.join(os.environ["ARH_JOB_OUTPUT"], "v"), "w").write(mylib.V)
+                      ~~~~~~~~~~^^^^^^^^^^^^^^^^^^
+  File "<frozen os>", line 717, in __getitem__
+KeyError: 'ARH_JOB_OUTPUT'
+== not activated: forms that hide the interpreter
+  sh launch.sh (calls <venv>/bin/python)               ACCEPTED completed live_source=False checked_all=None imported=EDITED
+  <launch.sh> directly                                 ACCEPTED completed live_source=False checked_all=None imported=EDITED
+  setsid <venv>/bin/python                             ACCEPTED completed live_source=False checked_all=None imported=EDITED
+  xargs <venv>/bin/python                              ACCEPTED completed live_source=False checked_all=None imported=EDITED
+  time -o log <venv>/bin/python                        ACCEPTED failed live_source=False checked_all=None imported=-
+  sh -c 'P=<venv>/bin/python; $P …'                    ACCEPTED completed live_source=False checked_all=None imported=EDITED
+  bash -o pipefail -c '<venv>/bin/python …'            ACCEPTED completed live_source=False checked_all=None imported=EDITED
+  env -i <venv>/bin/python                             ACCEPTED failed live_source=False checked_all=None imported=-
+  nohup nice -n5 timeout -k 1 60 <venv>/bin/python     ACCEPTED completed live_source=False checked_all=None imported=EDITED
+Traceback (most recent call last):
+  File "<TMP>", line 50, in <module>
+    if len(J.interpreters(["true"], ".")) == 2:
+           ^^^^^^^^^^^^^^
+AttributeError: module 'arh.job' has no attribute 'interpreters'
+######## wt-42: 818dfaf
+== 1. the venv ACTIVATED (VIRTUAL_ENV set), editable install of the work tree
+  python3 tools/run.py                                 refused (2)
+  sh launch.sh (outside the tree)                      refused (2)
+  sh -c '<launch.sh>'                                  refused (2)
+  bash -c 'exec $PY …' (interpreter in a variable)     refused (2)
+  env -S 'python3 tools/run.py'                        refused (2)
+== 2. not activated, the interpreter inside a wrapper
+  env <venv>/bin/python                                refused (2)
+  sh -c '<venv>/bin/python …'                          refused (2)
+  bash -lc '<venv>/bin/python …'                       refused (2)
+  bash -ec '<venv>/bin/python …'                       refused (2)
+  sh -c 'true;<venv>/bin/python …' (no space)          refused (2)
+  timeout 60 <venv>/bin/python                         refused (2)
+== 3. a file whose name starts with python, named inside sh -c: run at submission?
+  executions at submission (before the job reached it): 0 | in all: 1
+== 4. --fresh that fails midway with an error other than a refusal (disk full while copying)
+  raised: OSError
+  previous snapshot at its name: True | previous output at its name: True | renamed copies left: 0
+== not activated: forms that hide the interpreter
+  sh launch.sh (calls <venv>/bin/python)               ACCEPTED completed live_source=False checked_all=True imported=EDITED
+  <launch.sh> directly                                 ACCEPTED completed live_source=False checked_all=True imported=EDITED
+  setsid <venv>/bin/python                             ACCEPTED completed live_source=False checked_all=True imported=EDITED
+  xargs <venv>/bin/python                              ACCEPTED completed live_source=False checked_all=True imported=EDITED
+  time -o log <venv>/bin/python                        ACCEPTED failed live_source=False checked_all=True imported=-
+  sh -c 'P=<venv>/bin/python; $P …'                    ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  bash -o pipefail -c '<venv>/bin/python …'            refused (2)
+  env -i <venv>/bin/python                             refused (2)
+  nohup nice -n5 timeout -k 1 60 <venv>/bin/python     refused (2)
+== odd inputs of interpreters(): no exception, no endless loop
+  ['env']                          ([], True)
+  ['env', '-S']                    ([], True)
+  ['env', '-S', '']                ([], True)
+  ['env', '-S', 'env -S x']        (['x'], True)
+  ['timeout']                      ([], True)
+  ['nice', '-n']                   ([], True)
+  ['sh', '-c']                     ([], False)
+  ['sh']                           (['sh'], True)
+  ['sh', '-c', "'"]                ([], False)
+  ['']                             ([''], True)

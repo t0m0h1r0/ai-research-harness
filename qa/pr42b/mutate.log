@@ -1,0 +1,10 @@
+killed            VIRTUAL_ENV not checked on its own
+killed            candidates not checked
+killed            any python* name is executed
+killed            restore only on a refusal
+killed            only a bare -c
+killed            no split at separators
+killed            no wrappers
+killed            env -S skipped
+killed            shell string reported complete
+SURVIVED          control: no change
