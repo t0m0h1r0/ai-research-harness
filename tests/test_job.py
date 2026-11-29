@@ -494,9 +494,41 @@ class Review2Tests(Base):
         cmd = ["python3", "-c", "pass"]
         with mock.patch.dict(os.environ, {"VIRTUAL_ENV": "", "PYTHONPATH": "", "PYTHONUSERBASE": self.tmp.name}):
             src = jb.Source(self.cwd)
-            fake = subprocess.CompletedProcess([], 0, json.dumps(["/usr/lib/python3", os.path.realpath(self.cwd)]), "")
+            fake = subprocess.CompletedProcess([], 0, json.dumps(["/usr", ["/usr/lib/python3", os.path.realpath(self.cwd)]]), "")
             with mock.patch.object(jb.subprocess, "run", return_value=fake):
                 self.assertEqual(src.editable_installs(dict(os.environ), cmd), 1)
+
+    def test_venv_inside_tree_without_editable_is_allowed(self):
+        # C の判定（PR #32、9559a2e）：作業のツリーの中の無視された .venv（editable なし）は、仮想環境自身の場所を数えない
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, ".gitignore"), ".venv/\n")
+        write(os.path.join(self.cwd, "c.py"), "print('ok')\n")
+        commit_all(self.cwd, env)
+        subprocess.run([PY, "-m", "venv", "--without-pip", os.path.join(self.cwd, ".venv")], check=True)
+        for exe in (os.path.join(self.cwd, ".venv", "bin", "python"), ".venv/bin/python"):   # 絶対・相対
+            with self.subTest(exe=exe), mock.patch.dict(os.environ, {"VIRTUAL_ENV": ""}):
+                label = "va" if exe.startswith("/") else "vr"
+                res = jb.run_job(self.st, [exe, "c.py"], self.cwd, label=label, launcher="direct")
+                self.procs.append(res["_proc"])
+                res["_proc"].wait(timeout=20)
+                r = self.rec(res["id"])
+                self.assertEqual((r["end_reason"], r["live_source"]), ("completed", False))
+        site = next(iter(__import__("glob").glob(os.path.join(self.cwd, ".venv", "lib", "python*", "site-packages"))))
+        write(os.path.join(site, "__editable__.pkg.pth"), os.path.realpath(self.cwd) + "\n")   # 本物の editable は拒む
+        with mock.patch.dict(os.environ, {"VIRTUAL_ENV": ""}):
+            with self.assertRaises(jb.JobError):
+                jb.run_job(self.st, [os.path.join(self.cwd, ".venv", "bin", "python"), "c.py"], self.cwd,
+                           label="ve", launcher="direct")
+
+    def test_relative_command_missing_in_snapshot_refused(self):
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, ".gitignore"), "tools/\n")
+        write(os.path.join(self.cwd, "a"), "x")
+        commit_all(self.cwd, env)
+        write(os.path.join(self.cwd, "tools", "run.sh"), "#!/bin/sh\ntrue\n")
+        os.chmod(os.path.join(self.cwd, "tools", "run.sh"), 0o755)
+        with self.assertRaises(jb.JobError):                       # 無視された物は写しに無い：黙って失敗させない
+            jb.run_job(self.st, ["tools/run.sh"], self.cwd, label="rel", launcher="direct")
 
     def test_rewritten_args_are_reported(self):
         self.repo()

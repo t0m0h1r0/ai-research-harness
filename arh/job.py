@@ -244,48 +244,71 @@ class Source:
 
     def _venvs(self, argv0: str, env: dict) -> list[str]:
         """調べる仮想環境：VIRTUAL_ENV と、コマンドの解釈系（PATH で引いた後、リンクを解く前）の位置の pyvenv.cfg。
-        有効化せずに <venv>/bin/python を絶対パスで呼ぶ形も見る（C・E の判定 PR #32）。"""
+        有効化せずに <venv>/bin/python を絶対パスで呼ぶ形も見る（C・E の判定 PR #32）。argv0 は絶対のパスに解いて渡す。"""
         out = []
         if env.get("VIRTUAL_ENV"):
-            out.append(env["VIRTUAL_ENV"])
-        exe = argv0 if os.path.isabs(argv0) else shutil.which(argv0, path=env.get("PATH"))
-        if exe:
-            d = os.path.dirname(os.path.abspath(exe))
-            for cand in (os.path.dirname(d), d):
-                if os.path.isfile(os.path.join(cand, "pyvenv.cfg")) and cand not in out:
-                    out.append(cand)
+            out.append(os.path.abspath(env["VIRTUAL_ENV"]))
+        v = venv_of(argv0, env)
+        if v and v not in out:
+            out.append(v)
         return out
 
+    def _outside(self, path: str, venvs: list[str]) -> bool:
+        """作業のツリーの下で、どの仮想環境の中でもない（仮想環境自身の site-packages などは数えない。C の判定 PR #32）。"""
+        if not self.under_top(path):
+            return False
+        rp = os.path.realpath(path)
+        return not any(rp == os.path.realpath(v) or rp.startswith(os.path.realpath(v) + os.sep) for v in venvs)
+
     def editable_installs(self, env: dict, argv: list[str] | None = None) -> int:
-        """作業のツリーのコードが写しの代わりに動く経路の数：仮想環境の editable install（.pth・.egg-link・__editable__）が
-        このリポジトリを指す。解釈系が python なら、その sys.path（PYTHONPATH の作業のツリーの項目は写しに置き換えるので除く）
-        がリポジトリを指すかも実際に聞く（C の判定 PR #32 の重要 2）。"""
+        """作業のツリーのコードが写しの代わりに動く経路の数：仮想環境の editable install（.pth・.egg-link・__editable__）の
+        中身に、作業のツリーの下で仮想環境の外のパスがある。解釈系が python なら、その sys.path（仮想環境の中と、
+        PYTHONPATH の作業のツリーの項目〔写しに置き換える〕を除く）が作業のツリーを指すかも実際に聞く。"""
         import glob
+        import re as _re
         top = os.path.realpath(self.top)
+        venvs = self._venvs((argv or [""])[0], env)
+        pat_path = _re.compile(_re.escape(top) + r"[^\s'\"\\,;:)\]}]*")
         n = 0
-        for venv in self._venvs((argv or [""])[0], env):
+        for venv in venvs:
             for pat in ("lib/python*/site-packages/*.pth", "lib/python*/site-packages/*.egg-link",
                         "lib/python*/site-packages/__editable__*"):
                 for f in glob.glob(os.path.join(venv, pat)):
                     try:
                         with open(f, encoding="utf-8", errors="replace") as fh:
-                            if top in fh.read():
-                                n += 1
+                            text = fh.read()
                     except OSError:
                         continue
+                    if any(self._outside(m.group(0), venvs) for m in pat_path.finditer(text)):
+                        n += 1
         if argv and os.path.basename(argv[0]).startswith("python"):
             q = dict(env)
             if q.get("PYTHONPATH"):
                 q["PYTHONPATH"] = os.pathsep.join(x for x in q["PYTHONPATH"].split(os.pathsep)
                                                   if x and not self.under_top(x))
             try:
-                p = subprocess.run([argv[0], "-c", "import json,sys;print(json.dumps(sys.path[1:]))"], env=q,
-                                   cwd="/", capture_output=True, text=True, timeout=30)
-                paths = json.loads(p.stdout) if p.returncode == 0 else []
+                p = subprocess.run([argv[0], "-c", "import json,sys;print(json.dumps([sys.prefix, sys.path[1:]]))"],
+                                   env=q, cwd="/", capture_output=True, text=True, timeout=30)
+                prefix, paths = json.loads(p.stdout) if p.returncode == 0 else ("", [])
             except (OSError, subprocess.TimeoutExpired, ValueError):
-                paths = []
-            n += sum(1 for x in paths if isinstance(x, str) and x and self.under_top(x))
+                prefix, paths = "", []
+            own = venvs + ([prefix] if isinstance(prefix, str) and prefix else [])
+            n += sum(1 for x in paths if isinstance(x, str) and x and self._outside(x, own))
         return n
+
+
+def venv_of(exe: str, env: dict | None = None) -> str | None:
+    """解釈系（絶対のパス、または PATH で引ける名前）の仮想環境の場所（pyvenv.cfg のある所）。無ければ None。"""
+    if not exe:
+        return None
+    path = exe if os.path.isabs(exe) else (shutil.which(exe, path=(env or {}).get("PATH")) if "/" not in exe else None)
+    if not path:
+        return None
+    d = os.path.dirname(os.path.abspath(path))
+    for cand in (os.path.dirname(d), d):
+        if os.path.isfile(os.path.join(cand, "pyvenv.cfg")):
+            return cand
+    return None
 
 
 def _entry_hash(path: str) -> bytes:
@@ -452,7 +475,10 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
     env = dict(os.environ)
     inputs = [os.path.realpath(os.path.join(cwd, p)) for p in inputs]   # resume が別の場所から読めるよう絶対に（C の軽微 2）
     src = Source(cwd, snapshot_max) if snapshot else None
-    live = src.editable_installs(env, argv) if src else 0
+    # 解釈系（argv[0]）は環境であってソースでない：相対のパスは作業の場所から解いて調べる（C の軽微。cwd="/" で黙って空にならない）
+    a0 = argv[0]
+    abs0 = os.path.abspath(os.path.join(cwd, a0)) if ("/" in a0 and not os.path.isabs(a0)) else a0
+    live = src.editable_installs(env, [abs0] + list(argv[1:])) if src else 0
     if live and not allow_live_source:
         raise JobError("仮想環境の editable install が作業のツリーを指している（写しでなく作業のツリーのコードが動く）。"
                        "そのまま動かすなら --allow-live-source を明示（記録に残る）")
@@ -488,6 +514,12 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
                 run_env["PYTHONPATH"] = os.pathsep.join(src.to_snapshot(x, dest) if x and src.under_top(x) else x
                                                         for x in env["PYTHONPATH"].split(os.pathsep))
             run_argv = [src.to_snapshot(a, dest) if os.path.isabs(a) and src.under_top(a) else a for a in argv]
+            if venv_of(abs0, env):
+                run_argv[0] = abs0      # 仮想環境の解釈系は元の場所のまま（作業のツリーの中の .venv は無視され、写しに無い）
+            elif "/" in a0 and not os.path.exists(run_argv[0] if os.path.isabs(run_argv[0])
+                                                  else os.path.join(run_cwd, run_argv[0])):
+                shutil.rmtree(dest, ignore_errors=True)
+                raise JobError("コマンドの実行の物が写しに無い（無視されたファイルなど）。仮想環境の解釈系なら pyvenv.cfg の場所を確かめる")
         else:
             run_cwd = os.path.realpath(cwd)
         os.makedirs(state.out(jid), mode=0o700, exist_ok=True)
