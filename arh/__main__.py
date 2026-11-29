@@ -1,0 +1,85 @@
+"""arh：ai-research-harness の操作の入口（標準ライブラリだけ）。
+
+  python3 -m arh sessions [--claude-home DIR] [--roles a,b] [--map FILE]
+                          [--include-ids] [--output FILE] [--now ISO]
+
+sessions：役割のセッションの状態（動作中・待機・利用枠で停止・失敗・不明）を JSON で出す。
+読み取りだけ。--output のファイルは 0600 で作る（識別の情報を含みうるため。リポジトリの外に置く）。
+終了の状態：0 = 対応の要るものが無い、3 = 対応の要るもの（失敗・解除の後の未再開・重複）がある、2 = 使い方の誤り。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+from . import sessionstate
+
+
+def _load_map(path: str) -> dict[str, dict[str, str]]:
+    import tomllib
+    with open(path, "rb") as f:
+        d = tomllib.load(f)
+    roles = d.get("roles", {})
+    if not isinstance(roles, dict):
+        raise ValueError("map: [roles] が無い")
+    out = {}
+    for r, sel in roles.items():
+        if not isinstance(sel, dict) or not ({"session_name", "session_id"} & set(sel)):
+            raise ValueError(f"map: roles.{r} に session_name か session_id が要る")
+        out[r] = {k: str(v) for k, v in sel.items() if k in ("session_name", "session_id")}
+    return out
+
+
+def cmd_sessions(a: argparse.Namespace) -> int:
+    now = time.time()
+    if a.now:
+        t = sessionstate.parse_ts(a.now)
+        if t is None:
+            print("--now の形が読めない（例 2026-11-29T09:00:00Z）", file=sys.stderr)
+            return 2
+        now = t
+    roles = [r.strip().lower() for r in a.roles.split(",")] if a.roles else None
+    explicit = _load_map(a.map) if a.map else None
+    results, errors = sessionstate.detect(os.path.expanduser(a.claude_home), now, roles,
+                                          explicit=explicit)
+    doc = {
+        "checked_at": sessionstate._iso(now),
+        "source_format": "claude-code local session registry + transcript (internal, unversioned)",
+        "roles": [r.to_dict(include_ids=a.include_ids) for r in results],
+        "registry_errors": errors,
+    }
+    text = json.dumps(doc, ensure_ascii=False, indent=2)
+    if a.output:
+        fd = os.open(a.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+    else:
+        print(text)
+    return 3 if any(r.needs_attention for r in results) else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="arh")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("sessions", help="役割のセッションの状態（読み取りだけ）")
+    s.add_argument("--claude-home", default="~/.claude")
+    s.add_argument("--roles", help="対象の役割（例 a,c,e）。省略時は見つかった全て")
+    s.add_argument("--map", help="役割とセッションの対応の TOML（[roles.<r>] session_name か session_id）")
+    s.add_argument("--include-ids", action="store_true", help="セッションの ID と PID を出す（共有しない出力だけに）")
+    s.add_argument("--output", help="出力のファイル（0600 で作る）")
+    s.add_argument("--now", help="判定の時刻（試験用。ISO 8601）")
+    s.set_defaults(func=cmd_sessions)
+    a = p.parse_args(argv)
+    try:
+        return a.func(a)
+    except (OSError, ValueError) as e:
+        print(f"arh: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
