@@ -345,7 +345,11 @@ class ReviewCasesTests(unittest.TestCase):
         os.makedirs(fake_std)
         with open(os.path.join(fake_std, "json.py"), "w") as f:
             f.write("import sys\nprint('fake')\nsys.exit(0)\n")
-        local_env = dict(env, ARH_LEAKCHECK=tool, XDG_CONFIG_HOME=_LOCAL_DIR.name, PYTHONPATH=fake_std)
+        trepo, tool_local, _pin = make_tool_repo(self.r.tmp.name, LOCAL)
+        self.addCleanup(trepo.tmp.cleanup)
+        local_env = dict(env, ARH_TOOL=trepo.dir, ARH_TOOL_LOCAL=tool_local, PYTHONPATH=fake_std)
+        local_env.pop("ARH_LEAKCHECK", None)
+        hook = os.path.join(trepo.dir, "arh", "hooks", "pre-push")
         cfg_dir = os.path.join(_LOCAL_DIR.name, ".config", "arh")
         os.makedirs(cfg_dir, exist_ok=True)
         shutil.copy(LOCAL, os.path.join(cfg_dir, "leak-local.toml"))
@@ -354,6 +358,10 @@ class ReviewCasesTests(unittest.TestCase):
         self.assertNotIn("fake", p.stdout)
         p = subprocess.run(["sh", hook], cwd=self.r.dir, input=line, capture_output=True, text=True,
                            env=dict(env, ARH_LEAKCHECK="/nonexistent/leakcheck.py"))
+        self.assertEqual(p.returncode, 2)
+        # 禁止の値の一覧が無い → 検査できない
+        p = subprocess.run(["sh", hook], cwd=self.r.dir, input=line, capture_output=True, text=True,
+                           env=dict(local_env, ARH_TOOL_LOCAL=os.path.join(_LOCAL_DIR.name, "none")))
         self.assertEqual(p.returncode, 2)
 
     def test_non_utf8_diff_is_checked(self):
@@ -683,6 +691,125 @@ class LargeChangeTests(BinaryPolicyTests):
             code, out = self.push()
         self.assertEqual(code, 1)
         self.assertIn("too-large-not-checked", out)
+
+
+def make_tool_repo(tmpdir, local_src):
+    """道具の清潔な写し（git に記録したもの）と、その pin・禁止の値の一覧の場所を作る。"""
+    import shutil
+    src = os.path.dirname(os.path.dirname(os.path.abspath(lk.__file__)))
+    repo = GitRepo()
+    os.makedirs(os.path.join(repo.dir, "arh", "hooks"))
+    for rel in ("arh/__init__.py", "arh/leakcheck.py", "arh/leak_rules.toml", "arh/hooks/pre-push"):
+        shutil.copy(os.path.join(src, rel), os.path.join(repo.dir, rel))
+        repo.git("add", rel)
+    repo.git("commit", "-q", "-m", "tool", env={"GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+             "GIT_AUTHOR_EMAIL": J(["1+t", AT, "users.noreply.github.com"]),
+             "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])})
+    local = os.path.join(tmpdir, "tool-local")
+    os.makedirs(local, exist_ok=True)
+    shutil.copy(local_src, os.path.join(local, "leak-local.toml"))
+    pin = repo.git("rev-parse", "HEAD").strip()
+    with open(os.path.join(local, "pin"), "w") as f:
+        f.write(pin + "\n")
+    return repo, local, pin
+
+
+class HookPinTests(unittest.TestCase):
+    """#28：フックが道具の固定の版と変更の無いことを確かめる。"""
+
+    def setUp(self):
+        import shutil
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        src = os.path.dirname(os.path.dirname(os.path.abspath(lk.__file__)))
+        self.tool = os.path.join(self.tmp.name, "tool")
+        self.tool_repo = GitRepo()
+        self.addCleanup(self.tool_repo.tmp.cleanup)
+        os.makedirs(os.path.join(self.tool_repo.dir, "arh", "hooks"))
+        for rel in ("arh/__init__.py", "arh/leakcheck.py", "arh/leak_rules.toml", "arh/hooks/pre-push"):
+            shutil.copy(os.path.join(src, rel), os.path.join(self.tool_repo.dir, rel))
+            self.tool_repo.git("add", rel)
+        self.tool_repo.git("commit", "-q", "-m", "tool", env={"GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+                           "GIT_AUTHOR_EMAIL": J(["1+t", AT, "users.noreply.github.com"]),
+                           "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])})
+        self.local = os.path.join(self.tmp.name, "tool-local")
+        os.makedirs(self.local)
+        shutil.copy(LOCAL, os.path.join(self.local, "leak-local.toml"))
+        self.pin = self.tool_repo.git("rev-parse", "HEAD").strip()
+        with open(os.path.join(self.local, "pin"), "w") as f:
+            f.write(self.pin + "\n")
+        self.target = GitRepo()
+        self.addCleanup(self.target.tmp.cleanup)
+        self.target.commit("a.txt", "clean\n")
+
+    def hook(self):
+        env = dict(os.environ, ARH_TOOL=self.tool_repo.dir, ARH_TOOL_LOCAL=self.local)
+        env.pop("ARH_LEAKCHECK", None)
+        h = self.target.git("rev-parse", "HEAD").strip()
+        line = f"refs/heads/main {h} refs/heads/main {'0' * 40}\n"
+        return subprocess.run(["sh", os.path.join(self.tool_repo.dir, "arh", "hooks", "pre-push")],
+                              cwd=self.target.dir, input=line, capture_output=True, text=True, env=env)
+
+    def test_pinned_clean_tool_runs(self):
+        self.assertEqual(self.hook().returncode, 0)
+
+    def test_missing_pin_or_status_failure_stops(self):
+        os.unlink(os.path.join(self.local, "pin"))
+        p = self.hook()
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("pin", p.stderr)
+        with open(os.path.join(self.local, "pin"), "w") as f:
+            f.write(self.pin + "\n")
+        import shutil
+        shutil.rmtree(os.path.join(self.tool_repo.dir, ".git"))       # 道具が git でない = 状態を確かめられない
+        self.assertEqual(self.hook().returncode, 2)
+
+    def test_real_push_from_linked_worktree(self):
+        """E の判定（PR #29）：linked worktree からの清潔な push が通り、汚れた push は止まる。"""
+        import shutil
+        bare = os.path.join(self.tmp.name, "remote.git")
+        subprocess.run(["git", "init", "-q", "--bare", bare], check=True)
+        self.target.git("remote", "add", "origin", bare)
+        hook_dst = os.path.join(self.target.git("rev-parse", "--git-common-dir").strip(), "hooks", "pre-push")
+        if not os.path.isabs(hook_dst):
+            hook_dst = os.path.join(self.target.dir, hook_dst)
+        os.makedirs(os.path.dirname(hook_dst), exist_ok=True)
+        shutil.copy(os.path.join(self.tool_repo.dir, "arh", "hooks", "pre-push"), hook_dst)
+        os.chmod(hook_dst, 0o755)
+        wt = os.path.join(self.tmp.name, "wt")
+        self.target.git("worktree", "add", "-q", "-b", "side", wt)
+        env = dict(os.environ, ARH_TOOL=self.tool_repo.dir, ARH_TOOL_LOCAL=self.local, GIT_CONFIG_GLOBAL="/dev/null",
+                   GIT_AUTHOR_NAME="t", GIT_COMMITTER_NAME="t",
+                   GIT_AUTHOR_EMAIL=J(["1+t", AT, "users.noreply.github.com"]),
+                   GIT_COMMITTER_EMAIL=J(["1+t", AT, "users.noreply.github.com"]))
+        env.pop("ARH_LEAKCHECK", None)
+        with open(os.path.join(wt, "ok.txt"), "w") as f:
+            f.write("clean\n")
+        subprocess.run(["git", "-C", wt, "add", "ok.txt"], check=True, env=env)
+        subprocess.run(["git", "-C", wt, "commit", "-qm", "ok"], check=True, env=env)
+        p = subprocess.run(["git", "-C", wt, "push", "-q", "origin", "side"], capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        with open(os.path.join(wt, "bad.txt"), "w") as f:
+            f.write(SYN["github-token"] + "\n")
+        subprocess.run(["git", "-C", wt, "add", "bad.txt"], check=True, env=env)
+        subprocess.run(["git", "-C", wt, "commit", "-qm", "bad"], check=True, env=env)
+        p = subprocess.run(["git", "-C", wt, "push", "-q", "origin", "side"], capture_output=True, text=True, env=env)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn(SYN["github-token"], p.stdout + p.stderr)
+
+    def test_wrong_pin_or_modified_tool_stops(self):
+        with open(os.path.join(self.local, "pin"), "w") as f:
+            f.write("0" * 40 + "\n")
+        p = self.hook()
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("固定のコミットと違う", p.stderr)
+        with open(os.path.join(self.local, "pin"), "w") as f:
+            f.write(self.pin + "\n")
+        with open(os.path.join(self.tool_repo.dir, "arh", "leakcheck.py"), "a") as f:
+            f.write("\n# changed\n")
+        p = self.hook()
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("変更がある", p.stderr)
 
 
 class TextAndFileTests(unittest.TestCase):

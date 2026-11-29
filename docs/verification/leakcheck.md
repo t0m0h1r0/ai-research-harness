@@ -18,7 +18,7 @@
 | 公開済みの履歴（件数と種類だけ） | `python3 -I <道具>/arh/leakcheck.py --repo <クローン> history --rev origin/main` |
 | 二進のファイルを許可の一覧に足す値 | `python3 -I <道具>/arh/leakcheck.py binary-hash 図.png …`（目で確かめてから、出た SHA-256 をローカルの設定の `binary_allow` に足す） |
 
-push の前のフックのひな形は `arh/hooks/pre-push`（デプロイが役割のクローンの `.git/hooks/pre-push` に置く。今は手で置く）。道具の絶対の場所（`ARH_LEAKCHECK`、検査される側の外）を `-I` で起動し、道具が見つからなければ終了 2。git が標準入力に渡す（ローカルの ref、ローカルの SHA、リモートの ref、リモートの SHA）の**全ての組**を検査する（HEAD でない枝・タグの push も、注釈つきタグの本文と作成者も、枝・タグの名前も）。
+push の前のフックのひな形は `arh/hooks/pre-push`。既定で `/opt/arh-tool` の道具と `/opt/arh-tool-local` の禁止の値の一覧（`leak-local.toml`）・固定のコミット（`pin`）を使う（環境の変数 `ARH_TOOL`・`ARH_TOOL_LOCAL` で変えられる）。道具が無い・一覧が無い・**道具が固定のコミットと違う・道具に変更がある**ときは終了 2。道具は `-I` で起動する。git が標準入力に渡す（ローカルの ref、ローカルの SHA、リモートの ref、リモートの SHA）の**全ての組**を検査する（HEAD でない枝・タグの push も、注釈つきタグの本文と作成者も、枝・タグの名前も）。今の研究のホストでの使い方は `docs/adoption-current-host.md`。
 終了の状態：0 = 検出なし、1 = 検出あり（push・投稿を止める）、2 = 検査できない（規則・ローカルの設定・git・ファイル・引数の誤り、道具が見つからない、**`push`・`pre-push` でローカルの禁止の値の一覧が無い**〔この計算機に固有の値の検査の未実施を通さない。R-SAFE-1。`--allow-no-local` で明示して省ける〕。これも止める）。
 
 ## 二進のファイル（E の判定 28a12cf の Major）
