@@ -141,6 +141,9 @@ SCHEMA = {
         "interval": F(str, True, _str(DURATION, "期間")),
         "lease_branch": F(str, False),
         "anomaly_role": F(str, False),                 # ラベルの不整合を直す役割（R-ORC-12）
+        "retry_max": F(int, False),                    # 失敗の後の再試行の上限（既定 3）
+        "retry_backoff": F(str, False, _str(DURATION, "期間")),   # 再試行の最初の間隔（倍々。既定 10min）
+        "resume_after": F(str, False, _str(DURATION, "期間")),    # 未完了の再開の間隔（既定 2h）
     }),
     "resources": (True, {
         "cpu_cores_max": F(int, True),

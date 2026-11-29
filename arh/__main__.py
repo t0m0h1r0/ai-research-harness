@@ -1,7 +1,7 @@
 """arh：ai-research-harness の操作の入口（標準ライブラリだけ）。
 
   python3 -m arh config-check <profile.toml> [--local local.toml]
-  python3 -m arh queue --profile <profile.toml> [--local …] [--with-sessions]
+  python3 -m arh queue --profile <profile.toml> [--local …] [--no-sessions] [--state FILE]
   python3 -m arh sessions [--claude-home DIR] [--roles a,b] [--map FILE]
                           [--include-ids] [--output FILE] [--now ISO]
 
@@ -117,14 +117,22 @@ def cmd_queue(a: argparse.Namespace) -> int:
         fetch = queue.fetch_gh
     reads = queue.read_all(cfg, fetch)
     sessions = None
-    if a.with_sessions:
+    if not a.no_sessions:
         now = time.time()
         named = {r: {"session_name": v["session_name"]} for r, v in cfg["roles"].items() if "session_name" in v}
         results, _ = sessionstate.detect(os.path.expanduser(a.claude_home), now, sorted(cfg["roles"]),
                                          explicit=named or None)
         sessions = {r.role: r.to_dict() for r in results}
+    state = None
+    if a.state:
+        try:
+            with open(a.state, encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            state = {"roles": {r: {"last_run": "invalid"} for r in cfg["roles"]}}  # 読めない記録 = 全て不明
     now = time.time()
-    doc = {"checked_at": sessionstate._iso(now), "dry_run": True, **queue.judge(cfg, reads, sessions, now=now)}
+    doc = {"checked_at": sessionstate._iso(now), "dry_run": True,
+           **queue.judge(cfg, reads, sessions, now=now, state=state)}
     print(json.dumps(doc, ensure_ascii=False, indent=2))
     return 0
 
@@ -150,7 +158,9 @@ def main(argv: list[str] | None = None) -> int:
     q = sub.add_parser("queue", help="GitHub のキューから、役割ごとに起こすべきかを出す（読み取りだけ・dry-run）")
     q.add_argument("--profile", required=True)
     q.add_argument("--local")
-    q.add_argument("--with-sessions", action="store_true", help="セッションの状態（arh sessions）も見る")
+    q.add_argument("--no-sessions", action="store_true",
+                   help="セッションの状態を見ない（試験用。全ての役割が不明 = 起こさない）")
+    q.add_argument("--state", help="前回の実行の記録（JSON。読むだけ。無ければ初回として扱う）")
     q.add_argument("--claude-home", default="~/.claude")
     q.add_argument("--fixture-dir", help="GitHub の代わりに <repo のキー>.jsonl を読む（試験用）")
     q.set_defaults(func=cmd_queue)

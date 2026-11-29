@@ -17,6 +17,7 @@ from arh.__main__ import main
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
 NOW = q._parse_ts("2026-01-10T12:00:00Z")
+IDLE = {r: {"state": "idle"} for r in "abcdefg"}
 
 
 def cfg() -> dict:
@@ -33,8 +34,16 @@ def reads(research=(), harness=(), research_ok=True, harness_ok=True):
             "harness": q.RepoRead(harness_ok, list(harness) if harness_ok else [], None if harness_ok else "x")}
 
 
+def J(r, sessions=IDLE, state=None, now=NOW):
+    return q.judge(cfg(), r, sessions, now=now, state=state)
+
+
 def role(doc, r):
     return next(x for x in doc["roles"] if x["role"] == r)
+
+
+def last(sig, end="completed", ended="2026-01-10T11:30:00Z", **kw):
+    return {"last_run": {"ended_at": ended, "end_reason": end, "signature": sig, **kw}}
 
 
 class ItemRuleTests(unittest.TestCase):
@@ -47,107 +56,176 @@ class ItemRuleTests(unittest.TestCase):
             self.assertIsNone(q.classify_item(it("r", 1, lab))[0])
         self.assertIsNone(q.classify_item(it("r", 1, "type:epic", "status:ready"))[0])
 
-    def test_wait_beats_work_when_both(self):
-        rank, _, anomaly = q.classify_item(it("r", 1, "status:ready", "status:blocked"))
-        self.assertIsNone(rank)
-        self.assertIn("複数", anomaly)
-
-    def test_two_work_states_take_higher_and_report(self):
-        rank, why, anomaly = q.classify_item(it("r", 1, "status:ready", "status:doing"))
-        self.assertEqual((rank, why), (1, "status:doing"))
-        self.assertIn("複数", anomaly)
-
     def test_no_or_unknown_status(self):
-        self.assertEqual(q.classify_item(it("r", 1))[0:1], (None,))
         self.assertIn("無い", q.classify_item(it("r", 1))[2])
         self.assertIn("未知", q.classify_item(it("r", 1, "status:weird"))[2])
 
 
-class JudgeTests(unittest.TestCase):
+class OrderTests(unittest.TestCase):
+    def test_status_then_priority_order(self):
+        # 規約の 6 節：doing → review → ready、同じ状態では優先度の高い順
+        items = [it("research", 1, "owner:a", "status:ready", "priority:p0"),
+                 it("research", 2, "owner:a", "status:review", "priority:p2"),
+                 it("research", 3, "owner:a", "status:review", "priority:p0"),
+                 it("research", 4, "owner:a", "status:doing", "priority:p1"),
+                 it("research", 5, "owner:a", "status:ready", "priority:p1"),
+                 it("research", 6, "owner:a", "status:ready")]
+        doc = J(reads(items))
+        self.assertEqual([w["number"] for w in role(doc, "a")["work"]], [4, 3, 2, 1, 5, 6])
+        self.assertEqual(role(doc, "a")["work"][0]["priority"], "p1")
+
+
+class WakeTests(unittest.TestCase):
     def test_empty_queues_do_not_wake_anyone(self):
-        doc = q.judge(cfg(), reads())
+        doc = J(reads())
         self.assertTrue(all(r["wake"] is False for r in doc["roles"]))
 
     def test_fable_roles_not_woken_without_their_queue(self):
-        # 他の役割の仕事だけがある → B・D は起こさない（AC-07）
-        doc = q.judge(cfg(), reads([it("research", 1, "owner:a", "status:ready"),
-                                    it("research", 2, "owner:b", "status:ready")]))
-        self.assertIs(role(doc, "b")["wake"], False)   # B は owner:b かつ status:decision だけ
+        doc = J(reads([it("research", 1, "owner:a", "status:ready"),
+                       it("research", 2, "owner:b", "status:ready")]))
+        self.assertIs(role(doc, "b")["wake"], False)
         self.assertIs(role(doc, "d")["wake"], False)
         self.assertIs(role(doc, "a")["wake"], True)
+        self.assertEqual(role(doc, "a")["reason_kind"], "queue-changed")
 
     def test_b_wakes_on_decision(self):
-        doc = q.judge(cfg(), reads(harness=[it("harness", 9, "owner:b", "status:decision")]))
-        self.assertIs(role(doc, "b")["wake"], True)
+        self.assertIs(role(J(reads(harness=[it("harness", 9, "owner:b", "status:decision")])), "b")["wake"], True)
 
     def test_needs_label_pr_counts_for_c_and_e(self):
         pr = it("research", 5, "owner:e", "status:review", "needs:c", kind="pr")
-        doc = q.judge(cfg(), reads([pr]))
+        doc = J(reads([pr]))
         self.assertIs(role(doc, "c")["wake"], True)
         self.assertIs(role(doc, "e")["wake"], True)
-        self.assertEqual(role(doc, "c")["work"][0]["kind"], "pr")
 
-    def test_needs_only_pr_blocked_is_not_work(self):
-        pr = it("research", 5, "owner:a", "status:blocked", "needs:c", kind="pr")
-        self.assertIs(role(q.judge(cfg(), reads([pr])), "c")["wake"], False)
-
-    def test_epic_is_not_work(self):
-        doc = q.judge(cfg(), reads(harness=[it("harness", 1, "owner:f", "type:epic")]))
+    def test_blocked_and_epic_are_not_work(self):
+        doc = J(reads([it("research", 5, "owner:a", "status:blocked", "needs:c", kind="pr")],
+                      [it("harness", 1, "owner:f", "type:epic")]))
+        self.assertIs(role(doc, "c")["wake"], False)
         self.assertIs(role(doc, "f")["wake"], False)
         self.assertEqual(role(doc, "f")["excluded"], 1)
 
-    def test_work_sorted_by_rank(self):
-        doc = q.judge(cfg(), reads([it("research", 3, "owner:a", "status:ready"),
-                                    it("research", 4, "owner:a", "status:doing")]))
-        self.assertEqual([w["number"] for w in role(doc, "a")["work"]], [4, 3])
 
-    def test_unread_repo_unknown_unless_work_known(self):
-        doc = q.judge(cfg(), reads(research_ok=False))
-        self.assertIsNone(role(doc, "a")["wake"])           # 研究のリポジトリだけを見る役割
-        self.assertIsNone(role(doc, "c")["wake"])           # 両方を見る役割で仕事が無い
-        doc = q.judge(cfg(), reads(harness=[it("harness", 2, "owner:c", "status:review")], research_ok=False))
-        self.assertIs(role(doc, "c")["wake"], True)         # 読めた側に仕事があれば起こす
+class SafetyTests(unittest.TestCase):
+    """R-SAFE-1：確かめられないときは起こさない。"""
+
+    def test_any_unread_repo_means_no_wake_even_with_work(self):
+        doc = J(reads(harness=[it("harness", 2, "owner:c", "status:review")], research_ok=False))
+        self.assertIsNone(role(doc, "c")["wake"])           # 読めた側に仕事があっても
+        self.assertEqual(role(doc, "c")["reason_kind"], "unread")
         self.assertIs(role(doc, "g")["wake"], False)        # G は基盤だけ。読めている
 
+    def test_sessions_not_checked_or_unknown(self):
+        r = reads([it("research", 1, "owner:a", "status:ready")])
+        self.assertIsNone(role(J(r, sessions=None), "a")["wake"])
+        self.assertIsNone(role(J(r, sessions={"a": {"state": "unknown"}}), "a")["wake"])
+        self.assertIsNone(role(J(r, sessions={}), "a")["wake"])
+
+    def test_running_or_limited_suppress(self):
+        r = reads([it("research", 1, "owner:a", "status:ready")])
+        self.assertIs(role(J(r, sessions={"a": {"state": "running"}}), "a")["wake"], False)
+        self.assertIs(role(J(r, sessions={"a": {"state": "rate_limited", "reset_passed": False}}), "a")["wake"], False)
+        self.assertIs(role(J(r, sessions={"a": {"state": "rate_limited", "reset_passed": None}}), "a")["wake"], False)
+        self.assertIs(role(J(r, sessions={"a": {"state": "rate_limited", "reset_passed": True}}), "a")["wake"], True)
+
+    def test_invalid_state_record_is_unknown(self):
+        r = reads([it("research", 1, "owner:a", "status:ready")])
+        for bad in ("invalid", {"end_reason": "exploded", "ended_at": "2026-01-10T00:00:00Z", "signature": "x"},
+                    {"end_reason": "completed", "ended_at": "yesterday", "signature": "x"},
+                    {"end_reason": "failed", "ended_at": "2026-01-10T00:00:00Z", "signature": "x",
+                     "consecutive_failures": -1}):
+            doc = J(r, state={"roles": {"a": {"last_run": bad}}})
+            self.assertIsNone(role(doc, "a")["wake"], bad)
+            self.assertEqual(role(doc, "a")["reason_kind"], "state-invalid")
+
+
+class AnomalyTests(unittest.TestCase):
+    def test_structural_anomalies_are_not_a_basis_and_notify_f(self):
+        items = [it("research", 1, "owner:a", "owner:c", "status:ready"),   # 担当が複数
+                 it("research", 2, "owner:a", "status:ready", "status:review"),  # 状態が複数
+                 it("research", 3, "owner:a"),                                # 状態なし
+                 it("research", 4, "status:review", kind="pr")]               # 担当なし
+        doc = J(reads(items))
+        self.assertIs(role(doc, "a")["wake"], False)       # 不整合の項目だけ → A を起こさない
+        self.assertIs(role(doc, "c")["wake"], False)       # 複数の担当を誤って起こさない
+        self.assertEqual(role(doc, "a")["excluded_anomalous"], 3)
+        self.assertIs(role(doc, "f")["wake"], True)
+        self.assertEqual(role(doc, "f")["reason_kind"], "anomaly")
+        self.assertEqual({a["number"] for a in doc["anomalies"] if a["kind"] == "structural"}, {1, 2, 3, 4})
+
+    def test_interrupted_relabel_is_detected(self):
+        doc = J(reads([it("research", 7, "status:review")]))
+        self.assertEqual(doc["anomalies"][0]["number"], 7)
+        self.assertIs(role(doc, "f")["wake"], True)
+
+    def test_anomaly_wake_not_repeated_when_unchanged(self):
+        r = reads([it("research", 7, "status:review")])
+        first = role(J(r), "f")
+        st = {"roles": {"f": {**last(first["signature"]), "anomaly_signature": first["anomaly_signature"]}}}
+        self.assertIs(role(J(r, state=st), "f")["wake"], False)
+
+    def test_stale_doing_is_warning_not_exclusion(self):
+        doc = J(reads([it("research", 4, "owner:a", "status:doing", updated="2026-01-07T00:00:00Z")]))
+        self.assertIs(role(doc, "a")["wake"], True)
+        self.assertEqual(doc["anomalies"][0]["kind"], "stale")
+        self.assertIs(role(doc, "f")["wake"], False)       # 構造の不整合ではないので F は起こさない
+
+
+class PreviousRunTests(unittest.TestCase):
+    def setUp(self):
+        self.r = reads([it("research", 1, "owner:a", "status:ready")])
+        self.sig = role(J(self.r), "a")["signature"]
+
+    def test_unchanged_queue_after_completed_run_does_not_wake(self):
+        doc = J(self.r, state={"roles": {"a": last(self.sig)}})
+        self.assertEqual((role(doc, "a")["wake"], role(doc, "a")["reason_kind"]), (False, "none"))
+
+    def test_changed_queue_wakes(self):
+        doc = J(self.r, state={"roles": {"a": last("other")}})
+        self.assertEqual(role(doc, "a")["reason_kind"], "queue-changed")
+
+    def test_unfinished_doing_resumes(self):
+        r = reads([it("research", 1, "owner:a", "status:doing")])
+        sig = role(J(r), "a")["signature"]
+        doc = J(r, state={"roles": {"a": last(sig, end="interrupted")}})
+        self.assertEqual((role(doc, "a")["wake"], role(doc, "a")["reason_kind"]), (True, "unfinished"))
+        doc = J(r, state={"roles": {"a": last(sig, end="completed", ended="2026-01-10T11:30:00Z")}})
+        self.assertIs(role(doc, "a")["wake"], False)       # 完了の直後は待つ
+        doc = J(r, state={"roles": {"a": last(sig, end="completed", ended="2026-01-10T09:00:00Z")}})
+        self.assertEqual(role(doc, "a")["reason_kind"], "unfinished")   # resume_after（2h）を過ぎた
+
+    def test_job_done_and_limit_lifted(self):
+        doc = J(self.r, state={"roles": {"a": last(self.sig, jobs_done_since=["job-1"])}})
+        self.assertEqual(role(doc, "a")["reason_kind"], "job-done")
+        doc = J(self.r, state={"roles": {"a": last(self.sig, end="rate_limited", resets_at="2026-01-10T11:50:00Z")}})
+        self.assertEqual(role(doc, "a")["reason_kind"], "limit-lifted")
+        doc = J(self.r, state={"roles": {"a": last(self.sig, end="rate_limited", resets_at="2026-01-10T12:30:00Z")}})
+        self.assertIs(role(doc, "a")["wake"], False)
+
+    def test_retry_backoff_and_limit(self):
+        # 1 回目の失敗：10 分の後に再試行
+        doc = J(self.r, state={"roles": {"a": last(self.sig, end="failed", ended="2026-01-10T11:55:00Z",
+                                                   consecutive_failures=1)}})
+        self.assertIs(role(doc, "a")["wake"], False)
+        doc = J(self.r, state={"roles": {"a": last(self.sig, end="failed", ended="2026-01-10T11:45:00Z",
+                                                   consecutive_failures=1)}})
+        self.assertEqual(role(doc, "a")["reason_kind"], "retry")
+        # 2 回目：20 分
+        doc = J(self.r, state={"roles": {"a": last(self.sig, end="timeout", ended="2026-01-10T11:45:00Z",
+                                                   consecutive_failures=2)}})
+        self.assertIs(role(doc, "a")["wake"], False)
+        # 上限：起こさず F に知らせる
+        doc = J(self.r, state={"roles": {"a": last("other", end="failed", ended="2026-01-09T00:00:00Z",
+                                                   consecutive_failures=3)}})
+        self.assertEqual((role(doc, "a")["wake"], role(doc, "a")["reason_kind"]), (False, "retry-limit"))
+        self.assertEqual(doc["notifications"], [{"role": "a", "problem": "再試行の上限", "notify": "f"}])
+
+
+class SignatureTests(unittest.TestCase):
     def test_signature_changes_with_labels_or_update(self):
         a = q.signature([it("r", 1, "status:ready")])
         self.assertEqual(a, q.signature([it("r", 1, "status:ready")]))
         self.assertNotEqual(a, q.signature([it("r", 1, "status:doing")]))
         self.assertNotEqual(a, q.signature([it("r", 1, "status:ready", updated="2026-01-10T11:00:01Z")]))
-
-    def test_sessions_running_or_limited_suppress_wake(self):
-        r = reads([it("research", 1, "owner:a", "status:ready")])
-        doc = q.judge(cfg(), r, {"a": {"state": "running"}})
-        self.assertIs(role(doc, "a")["wake"], False)
-        doc = q.judge(cfg(), r, {"a": {"state": "rate_limited", "reset_passed": False}})
-        self.assertIs(role(doc, "a")["wake"], False)
-        doc = q.judge(cfg(), r, {"a": {"state": "rate_limited", "reset_passed": True}})
-        self.assertIs(role(doc, "a")["wake"], True)
-        doc = q.judge(cfg(), r, {"a": {"state": "unknown"}})
-        self.assertIs(role(doc, "a")["wake"], True)
-        self.assertIn("不明", role(doc, "a")["reason"])
-
-    def test_label_anomalies_wake_anomaly_role(self):
-        items = [it("research", 1, "status:review", kind="pr"),               # 担当なし
-                 it("research", 2, "owner:a", "owner:c", "status:ready"),     # 担当が複数
-                 it("research", 3, "owner:a"),                                # 状態なし
-                 it("research", 4, "owner:a", "status:doing", updated="2026-01-07T00:00:00Z"),  # 長時間
-                 it("harness", 1, "owner:f", "type:epic")]                    # 親タスク：不整合でない
-        doc = q.judge(cfg(), reads(items[:4], items[4:]), now=NOW)
-        probs = {(a["repo"], a["number"]): a["problem"] for a in doc["anomalies"]}
-        self.assertEqual(set(probs), {("research", 1), ("research", 2), ("research", 3), ("research", 4)})
-        self.assertIn("担当のラベルが無い", probs[("research", 1)])
-        self.assertIn("担当のラベルが複数", probs[("research", 2)])
-        self.assertIn("状態のラベルが無い", probs[("research", 3)])
-        self.assertIn("時間更新が無い", probs[("research", 4)])
-        self.assertIs(role(doc, "f")["wake"], True)
-        self.assertIn("不整合が 4 件", role(doc, "f")["reason"])
-
-    def test_interrupted_relabel_is_detected(self):
-        # 付け替えの途中（owner を外した後、付ける前）で止まった Issue
-        doc = q.judge(cfg(), reads([it("research", 7, "status:review")]), now=NOW)
-        self.assertEqual(doc["anomalies"][0]["number"], 7)
-        self.assertIs(role(doc, "f")["wake"], True)
 
 
 class FetchTests(unittest.TestCase):
@@ -191,19 +269,35 @@ class FetchTests(unittest.TestCase):
 
 
 class CliTests(unittest.TestCase):
-    def test_fixture_run(self):
+    def test_fixture_run_without_sessions_wakes_nobody(self):
         with tempfile.TemporaryDirectory() as d:
-            with open(os.path.join(d, "research.jsonl"), "w") as f:
-                f.write(json.dumps({"number": 1, "labels": ["owner:d", "status:ready"],
-                                    "updated_at": "2026-01-10T00:00:00Z", "pr": False}) + "\n")
+            for k in ("research", "harness"):
+                with open(os.path.join(d, f"{k}.jsonl"), "w") as f:
+                    if k == "research":
+                        f.write(json.dumps({"number": 1, "labels": ["owner:d", "status:ready"],
+                                            "updated_at": "2026-01-10T00:00:00Z", "pr": False}) + "\n")
             buf = io.StringIO()
             with redirect_stdout(buf):
-                self.assertEqual(main(["queue", "--profile", PROFILE, "--fixture-dir", d]), 0)
+                self.assertEqual(main(["queue", "--profile", PROFILE, "--fixture-dir", d, "--no-sessions"]), 0)
         doc = json.loads(buf.getvalue())
         self.assertTrue(doc["dry_run"])
-        self.assertIs(role(doc, "d")["wake"], True)
-        self.assertFalse(doc["repos"]["harness"]["ok"])       # 試験のデータが無い = 読めない
-        self.assertIsNone(role(doc, "g")["wake"])
+        self.assertIsNone(role(doc, "d")["wake"])           # セッションを確かめていない = 起こさない
+        self.assertEqual(role(doc, "d")["work"][0]["number"], 1)
+
+    def test_unreadable_state_file_is_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            for k in ("research", "harness"):
+                open(os.path.join(d, f"{k}.jsonl"), "w").close()
+            st = os.path.join(d, "state.json")
+            with open(st, "w") as f:
+                f.write("{")
+            home = os.path.join(d, "home")
+            os.makedirs(os.path.join(home, "sessions"))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                main(["queue", "--profile", PROFILE, "--fixture-dir", d, "--state", st, "--claude-home", home])
+        doc = json.loads(buf.getvalue())
+        self.assertTrue(all(r["wake"] is None for r in doc["roles"]))
 
 
 if __name__ == "__main__":
