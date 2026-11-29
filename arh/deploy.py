@@ -228,7 +228,9 @@ def inspect(it: Item, prefix: str | None = None) -> tuple[str, str]:
     try:
         st = os.lstat(it.path)
     except FileNotFoundError:
-        if it.kind == "init" and os.path.exists(os.path.join(os.path.dirname(os.path.dirname(it.path)), DEPLOYED_MARK)):
+        if it.kind == "init" and os.path.isdir(os.path.dirname(it.path)) and \
+                os.path.exists(os.path.join(os.path.dirname(os.path.dirname(it.path)), DEPLOYED_MARK)):
+            # 役割の場所があるのに記録が無い = 失われた。役割の場所が無ければ新しい役割（作る。C の判定 PR #39 の軽微）
             # 展開済みの場所で記録が失われた：作り直さない（設計 8.1：失った記録は不明。C の判定 PR #39）
             return CONFLICT, "前回の実行の記録が失われている（作り直さない。運用者が確かめて role-record init で作る）"
         return CREATE, ""

@@ -47,6 +47,7 @@ LOCK_REPORT_AFTER = 12 * 3600   # 役割の鍵がこれより長く使われ続�
 PENDING_MAX = 4096          # 判定が渡す起動の理由の大きさの上限
 LOCK_WAIT = 1.0             # 本体が役割の鍵を待つ時間（判定が確かめるために一瞬取るのと衝突しないため）
 BUSY_REPORT_AFTER = 3       # 本体が鍵を取れずに 75 で終わった回数がこれに達したら不明（3 周で報告に届く）
+BUSY_RETRY_AFTER = 3600     # 不明にした後、鍵が空いていればこの時間の後にもう一度起こす（一時の衝突で止まったままにしない）
 LOCK_BUSY = 75              # 本体が役割の鍵を取れなかった（attach などが使用中）。記録・保留を変えない
 RATE_LIMIT_MAX = 3          # 利用枠で続けて終わった回数の上限（超えたら保留。時計のずれ・枠の違いで起こし続けない）
 RATE_LIMIT_FALLBACK = 5 * 3600   # 利用枠の解除の時刻が出力に無いとき、終わりの時刻からこの時間を解除とみなす（5 時間の窓）
@@ -241,9 +242,13 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
     except (TypeError, ValueError, OverflowError):
         busy = BUSY_REPORT_AFTER
     if busy >= BUSY_REPORT_AFTER:
-        # 起こしても本体が鍵を取れずに 75 で終わり続けている：判定の確かめ方で見えない保持がある。起こさない（3 周で報告）
-        sessions[r] = {"state": "unknown"}
-        return
+        # 起こしても本体が鍵を取れずに 75 で終わり続けた：判定の確かめ方で見えない保持がありうる。起こさない（3 周で報告）。
+        # ただし鍵が空いた状態で BUSY_RETRY_AFTER がたてば、もう一度起こす（一時の衝突で止まったままにしない。C の判定 PR #39）。
+        # 運用者は `arh role-record clear-busy <r>` で、すぐに数え直せる
+        at = _queue._parse_ts(str(rec.get("busy_at") or ""))
+        if at is None or now - at < BUSY_RETRY_AFTER:
+            sessions[r] = {"state": "unknown"}
+            return
     if rec.get("status") == "initial":
         sessions[r] = {"state": "idle"}         # デプロイの直後：前回の実行なし
         return
@@ -435,6 +440,17 @@ class RecordError(Exception):
     """記録を書けない・書いてはいけない（起動しない）。"""
 
 
+def record_clear_busy(paths: Paths, r: str) -> bool:
+    """運用者の戻し方：75 の回数を消す（記録のほかの欄は変えない）。消したら True。"""
+    kind, rec = read_record(paths, r)
+    if kind != "ok":
+        raise RecordError("前回の実行の記録が無い・読めない")
+    if "busy_count" not in rec and "busy_at" not in rec:
+        return False
+    write_json(paths.role_record(r), {k: v for k, v in rec.items() if k not in ("busy_count", "busy_at")}, mode=0o644)
+    return True
+
+
 def record_init(paths: Paths, r: str, now: float) -> bool:
     """デプロイの直後の初期の記録。既にあれば何もしない（冪等。False）。"""
     if os.path.lexists(paths.role_record(r)):
@@ -519,7 +535,7 @@ def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str
             busy = int(before.get("busy_count", 0)) + 1
         except (TypeError, ValueError, OverflowError):
             busy = BUSY_REPORT_AFTER
-        write_json(paths.role_record(r), {**before, "busy_count": busy}, mode=0o644)
+        write_json(paths.role_record(r), {**before, "busy_count": busy, "busy_at": iso(now)}, mode=0o644)
         return {"role": r, "started": False, "reason": "役割の鍵が使用中（記録を開始の前に戻した）"}
     prev = rec.get("last_run") if isinstance(rec.get("last_run"), dict) else {}
     end_now = iso(now)

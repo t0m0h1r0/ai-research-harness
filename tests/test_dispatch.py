@@ -358,7 +358,7 @@ class CReviewTests(Env):
         dp.record_start(self.paths, "a", "0123abcd", NOW)
         res = dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
         self.assertFalse(res["started"])
-        strip = lambda d: {k: v for k, v in d.items() if k != "busy_count"}   # 75 の回数だけは数える（PR #39）
+        strip = lambda d: {k: v for k, v in d.items() if k not in ("busy_count", "busy_at")}   # 75 の回数と時刻は数える
         self.assertEqual(strip(self.record("a")), before)
         self.assertFalse(os.path.exists(self.paths.hold("a")))
         for _ in range(4):                                       # 何度あっても失敗の回数を使わない・保留にしない
@@ -626,13 +626,37 @@ class LockProbeTests(Env):
         t.join()
         self.assertEqual(rc, 0)
 
+    def test_busy_unknown_recovers_after_time_or_clear(self):
+        for _ in range(dp.BUSY_REPORT_AFTER):                  # 一時の衝突で 75 が 3 回続いた
+            dp.record_start(self.paths, "a", "0123abcd", NOW)
+            dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
+        rd = reads(it(1, "owner:a", "status:ready"))
+        rep = self.run_dispatch(rd, now=NOW + 60)
+        self.assertEqual(next(j for j in rep["judge"] if j["role"] == "a")["reason_kind"], "session-unknown")
+        rep = self.run_dispatch(rd, now=NOW + dp.BUSY_RETRY_AFTER + 60)   # 鍵が空いたまま時間がたてば起こす
+        self.assertEqual([x["role"] for x in rep["launched"]], ["a"])
+        self.assertNotIn("busy_count", self.record("a"))       # 通常の終わりで数え直す
+        for _ in range(dp.BUSY_REPORT_AFTER):
+            dp.record_start(self.paths, "a", "0123abcd", NOW)
+            dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
+        with dp.try_lock(self.paths.lock("role-a")) as got:   # 鍵が使われている間は、時間がたっても動作中
+            self.assertTrue(got)
+            st, sess = dp.build_state(self.paths, ["a"], now=NOW + dp.BUSY_RETRY_AFTER + 60)
+            self.assertEqual(sess["a"]["state"], "running")
+        from arh import __main__ as m                          # 運用者の戻し方
+        args = ["--profile", PROFILE, "--state", self.paths.state]
+        self.assertEqual(m.main(["role-record", "clear-busy", "a", *args]), 0)
+        self.assertNotIn("busy_count", self.record("a"))
+        st, sess = dp.build_state(self.paths, ["a"], now=NOW + 60)
+        self.assertEqual(sess["a"]["state"], "idle")
+
     def test_repeated_busy_exits_become_unknown(self):
         before = self.record("a")
         for k in range(dp.BUSY_REPORT_AFTER):
             dp.record_start(self.paths, "a", "0123abcd", NOW)
             dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
             self.assertEqual(self.record("a")["busy_count"], k + 1)
-        self.assertEqual({k: v for k, v in self.record("a").items() if k != "busy_count"}, before)
+        self.assertEqual({k: v for k, v in self.record("a").items() if k not in ("busy_count", "busy_at")}, before)
         st, sess = dp.build_state(self.paths, ["a"], now=NOW)
         self.assertEqual(sess["a"], {"state": "unknown"})       # 見えない保持がある：起こさない（3 周で報告）
         dp.record_start(self.paths, "a", "0123abcd", NOW)        # 通常の終わりで数え直す

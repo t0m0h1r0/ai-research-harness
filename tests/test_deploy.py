@@ -238,6 +238,15 @@ class Layout06Tests(Base):
         with self.assertRaises(dp.DeployError):                          # 権限は確かめる
             self.run_deploy()
 
+    def test_new_role_place_is_created_not_lost(self):
+        import shutil
+        self.run_deploy()
+        shutil.rmtree(self.state("a"))                                     # 役割の場所が無い = 新しい役割
+        rep = self.run_deploy()
+        self.assertTrue(all(s["ok"] for s in rep["steps"]))
+        with open(self.state("a", "record.json")) as f:
+            self.assertEqual(json.load(f), {"status": "initial"})
+
     def test_lost_record_after_deploy_is_not_recreated(self):
         self.run_deploy()
         os.unlink(self.state("a", "record.json"))
