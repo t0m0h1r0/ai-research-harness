@@ -1,0 +1,5 @@
+   own tree, all root-owned (control)                                       trust done
+   <prefix>/lib every user can write (rename the library; add pythonXY.zip) trust done
+   a directory link in the library to a place holding a writable module     trust done
+   a writable <prefix>/lib/pythonXY.zip (first on sys.path)                 trust done
+--- exit 0; real commands reached: 0

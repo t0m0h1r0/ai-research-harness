@@ -1,0 +1,8 @@
+== with the net test expecting AssertionError only (E's check of the requested fix): unbroken
+OK
+--- exit 0; real commands reached: 0
+== the same with _inside always true
+ERROR: test_net_is_in_place_and_refuses_outside (tests.test_deploy_system.NetTests.test_net_is_in_place_and_refuses_outside)
+FileNotFoundError: [Errno 2] No such file or directory: '/proc/arh-should-not-exist-xyz'
+FAILED (errors=1)
+--- exit 1; real commands reached: 0
