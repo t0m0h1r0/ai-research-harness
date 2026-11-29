@@ -540,15 +540,55 @@ class Review2Tests(Base):
             with self.subTest(cmd=cmd[0]), mock.patch.dict(os.environ, {"VIRTUAL_ENV": ""}):
                 with self.assertRaises(jb.JobError):
                     jb.run_job(self.st, cmd, self.cwd, label=f"w{k}", launcher="direct")
-        self.assertEqual(jb.interpreters(["env", "A=1", "python3", "x"], self.cwd), ["python3"])
-        self.assertEqual(jb.interpreters(["env", "-S", f"A=1 {py} c.py"], self.cwd), [py])          # env -S の中も
+        self.assertEqual(jb.interpreters(["env", "A=1", "python3", "x"], self.cwd), (["python3"], True))
+        self.assertEqual(jb.interpreters(["env", "-S", f"A=1 {py} c.py"], self.cwd), ([py], True))  # env -S の中も
+        for k, cmd in enumerate((["bash", "-lc", f"{py} c.py"], ["bash", "-ec", f"cd . && {py} c.py"],
+                                 ["sh", "-c", f"true;{py} c.py"], ["timeout", "60", py, "c.py"],
+                                 ["nice", "-n", "5", py, "c.py"])):
+            with self.subTest(cmd=cmd), mock.patch.dict(os.environ, {"VIRTUAL_ENV": ""}):   # 束・区切り・前置き
+                with self.assertRaises(jb.JobError):
+                    jb.run_job(self.st, cmd, self.cwd, label=f"b{k}", launcher="direct")
         venv = os.path.dirname(os.path.dirname(py))
         for k, cmd in enumerate((["sh", "-c", "echo hi"], ["env", "-S", "sh -c true"], ["make"])):
             # 有効化した仮想環境は、コマンドの形によらず確かめる（C の判定 PR #42 の後退の再現）
             with self.subTest(cmd=cmd), mock.patch.dict(os.environ, {"VIRTUAL_ENV": venv}):
                 with self.assertRaises(jb.JobError):
                     jb.run_job(self.st, cmd, self.cwd, label=f"v{k}", launcher="direct")
-        self.assertEqual(jb.interpreters(["sh", "-c", "echo hi"], self.cwd), [])
+        self.assertEqual(jb.interpreters(["sh", "-c", "echo hi"], self.cwd), ([], False))   # 調べきれていない
+
+    def test_python_named_script_is_not_executed_at_submit(self):
+        # E の判定（PR #42 の Minor 1）：sys.path を聞く（実行する）のは、名前が python・python3・python3.N の物だけ
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "tools", "python_job.sh"), "#!/bin/sh\necho ran >> \"$MARK\"\n")
+        os.chmod(os.path.join(self.cwd, "tools", "python_job.sh"), 0o755)
+        commit_all(self.cwd, env)
+        mark = os.path.join(self.tmp.name, "mark")
+        with mock.patch.dict(os.environ, {"VIRTUAL_ENV": "", "MARK": mark}):
+            res = jb.run_job(self.st, ["sh", "-c", "tools/python_job.sh"], self.cwd, label="pj", launcher="direct")
+        self.procs.append(res["_proc"])
+        res["_proc"].wait(timeout=10)
+        with open(mark) as f:
+            self.assertEqual(f.read().splitlines(), ["ran"])                 # ジョブの 1 回だけ（投入の時に動かない）
+        self.assertIs(self.rec(res["id"])["interpreters_checked_all"], False)  # シェルの文字列は未確認と記録
+
+    def test_fresh_oserror_midway_restores_previous(self):
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "s.txt"), "v1\n")
+        commit_all(self.cwd, env)
+        write(os.path.join(self.cwd, "u.txt"), "u1")
+        cmd = ["sh", "-c", 'echo r > result.txt; echo o > "$ARH_JOB_OUTPUT/out.txt"']
+        a = jb.run_job(self.st, cmd, self.cwd, label="fo", launcher="direct")
+        self.procs.append(a["_proc"])
+        a["_proc"].wait(timeout=10)
+
+        def full(*x, **k):                                           # 写しの途中で容量の不足
+            raise OSError(28, "No space left on device")
+        with mock.patch.object(jb.shutil, "copy2", full):
+            with self.assertRaises(OSError):
+                jb.run_job(self.st, cmd, self.cwd, label="fo", launcher="direct", fresh=True)
+        self.assertTrue(os.path.exists(os.path.join(self.st.src(a["id"]), "result.txt")))
+        self.assertTrue(os.path.exists(os.path.join(self.st.out(a["id"]), "out.txt")))
+        self.assertFalse([n for n in os.listdir(self.st.jobs) if ".prev-" in n])
 
     def test_fresh_refused_midway_restores_previous(self):
         env = git_repo(self.cwd)
