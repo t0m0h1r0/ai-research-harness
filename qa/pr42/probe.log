@@ -1,0 +1,38 @@
+######## wt-42base: 72f414c
+== 1. the venv ACTIVATED (VIRTUAL_ENV set), editable install of the work tree
+  python3 tools/run.py                                 refused (2)
+  sh launch.sh (outside the tree)                      refused (2)
+  sh -c '<launch.sh>'                                  refused (2)
+  bash -c 'exec $PY …' (interpreter in a variable)     refused (2)
+  env -S 'python3 tools/run.py'                        refused (2)
+== 2. not activated, the interpreter inside a wrapper
+  env <venv>/bin/python                                ACCEPTED completed live_source=False imported=EDITED
+  sh -c '<venv>/bin/python …'                          ACCEPTED completed live_source=False imported=EDITED
+  bash -lc '<venv>/bin/python …'                       ACCEPTED completed live_source=False imported=EDITED
+  bash -ec '<venv>/bin/python …'                       ACCEPTED completed live_source=False imported=EDITED
+  sh -c 'true;<venv>/bin/python …' (no space)          ACCEPTED completed live_source=False imported=EDITED
+  timeout 60 <venv>/bin/python                         ACCEPTED completed live_source=False imported=EDITED
+== 3. a file whose name starts with python, named inside sh -c: run at submission?
+  executions at submission (before the job reached it): 0 | in all: 1
+== 4. --fresh that fails midway with an error other than a refusal (disk full while copying)
+  raised: OSError
+  previous snapshot at its name: False | previous output at its name: False | renamed copies left: 2
+######## wt-42: 6713cbe
+== 1. the venv ACTIVATED (VIRTUAL_ENV set), editable install of the work tree
+  python3 tools/run.py                                 refused (2)
+  sh launch.sh (outside the tree)                      refused (2)
+  sh -c '<launch.sh>'                                  ACCEPTED completed live_source=False imported=EDITED
+  bash -c 'exec $PY …' (interpreter in a variable)     ACCEPTED completed live_source=False imported=EDITED
+  env -S 'python3 tools/run.py'                        ACCEPTED completed live_source=False imported=EDITED
+== 2. not activated, the interpreter inside a wrapper
+  env <venv>/bin/python                                refused (2)
+  sh -c '<venv>/bin/python …'                          refused (2)
+  bash -lc '<venv>/bin/python …'                       ACCEPTED completed live_source=False imported=EDITED
+  bash -ec '<venv>/bin/python …'                       ACCEPTED completed live_source=False imported=EDITED
+  sh -c 'true;<venv>/bin/python …' (no space)          ACCEPTED completed live_source=False imported=EDITED
+  timeout 60 <venv>/bin/python                         ACCEPTED completed live_source=False imported=EDITED
+== 3. a file whose name starts with python, named inside sh -c: run at submission?
+  executions at submission (before the job reached it): 1 | in all: 2
+== 4. --fresh that fails midway with an error other than a refusal (disk full while copying)
+  raised: OSError
+  previous snapshot at its name: False | previous output at its name: False | renamed copies left: 2
