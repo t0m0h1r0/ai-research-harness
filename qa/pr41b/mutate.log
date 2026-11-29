@@ -1,0 +1,8 @@
+killed    timer enabled without the flag             (--- exit 1; real commands reached: 0)
+killed    polkit: verb condition dropped             (--- exit 1; real commands reached: 0)
+killed    polkit: user condition dropped             (--- exit 1; real commands reached: 0)
+killed    polkit: any unit                           (--- exit 1; real commands reached: 0)
+SURVIVED  polkit: every other action returns YES     (--- exit 0; real commands reached: 0)
+killed    --no-lease always passed                   (--- exit 1; real commands reached: 0)
+killed    disable does nothing                       (--- exit 1; real commands reached: 0)
+SURVIVED  control: no change                         (--- exit 0; real commands reached: 0)
