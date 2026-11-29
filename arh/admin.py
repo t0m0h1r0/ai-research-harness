@@ -1,0 +1,273 @@
+"""デプロイの管理者の権限の段（#37。設計 docs/architecture.md の 8.1 節）。標準ライブラリだけ。
+
+段（全て冪等。確かめてから変える。既にある物は信じない）
+  os-users   役割の利用者 arh-<r> と判定の利用者 arh-orch。既にあれば、管理者の群に無いことを確かめる（無ければ作る）。
+             役割の利用者の linger を有効にする（利用者の systemd。ジョブ）。
+  ownership  状態の場所の所有と権限を設計 0.6 の表にする。<state> とその上の階層は root の所有で、ほかの利用者が書けないこと
+             を確かめる（書ければ止める：名前の付け替えで下の場所を置き換えられるため。PR #36 の E の Minor 1）。
+  units      役割の unit（arh-role@.service）と、役割ごとの drop-in（作業の場所）を置く。変われば daemon-reload。
+
+`--prefix` の下の展開（layout の段）の後に行う。root で動かす（それ以外は拒む）。dry-run は確かめて、行う操作を出すだけ。
+操作は Runner（命令を動かす）と Sys（利用者・所有の読み書き）を通すので、試験では偽物に差し替える。
+"""
+
+from __future__ import annotations
+
+import grp
+import os
+import pwd
+import stat
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+ADMIN_GROUPS = {"root", "sudo", "adm", "wheel", "admin", "lxd", "docker", "systemd-journal", "disk", "shadow"}
+JUDGE_USER = "arh-orch"
+UNIT_DIR = "/etc/systemd/system"
+TOOL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TEMPLATE = os.path.join(TOOL, "arh", "units", "arh-role@.service")
+
+
+def role_user(r: str) -> str:
+    return f"arh-{r}"
+
+
+class AdminError(Exception):
+    def __init__(self, problems: list[str]):
+        super().__init__("；".join(problems))
+        self.problems = problems
+
+
+@dataclass
+class Sys:
+    """利用者と所有の読み書き。試験では差し替える。root は実際の / の代わりの根（試験用の一時の場所）。"""
+    root: str = "/"
+    run: Callable[..., Any] = subprocess.run
+
+    def path(self, p: str) -> str:
+        return os.path.join(self.root, p.lstrip("/"))
+
+    def user(self, name: str):
+        try:
+            return pwd.getpwnam(name)
+        except KeyError:
+            return None
+
+    def groups_of(self, name: str) -> set[str]:
+        u = self.user(name)
+        if u is None:
+            return set()
+        out = {g.gr_name for g in grp.getgrall() if name in g.gr_mem}
+        try:
+            out.add(grp.getgrgid(u.pw_gid).gr_name)
+        except KeyError:
+            pass
+        return out
+
+    def uid_gid(self, name: str) -> tuple[int, int]:
+        u = self.user(name)
+        if u is None:
+            raise AdminError([f"利用者 {name} が無い"])
+        return u.pw_uid, u.pw_gid
+
+    def chown(self, p: str, uid: int, gid: int) -> None:
+        os.chown(p, uid, gid, follow_symlinks=False)
+
+    def root_ids(self) -> tuple[int, int]:
+        return 0, 0
+
+
+@dataclass
+class Plan:
+    actions: list[str] = field(default_factory=list)     # 行った（dry-run では行う）操作
+    ok: list[str] = field(default_factory=list)          # 既に設計どおり
+    problems: list[str] = field(default_factory=list)    # 止める理由
+
+
+def _cmd(sysx: Sys, argv: list[str], dry: bool, plan: Plan, what: str) -> None:
+    plan.actions.append(what)
+    if dry:
+        return
+    p = sysx.run(argv, capture_output=True, text=True)
+    if p.returncode != 0:
+        raise AdminError([f"{what}：失敗（終了 {p.returncode}）"])
+
+
+# ---------------------------------------------------------------- os-users
+
+def stage_users(cfg: dict, sysx: Sys, dry: bool, plan: Plan) -> None:
+    names = [JUDGE_USER] + [role_user(r) for r in sorted(cfg["roles"])]
+    missing = []
+    for name in names:          # 先に全員を確かめる（拒むときは何も変えない）
+        if sysx.user(name) is None:
+            missing.append(name)
+            continue
+        bad = sysx.groups_of(name) & ADMIN_GROUPS
+        if bad:   # 既にある利用者を信じない（#23 の段 1 で既にある利用者がいた）
+            plan.problems.append(f"利用者 {name} が管理者の群（{', '.join(sorted(bad))}）にいる（使わない）")
+        else:
+            plan.ok.append(f"利用者 {name}")
+    if plan.problems:
+        raise AdminError(plan.problems)
+    for name in missing:
+        _cmd(sysx, ["useradd", "-m", "-s", "/bin/bash", "-U", name], dry, plan, f"利用者 {name} を作る")
+    for r in sorted(cfg["roles"]):
+        name = role_user(r)
+        linger = sysx.path(f"/var/lib/systemd/linger/{name}")
+        if os.path.exists(linger):
+            plan.ok.append(f"linger {name}")
+        else:
+            _cmd(sysx, ["loginctl", "enable-linger", name], dry, plan, f"linger {name} を有効にする")
+
+
+# ---------------------------------------------------------------- ownership
+
+def wanted(cfg: dict) -> list[tuple[str, str, str, int]]:
+    """(実際のパス, 種類, 持ち主, 権限)。設計 0.6 の 8.1 節の表。"""
+    st = cfg["deploy"]["state"]
+    out = [(st, "dir", "root", 0o755), (f"{st}/locks", "dir", "root", 0o755),
+           (f"{st}/locks/dispatch", "file", "root", 0o644), (f"{st}/locks/gpu", "file", "root", 0o644),
+           (f"{st}/dispatch", "dir", JUDGE_USER, 0o755)]
+    for r in sorted(cfg["roles"]):
+        out += [(f"{st}/locks/role-{r}", "file", "root", 0o644), (f"{st}/{r}", "dir", "root", 0o755),
+                (f"{st}/{r}/out", "dir", "root", 0o700), (f"{st}/{r}/record.json", "file", "root", 0o644),
+                (f"{st}/{r}/jobs", "dir", role_user(r), 0o755)]
+    return out
+
+
+def _parents_safe(sysx: Sys, path: str) -> list[str]:
+    """path の上の全ての階層が root の所有で、ほかの利用者・群が書けないこと（PR #36 の E の Minor 1）。"""
+    bad = []
+    cur = os.path.dirname(path.rstrip("/"))
+    while True:
+        p = sysx.path(cur)
+        try:
+            s = os.lstat(p)
+        except FileNotFoundError:
+            bad.append(f"{cur}：無い")
+            break
+        if stat.S_ISLNK(s.st_mode):
+            bad.append(f"{cur}：シンボリックリンク（たどらない）")
+        elif s.st_uid != sysx.root_ids()[0] or s.st_mode & 0o022:
+            bad.append(f"{cur}：root の所有でない、または群・ほかの利用者が書ける")
+        if cur in ("/", ""):
+            break
+        cur = os.path.dirname(cur)
+    return bad
+
+
+def stage_ownership(cfg: dict, sysx: Sys, dry: bool, plan: Plan) -> None:
+    st = cfg["deploy"]["state"]
+    bad = _parents_safe(sysx, st)
+    for real, kind, owner, mode in wanted(cfg):
+        p = sysx.path(real)
+        try:
+            s = os.lstat(p)
+        except FileNotFoundError:
+            bad.append(f"{real}：無い（先に layout の段）")
+            continue
+        if stat.S_ISLNK(s.st_mode) or (kind == "dir") != stat.S_ISDIR(s.st_mode) or \
+                (kind == "file" and not stat.S_ISREG(s.st_mode)):
+            bad.append(f"{real}：種類が違う（リンク・別の種類。たどらない）")
+    if bad:
+        plan.problems += bad
+        raise AdminError(plan.problems)
+    for real, kind, owner, mode in wanted(cfg):
+        p = sysx.path(real)
+        s = os.lstat(p)
+        if owner != "root" and sysx.user(owner) is None:
+            if not dry:
+                raise AdminError([f"利用者 {owner} が無い（os-users の段の後に行う）"])
+            plan.actions.append(f"{real}：{owner} の {oct(mode)} にする（利用者は os-users の段で作る）")
+            continue
+        uid, gid = sysx.root_ids() if owner == "root" else sysx.uid_gid(owner)
+        if (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode)) == (uid, gid, mode):
+            plan.ok.append(f"{real}")
+            continue
+        plan.actions.append(f"{real}：{owner} の {oct(mode)} にする")
+        if not dry:
+            sysx.chown(p, uid, gid)        # 種類は上で確かめた（リンクでない）
+            os.chmod(p, mode)
+
+
+# ---------------------------------------------------------------- units
+
+def unit_text(cfg: dict, python: str = "/usr/bin/python3", tool: str = TOOL, runtime_max: str = "6h") -> str:
+    dep = cfg["deploy"]
+    conf = dep["config"]
+    with open(TEMPLATE, encoding="utf-8") as f:
+        t = f.read()
+    local = os.path.join(conf, "local.toml")
+    t = t.replace("User=@ROLE_USER@", "User=arh-%i").replace("--owner @ROLE_USER@", "--owner arh-%i")
+    t = t.replace("WorkingDirectory=@ROLE_WORKDIR@\n", "")         # 役割ごとの drop-in に書く
+    reps = {"@PYTHON@": python, "@TOOL@": tool, "@PROFILE@": os.path.join(conf, "profile.toml"),
+            "@LOCAL@": local, "@STATE@": dep["state"], "@CONFIG@": conf, "@RUNTIME_MAX@": runtime_max}
+    for k, v in reps.items():
+        t = t.replace(k, v)
+    body = [ln for ln in t.splitlines() if not ln.startswith("#")]
+    if any("@" in ln.replace("arh-role@", "") for ln in body):
+        raise AdminError(["unit の雛形に埋まっていない @…@ がある"])
+    return t
+
+
+def dropin_text(cfg: dict, r: str) -> str:
+    wd = os.path.join(cfg["deploy"]["root"], cfg["roles"][r]["workdir"])
+    return f"# arh：役割 {r} の作業の場所（デプロイの管理者の段が置く）\n[Service]\nWorkingDirectory={wd}\n"
+
+
+def _put(sysx: Sys, real: str, text: str, dry: bool, plan: Plan) -> bool:
+    p = sysx.path(real)
+    try:
+        with open(p, encoding="utf-8") as f:
+            if f.read() == text:
+                plan.ok.append(real)
+                return False
+    except FileNotFoundError:
+        pass
+    plan.actions.append(f"{real} を置く")
+    if not dry:
+        os.makedirs(os.path.dirname(p), mode=0o755, exist_ok=True)
+        tmp = f"{p}.arh-tmp-{os.getpid()}"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, p)
+    return True
+
+
+def stage_units(cfg: dict, sysx: Sys, dry: bool, plan: Plan, **kw) -> None:
+    changed = _put(sysx, f"{UNIT_DIR}/arh-role@.service", unit_text(cfg, **kw), dry, plan)
+    for r in sorted(cfg["roles"]):
+        changed |= _put(sysx, f"{UNIT_DIR}/arh-role@{r}.service.d/10-arh.conf", dropin_text(cfg, r), dry, plan)
+    if changed:
+        _cmd(sysx, ["systemctl", "daemon-reload"], dry, plan, "systemctl daemon-reload")
+
+
+# ---------------------------------------------------------------- 入口
+
+def run_admin(cfg: dict, dry_run: bool = False, sysx: Sys | None = None, require_root: bool = True,
+              **unit_kw) -> dict[str, Any]:
+    """管理者の段を順に行う。報告は段ごとの操作・設計どおりの物・止めた理由。"""
+    sysx = sysx or Sys()
+    if require_root and os.geteuid() != 0 and not dry_run:
+        raise AdminError(["管理者の段は root で動かす（dry-run は誰でも）"])
+    report: dict[str, Any] = {"dry_run": dry_run, "stages": []}
+    for name, fn in (("os-users", stage_users), ("ownership", stage_ownership), ("units", stage_units)):
+        plan = Plan()
+        try:
+            fn(cfg, sysx, dry_run, plan, **(unit_kw if name == "units" else {}))
+            status = "done" if not dry_run else "planned"
+        except AdminError as e:
+            plan.problems = e.problems
+            status = "failed"
+        report["stages"].append({"stage": name, "status": status, "actions": plan.actions,
+                                 "ok": len(plan.ok), "problems": plan.problems})
+        if status == "failed":
+            break
+    report["ok"] = all(s["status"] != "failed" for s in report["stages"]) and len(report["stages"]) == 3
+    return report
+
+
+if __name__ == "__main__":
+    sys.exit("python3 -m arh deploy-admin を使う")

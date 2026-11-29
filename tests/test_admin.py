@@ -1,0 +1,158 @@
+"""arh/admin.py（デプロイの管理者の段、#37）の試験。利用者の作成と命令は偽物。一時の場所を根にする。"""
+
+from __future__ import annotations
+
+import os
+import stat
+import subprocess
+import tempfile
+import tomllib
+import unittest
+from unittest import mock
+
+from arh import admin as ad
+from arh import deploy as dp
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+
+
+class User:
+    def __init__(self, name, uid):
+        self.pw_name, self.pw_uid, self.pw_gid = name, uid, uid
+
+
+class FakeSys(ad.Sys):
+    """利用者は辞書、命令は記録。useradd・loginctl の効果だけを真似る。所有の付け替えは本物（root の試験だけ）。"""
+
+    def __init__(self, root):
+        super().__init__(root=root, run=self.fake_run)
+        self.users: dict[str, User] = {}
+        self.groups: dict[str, set[str]] = {}
+        self.calls: list[list[str]] = []
+        self.next_uid = 61000
+
+    def fake_run(self, argv, **k):
+        self.calls.append(argv)
+        if argv[0] == "useradd":
+            name = argv[-1]
+            self.users[name] = User(name, self.next_uid)
+            self.groups[name] = {name}
+            self.next_uid += 1
+        elif argv[:2] == ["loginctl", "enable-linger"]:
+            p = self.path(f"/var/lib/systemd/linger/{argv[2]}")
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            open(p, "w").close()
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    def user(self, name):
+        return self.users.get(name)
+
+    def groups_of(self, name):
+        return self.groups.get(name, set())
+
+    def root_ids(self):
+        return os.getuid(), os.getgid()
+
+
+def cfg():
+    with open(PROFILE, "rb") as f:
+        return tomllib.load(f)
+
+
+@unittest.skipUnless(os.geteuid() == 0, "所有の付け替えは root の試験だけ")
+class AdminTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "root")
+        home = os.path.join(self.tmp.name, "claude-home")
+        os.makedirs(os.path.join(home, "sessions"))
+        dp.deploy(PROFILE, None, self.root, claude_home=home, home=self.tmp.name + "/h", run_doctor=False)
+        self.c = cfg()
+        self.sys = FakeSys(self.root)
+        self.st = self.c["deploy"]["state"]
+
+    def p(self, real):
+        return self.sys.path(real)
+
+    def admin(self, dry=False):
+        return ad.run_admin(self.c, dry_run=dry, sysx=self.sys, require_root=False)
+
+    def test_dry_run_plans_and_changes_nothing(self):
+        before = {d: os.lstat(os.path.join(d, n)).st_uid for d, _, ns in os.walk(self.root) for n in ns}
+        rep = self.admin(dry=True)
+        self.assertTrue(rep["ok"])
+        acts = [a for s in rep["stages"] for a in s["actions"]]
+        self.assertIn("利用者 arh-orch を作る", acts)
+        self.assertIn("linger arh-a を有効にする", acts)
+        self.assertTrue(any(a.startswith(f"{self.st}/a/jobs：arh-a") for a in acts))
+        self.assertIn("systemctl daemon-reload", acts)
+        self.assertEqual(self.sys.calls, [])                               # 命令を動かさない
+        self.assertFalse(os.path.exists(self.p("/etc/systemd/system/arh-role@.service")))
+        after = {d: os.lstat(os.path.join(d, n)).st_uid for d, _, ns in os.walk(self.root) for n in ns}
+        self.assertEqual(before, after)
+
+    def test_apply_then_idempotent(self):
+        rep = self.admin()
+        self.assertTrue(rep["ok"], rep)
+        self.assertEqual(sorted(self.sys.users), sorted(["arh-orch"] + [f"arh-{r}" for r in self.c["roles"]]))
+        jobs = os.lstat(self.p(f"{self.st}/a/jobs"))
+        self.assertEqual((jobs.st_uid, stat.S_IMODE(jobs.st_mode)), (self.sys.users["arh-a"].pw_uid, 0o755))
+        disp = os.lstat(self.p(f"{self.st}/dispatch"))
+        self.assertEqual(disp.st_uid, self.sys.users["arh-orch"].pw_uid)
+        self.assertEqual(os.lstat(self.p(f"{self.st}/a/out")).st_uid, os.getuid())     # root（試験では実行者）
+        self.assertEqual(stat.S_IMODE(os.lstat(self.p(f"{self.st}/a/out")).st_mode), 0o700)
+        with open(self.p("/etc/systemd/system/arh-role@.service")) as f:
+            unit = f.read()
+        self.assertIn("User=arh-%i", unit)
+        self.assertIn("--owner arh-%i", unit)
+        self.assertNotIn("WorkingDirectory=", unit)
+        body = [ln for ln in unit.splitlines() if not ln.startswith("#")]
+        self.assertFalse(any("@" in ln.replace("arh-role@", "") for ln in body))
+        with open(self.p("/etc/systemd/system/arh-role@a.service.d/10-arh.conf")) as f:
+            self.assertIn(f"WorkingDirectory={self.c['deploy']['root']}/{self.c['roles']['a']['workdir']}", f.read())
+        self.assertEqual(sum(c == ["systemctl", "daemon-reload"] for c in self.sys.calls), 1)
+        self.sys.calls.clear()
+        rep = self.admin()                                                 # 2 回目は何もしない
+        self.assertTrue(rep["ok"])
+        self.assertEqual([a for s in rep["stages"] for a in s["actions"]], [])
+        self.assertEqual(self.sys.calls, [])
+
+    def test_existing_user_in_admin_group_refused(self):
+        self.sys.users["arh-a"] = User("arh-a", 60500)
+        self.sys.groups["arh-a"] = {"arh-a", "sudo"}
+        rep = self.admin()
+        self.assertFalse(rep["ok"])
+        self.assertIn("管理者の群", rep["stages"][0]["problems"][0])
+        self.assertEqual(len(rep["stages"]), 1)                            # 後の段に進まない
+        self.assertFalse(any(c[0] == "useradd" for c in self.sys.calls))   # 拒むときはほかの利用者も作らない
+
+    def test_writable_parent_of_state_refused(self):
+        self.admin()
+        os.chmod(self.p("/var/lib"), 0o777)
+        rep = self.admin()
+        st = next(s for s in rep["stages"] if s["stage"] == "ownership")
+        self.assertEqual(st["status"], "failed")
+        self.assertTrue(any("/var/lib：" in x for x in st["problems"]))
+
+    def test_symlinked_out_refused(self):
+        import shutil
+        out = self.p(f"{self.st}/a/out")
+        shutil.rmtree(out)
+        os.symlink(self.tmp.name, out)
+        rep = self.admin()
+        st = next(s for s in rep["stages"] if s["stage"] == "ownership")
+        self.assertEqual(st["status"], "failed")
+        self.assertTrue(any("/a/out：種類が違う" in x for x in st["problems"]))
+
+    def test_non_root_apply_refused(self):
+        with mock.patch.object(ad.os, "geteuid", return_value=1000):
+            with self.assertRaises(ad.AdminError):
+                ad.run_admin(self.c, sysx=self.sys)
+            rep = ad.run_admin(self.c, dry_run=True, sysx=self.sys)       # dry-run は誰でも
+            self.assertTrue(rep["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

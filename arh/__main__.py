@@ -25,7 +25,7 @@ import os
 import sys
 import time
 
-from . import config, deploy, dispatch, doctor, queue, sessionstate
+from . import admin, config, deploy, dispatch, doctor, queue, sessionstate
 
 
 def _duration(text: str) -> float | None:
@@ -195,6 +195,18 @@ def cmd_dispatch(a: argparse.Namespace) -> int:
     return 0 if "refused" not in rep else 3
 
 
+def cmd_deploy_admin(a: argparse.Namespace) -> int:
+    """デプロイの管理者の段（root。--prefix の展開の後）。終了：0 = 済み・計画どおり、1 = 止めた、2 = 使い方の誤り。"""
+    cfg = config.load(a.profile, a.local)
+    try:
+        rep = admin.run_admin(cfg, dry_run=a.dry_run, sysx=admin.Sys(root=a.root), python=a.python,
+                              runtime_max=a.runtime_max)
+    except admin.AdminError as e:
+        rep = {"dry_run": a.dry_run, "ok": False, "problems": e.problems}
+    print(json.dumps(rep, ensure_ascii=False, indent=2))
+    return 0 if rep.get("ok") else 1
+
+
 def cmd_role_run(a: argparse.Namespace) -> int:
     """unit の本体（役割の権限）。claude を動かすだけで、記録は書かない。終了の状態は claude のもの。"""
     cfg = config.load(a.profile, a.local)
@@ -308,6 +320,14 @@ def main(argv: list[str] | None = None) -> int:
     dsp.add_argument("--no-lease", action="store_true", help="稼働の権利の検査（未実装）を省く。単一のホストの試験だけ")
     dsp.add_argument("--fixture-dir", help="GitHub の代わりに <repo のキー>.jsonl を読む（試験用）")
     dsp.set_defaults(func=cmd_dispatch)
+    da = sub.add_parser("deploy-admin", help="デプロイの管理者の段（利用者・所有・unit。root で。--dry-run は誰でも）")
+    da.add_argument("--profile", required=True)
+    da.add_argument("--local")
+    da.add_argument("--dry-run", action="store_true")
+    da.add_argument("--root", default="/", help="実際の / の代わりの根（試験用）")
+    da.add_argument("--python", default="/usr/bin/python3")
+    da.add_argument("--runtime-max", default="6h", help="役割の 1 回の起動の時間の上限（unit の RuntimeMaxSec）")
+    da.set_defaults(func=cmd_deploy_admin)
     rr = sub.add_parser("role-run", help="1 役割の 1 回の起動の本体（systemd の unit の中身。記録は書かない）")
     rr.add_argument("role")
     rr.add_argument("--profile", required=True)
