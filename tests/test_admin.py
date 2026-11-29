@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import tomllib
 import unittest
@@ -246,6 +247,55 @@ class AdminTests(unittest.TestCase):
         st = next(x for x in rep["stages"] if x["stage"] == "trust")
         self.assertTrue(any("設定の roles/a/extra：リンク" in x for x in st["problems"]))
         self.assertFalse(os.path.exists(self.p("/etc/systemd/system/arh-role@.service")))
+
+    def py_at(self, d):
+        import shutil
+        os.makedirs(d, exist_ok=True)
+        p = os.path.join(d, "python3")
+        shutil.copy2(os.path.realpath(sys.executable), p)
+        os.chmod(p, 0o755)
+        return p
+
+    def trust(self, python):
+        rep = ad.run_admin(self.c, sysx=self.sys, require_root=False, python=python)
+        return rep, next(x for x in rep["stages"] if x["stage"] == "trust")
+
+    def test_python_link_chain_is_resolved_to_the_real_path(self):
+        # C・E の判定（PR #40 の軽微・Minor 1）：root の場所のリンク → 書ける場所のリンク → 実体
+        real = self.py_at(os.path.join(self.tmp.name, "rootbin"))
+        w = os.path.join(self.tmp.name, "w")
+        os.makedirs(w)
+        os.chmod(w, 0o777)
+        os.symlink(real, os.path.join(w, "l2"))
+        r = os.path.join(self.tmp.name, "r")
+        os.makedirs(r)
+        os.symlink(os.path.join(w, "l2"), os.path.join(r, "l1"))
+        rep, st = self.trust(os.path.join(r, "l1"))
+        self.assertEqual(st["status"], "done", st)
+        with open(self.p("/etc/systemd/system/arh-role@.service")) as f:
+            unit = f.read()
+        self.assertIn(f"ExecStart={real} -I", unit)                 # unit には実体（途中を張り替えられても変わらない）
+        self.assertNotIn("/l1 ", unit)
+        self.assertNotIn("/l2 ", unit)
+
+    def test_python_real_path_under_writable_dir_refused(self):
+        w = os.path.join(self.tmp.name, "w2")
+        real = self.py_at(os.path.join(w, "bin"))
+        os.chmod(w, 0o777)                                         # 実体の上の階層が書ける
+        link = os.path.join(self.tmp.name, "dirlink")
+        os.symlink(os.path.join(w, "bin"), link)                    # ディレクトリのリンクを経る
+        rep, st = self.trust(os.path.join(link, "python3"))
+        self.assertEqual(st["status"], "failed")
+        self.assertTrue(any("解釈系の上の階層" in x for x in st["problems"]))
+
+    def test_venv_python_refused(self):
+        v = os.path.join(self.tmp.name, "venv")
+        self.py_at(os.path.join(v, "bin"))
+        with open(os.path.join(v, "pyvenv.cfg"), "w") as f:
+            f.write("home = /usr/bin\n")
+        rep, st = self.trust(os.path.join(v, "bin", "python3"))
+        self.assertEqual(st["status"], "failed")
+        self.assertTrue(any("仮想環境の python" in x for x in st["problems"]))
 
     def test_uid0_alias_refused(self):
         self.sys.users["arh-b"] = User("arh-b", 0)
