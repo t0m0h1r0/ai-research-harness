@@ -1,0 +1,63 @@
+# 漏えいの検査の規則（#17、要求仕様 R-SEC-7・8 の 9.1 節）。public：規則の形だけを書く。
+# 禁止の値そのもの（ホスト名・作業の根のパスなど）は、リポジトリの外のローカルの設定に置く（arh/leakcheck.py の説明）。
+# 各規則：name（出力に出す名前）、pattern（Python の正規表現）、allow（一致しても許す正規表現。一致した文字列の全体に当てる）。
+
+schema_version = 1
+
+[[rule]]
+name = "github-token"
+pattern = '\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}'
+
+[[rule]]
+name = "anthropic-key"
+pattern = '\bsk-ant-[A-Za-z0-9_-]{10,}'
+
+[[rule]]
+name = "private-key"
+pattern = '-----BEGIN [A-Z ]*PRIVATE KEY-----'
+
+[[rule]]
+name = "email"
+pattern = '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
+# GitHub の noreply（id+login@ と login@ の形、画面でのマージのコミッター）と、Anthropic の公式の noreply（Co-Authored-By の行）だけを許す
+allow = ['^(?:\d+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com$', '^noreply@github\.com$', '^noreply@anthropic\.com$']
+
+[[rule]]
+name = "session-id"
+pattern = '\b(?:session|cse)_[0-9A-Za-z]{16,}\b'
+
+[[rule]]
+name = "trigger-id"
+pattern = '\btrig_[0-9A-Za-z]{16,}\b'
+
+[[rule]]
+name = "environment-id"
+pattern = '\benv_[0-9A-Za-z]{16,}\b'
+
+[[rule]]
+name = "tool-use-id"
+pattern = '\btoolu_[0-9A-Za-z]{16,}\b'
+
+[[rule]]
+name = "uuid"
+pattern = '\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'
+# 例の値（全て 0）だけを許す
+allow = ['^0{8}-0{4}-0{4}-0{4}-0{12}$']
+
+[[rule]]
+name = "ipv4"
+pattern = '\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b'
+# 文書用（RFC 5737）・ループバック・0.0.0.0 だけを許す
+allow = ['^192\.0\.2\.\d+$', '^198\.51\.100\.\d+$', '^203\.0\.113\.\d+$', '^127\.0\.0\.1$', '^0\.0\.0\.0$']
+
+[[rule]]
+name = "home-path"
+pattern = '(?<![\w.-])/(?:root|home/[A-Za-z0-9._-]+)(?=/|\b)'
+
+[[rule]]
+name = "pid"
+pattern = '\b(?:pid|PID)\s*[=:：#]?\s*\d{3,7}\b'
+
+[[rule]]
+name = "transcript-line"
+pattern = '"sessionId"\s*:\s*"[^"]+".*"(?:parentUuid|message)"\s*:|"(?:parentUuid|message)"\s*:.*"sessionId"\s*:\s*"[^"]+"'
