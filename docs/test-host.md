@@ -98,19 +98,25 @@
 | 1 | ホストの作成と、作った直後の状態の保存 | 1 | 1 節の条件の VM（か LXC）を作り、OS の導入の直後にスナップショットかテンプレートを保存する | 4 節 |
 | 2 | 操作の入口の利用者（管理者でない）の作成と、管理者の権限の渡し方の決定 | 1 | 例：`adduser <名前>`。初期のデプロイの管理者の段（役割の利用者の作成など）は、G が手順を示し、利用者が実行するか承認する | 3 節。G に管理者の権限を常に渡さない |
 | 3 | Claude Code の導入と版の固定 | 1（利用者ごとの導入が要るかは**未確認**） | 公式の導入の命令（`https://claude.ai/install.sh`）の後、`claude install <固定の版>`。ネイティブの導入が利用者ごとか全体かは最初に確かめる | [setup](https://code.claude.com/docs/en/setup) |
-| 4 | **長期のトークンの発行**（自律の起動の利用者。`arh-t1`・`arh-t2` に 1 つずつ） | **2** | 手元の対話の端末で `claude setup-token` を 2 回（役割ごとに別のトークン）。表示されたトークンを、チャット・Issue に貼らず、下の 6 の手順でホストの役割の利用者だけが読めるファイルに置く | [authentication](https://code.claude.com/docs/en/authentication)。1 つの契約で複数のトークンを使う範囲は**未確認**（下の 3.4 で確かめる） |
+| 4 | **長期のトークンの発行**（自律の起動の利用者。`arh-t1`・`arh-t2` に 1 つずつ。**保留：3.4 節の個別の失効の実機の確認の後**） | **2** | 手元の対話の端末で `claude setup-token` を 2 回（役割ごとに別のトークン）。表示されたトークンを、チャット・Issue に貼らず、下の 6 の手順でホストの役割の利用者だけが読めるファイルに置く | [authentication](https://code.claude.com/docs/en/authentication)。1 つの契約で複数のトークンを使う範囲は**未確認**（下の 3.4 で確かめる） |
 | 5 | **対話のログイン**（Remote Control が要る利用者だけ） | **1**（手順 6 の Remote Control の試験に使う `arh-t2`）＋ W1 を使うなら操作の入口の利用者で **1** | その利用者で `claude auth login --claudeai`。初回の `claude remote-control` で作業の場所の信頼の確認（対話）を受け入れる | 長期のトークンでは Remote Control を作れない（文書）。V-9 |
 | 6 | 長期のトークンの置き場所 | 2 | 例：`read -rs T; printf 'CLAUDE_CODE_OAUTH_TOKEN=%s\n' "$T" \| sudo install -m 600 -o arh-t1 -g arh-t1 /dev/stdin <config>/secrets/claude-arh-t1.env; unset T`（端末の履歴に残さない）。`arh-t2` も同じ | ファイルの形はこの設計の案（最初の試験で確かめる） |
 | 7 | **GitHub のトークンの発行**（試験用のリポジトリだけ） | **2**（役割ごとに 1 つ。個別の失効を試すため。最小なら 1） | 細かい権限のトークン：リポジトリは `ai-research-harness-sandbox` だけ、権限は 3.1 節の 4 つ、期限は試験の期間。6 と同じ形で `GH_TOKEN` として役割の利用者だけが読めるファイルに置く | 3.1 節 |
 | 8 | 作業の方法の開始 | 1 | W1：操作の入口の利用者で `claude remote-control` を起動し、アプリから試験用のセッションを作る。W2：対話の `claude` に「1 回の指示」を貼る | 3.2 節 |
-| 9 | 片付け | 1 式 | 長期のトークンの失効（方法は**未確認**：3.4）、ログアウト（`claude auth logout`）、GitHub のトークンの失効、ホストの破棄 | 4 節 |
+| 9 | 片付け | 1 式 | 長期のトークンの個別の削除（Settings > Claude Code。3.4 節の確認の結果による。**全体のサインアウトは本番の認証も切るので使わない**）、試験用のホストの対話のログインは Settings > Account の Active sessions で個別に Terminate、ログアウト（`claude auth logout`）、GitHub のトークンの失効、ホストの破棄 | 4 節 |
 
 **合計（W1 を使う場合）**：ホストの作成と保存 1、利用者の作成 1、Claude Code の導入 1、長期のトークン 2、対話のログイン 2（`arh-t2` と操作の入口の利用者）、信頼の確認 2、GitHub のトークン 2、作業の開始 1、片付け 1 式。W2 だけなら、対話のログインと信頼の確認が 1 回ずつ減る。
 
 ## 3.4 #20 の検証で確かめて記録する項目（利用者の操作の結果を使う）
 | 項目 | 確かめ方 | 契約の制約が分かったら |
 | --- | --- | --- |
-| 長期のトークンの一覧・個別の失効の方法 | **文書の確認（2026-11-29）**：[authentication](https://code.claude.com/docs/en/authentication)・[cli-reference](https://code.claude.com/docs/en/cli-reference) に、発行したトークンの**一覧も個別の失効の手段も記載が無い**（「トークンはどこにも保存しない」「1 年の期限」だけ）。`claude auth logout` がトークンを失効させるかも記載が無い。[errors](https://code.claude.com/docs/en/errors) は「失効したトークン ＝ どこでもサインアウトしたか、管理者がアクセスを外した」とする → **確かな失効の手段が「全ての場所からのサインアウト」だけになりうる。それは本番の研究のセッションの認証も切る。** アカウントの設定の画面に一覧があるかは**未確認**（利用者が画面で確かめる） | F に上げた（#23。発行の前に確かめる） |
+| 長期のトークンの一覧・個別の失効の方法 | **公式のヘルプと文書の記載（2026-11-29、B・G が確かめた）**：(1) Settings > Account の Active sessions に、ログイン中の端末・ブラウザの一覧があり、**個別に Terminate できる**（その端末だけがログアウトされる）（[Managing your active sessions](https://support.claude.com/en/articles/13124001-managing-your-active-sessions)）。(2) Claude のアカウントで Claude Code に認証したサインインは Settings > Account に出る。**無ければ Settings > Claude Code で authorization tokens を管理し、ごみ箱の印で個別に削除できる**。「Claude Code からだけログアウトし、ほかはサインインのままにするには、その authorization token を削除する」（[How do I log out of all active sessions?](https://support.claude.com/en/articles/10310342-how-do-i-log-out-of-all-active-sessions)）。(3) 「全てのセッションからログアウト」は、**`setup-token` で作ったトークンを含めて全てを失効させる**（API キーには影響しない）（同上）。(4) **`setup-token` のトークンが Settings > Claude Code の一覧に出て個別に削除できる、とはどのページにも明記されていない**（[authentication](https://code.claude.com/docs/en/authentication) は発行と渡し方だけ）。→ **利用者が実機で 1 回だけ確かめる**（下の手順）。結果が出るまで E は保留 | 結果を F に（F → B） |
+
+**実機で 1 回だけ確かめる手順（利用者の操作。B が示した。G・F はトークンを発行しない）**：
+1. 手元の端末で `claude setup-token` を 1 回だけ実行する（表示されたトークンは、どこにも置かない・貼らない）。
+2. claude.ai の Settings > Claude Code（無ければ Settings > Account）に、新しい項目が増えたかを見る。
+3. 増えていれば、その 1 つだけを削除し、本番のセッション（A〜G）が動き続けることと、削除したトークンが使えなくなることを確かめる（使えないことの確認は、そのトークンを置かずにできる範囲で。例：削除の前後で一覧の項目が消えたこと）。
+4. 増えていなければ、個別の失効はできないと読み、E は行わない（そのトークンはどこにも保存していないので、端末の表示を消して終える）。
 | 利用枠が役割ごとに共有か分かれるか | 2 つの役割の利用者で続けて短い起動をし、出力の `rate_limit_event` の使用率（5 時間・7 日の枠）が同じ値を指すか（＝共有）を記録する。値は記録の手元のファイルだけに置き、公開の文書には「共有／別」の結論だけを書く | 同上 |
 | 1 つの契約で複数のトークン・同時の対話のログイン | 文書に記載が無い（**未確認**）。試験の中で拒否・警告が出たら、その事実を記録する。推測で「使ってよい」としない | 同上 |
 
@@ -119,11 +125,11 @@ LXC の確認（`docs/verification/test-lxc.md`）の結果：セッションの
 
 | 順 | 操作（root の端末で） | 目的 | 回数 |
 | --- | --- | --- | --- |
-| A | 今の状態のスナップショットを取る（Proxmox の画面か `pct snapshot <番号> <名前>`） | 作り直しの起点（4 節） | 1 |
+| A | 今の状態のスナップショットを取る（Proxmox の画面か `pct snapshot <番号> <名前>`）。**済み**（2026-11-29、利用者） | 作り直しの起点（4 節） | 1 |
 | B | `loginctl enable-linger <セッションの利用者>` | V-6 の続き（その利用者の `systemd --user` と cgroup の制限）。G はその後、root の権限なしで確かめる | 1 |
 | C | 試験用の 2 人の利用者の作成：`useradd -m -s /bin/bash arh-t1`、`useradd -m -s /bin/bash arh-t2`、`loginctl enable-linger arh-t1 arh-t2`（sudo の権限は与えない） | #20 の 2 役の検証 | 1 |
 | D | GitHub のトークン（3.1 節の権限、試験用のリポジトリだけ）の発行と置き場所：各役割の利用者のファイル `~arh-tN/.config/arh/github.env`（0600、その利用者の所有）に `GH_TOKEN=…` を、3.3 節の 6 の手順（端末の履歴に残さない）で置く | 試験用のリポジトリの読み書き | 2（最小 1） |
-| E | 長期のトークン（3.3 節の 4）の発行と置き場所：各役割の利用者の `~arh-tN/.config/arh/claude.env`（0600）に `CLAUDE_CODE_OAUTH_TOKEN=…`。**発行の前に、個別の失効の手段を確かめる**（3.4 節の 1 行目。手段が「全ての場所からのサインアウト」だけなら、漏れたときに本番の研究の認証も切ることになる） | 自律の起動の認証 | 2 |
+| E | 長期のトークン（3.3 節の 4）の発行と置き場所：各役割の利用者の `~arh-tN/.config/arh/claude.env`（0600）に `CLAUDE_CODE_OAUTH_TOKEN=…`。**保留**：3.4 節の 1 行目の実機の確認（`setup-token` のトークンが Settings > Claude Code の一覧に出て、個別に削除できるか）の結果まで行わない。全体のサインアウトは本番の認証も切るので使わない | 自律の起動の認証 | 2 |
 | F | 対話のログイン：`arh-t2` で `claude auth login --claudeai`（Remote Control の試験用）。その作業の場所で `claude remote-control` を 1 回起動して、信頼の確認を受け入れて止める | #20 の手順 6 | 1 |
 | G | **基盤の道具の置き場所と、狭い許可の規則**（そのセッションの自動の許可の判定で、道具の実行が拒否されたため）。(1) root で道具を取得する：`git clone --depth 1 --branch g/doctor https://github.com/t0m0h1r0/ai-research-harness.git /opt/arh-tool`（root の所有のまま。セッションの利用者は読むだけで、道具を書き換えられない）。(2) そのセッションの利用者の設定（`/permissions` か `~/.claude/settings.json` の `permissions.allow`）に、**次の 2 行だけ**を足す（ワイルドカードなしの完全な一致。読み取りの下位の命令だけ）：`Bash(python3 -I /opt/arh-tool/bin/arh doctor --profile /opt/arh-tool/profiles/basilisk-cupy/project.toml --offline --json)`、`Bash(python3 -I /opt/arh-tool/bin/arh config-check /opt/arh-tool/profiles/basilisk-cupy/project.toml)`。(3) 道具の更新（G が別の版を頼むとき）は、利用者が root で `git -C /opt/arh-tool fetch --depth 1 origin <枝> && git -C /opt/arh-tool checkout FETCH_HEAD` を行う（更新の許可の規則は足さない＝レビューされていない版が自動で動かない）。(4) **取得元**：未マージの枝（今の `g/doctor`）は、この試験用のホストに限る。PR がマージされたら、main の固定のコミットに替える：`git -C /opt/arh-tool fetch --depth 1 origin <main のコミット> && git -C /opt/arh-tool checkout --detach FETCH_HEAD`（コミットの値は G が #23 に書く。`git -C /opt/arh-tool rev-parse HEAD` で一致を確かめる） | #23 の (3)。文書の根拠：完全な一致の規則が書ける、複合の命令は全ての部分が許可されていないと通らない、auto の方式でも規則に当たった操作は判定の器を通らずに決まる（[permissions](https://code.claude.com/docs/en/permissions)、[permission-modes](https://code.claude.com/docs/en/permission-modes)）。実機で効くかは**未確認** | 1 |
 
