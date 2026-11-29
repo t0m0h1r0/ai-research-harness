@@ -1,0 +1,17 @@
+first deploy --system --apply: 作った 71、同じ 0 | find over the three places: 69
+deploy-admin --dry-run: ok=True [('os-users', 15, ''), ('ownership', 15, ''), ('trust', 0, ''), ('units', 8, ''), ('scheduling', 4, 'unknown')]
+deploy-admin          : ok=True [('os-users', 15, ''), ('ownership', 15, ''), ('trust', 0, ''), ('units', 8, ''), ('scheduling', 4, 'unknown')]
+deploy-admin again    : ok=True [('os-users', 0, ''), ('ownership', 0, ''), ('trust', 0, ''), ('units', 0, ''), ('scheduling', 1, 'unknown')]
+second deploy --system --apply: 作った 0、同じ 68 | find: 69
+  /var/lib/arh/basilisk-cupy               uid=root  755
+  /var/lib/arh/basilisk-cupy/locks         uid=root  755
+  /var/lib/arh/basilisk-cupy/locks/gpu     uid=root  644
+  /var/lib/arh/basilisk-cupy/dispatch      uid=61000 755
+  /var/lib/arh/basilisk-cupy/a             uid=root  755
+  /var/lib/arh/basilisk-cupy/a/out         uid=root  700
+  /var/lib/arh/basilisk-cupy/a/jobs        uid=61001 755
+  /var/lib/arh/basilisk-cupy/a/record.json uid=root  644
+  /srv/arh/basilisk-cupy                   uid=root  755
+  /srv/arh/basilisk-cupy/a                 uid=61001 700
+  /etc/arh/basilisk-cupy/local.toml        uid=root  644
+--- exit 0; real commands reached: 0
