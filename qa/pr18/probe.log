@@ -1,0 +1,23 @@
+== the tool itself: can a value reach its own output?
+value as a wrong sub-command (argparse)                                  exit 2 | value printed: True
+value as an unknown option (argparse)                                    exit 2 | value printed: True
+value as a bad --max (argparse)                                          exit 2 | value printed: True
+files: name = session id joined by '_' (name itself holds a value)       exit 1 | value printed: True
+files: name = forbidden value joined by '_' (name itself holds a value)  exit 1 | value printed: True
+== misses: a value next to '_' or letters
+token after '_'                                                          exit 0
+session id after '_'                                                     exit 0
+session id followed by '_'                                               exit 0
+forbidden value followed by '_'                                          exit 0
+forbidden value after a letter-ending prefix                             exit 0
+control: token alone                                                     exit 1
+bare host name of this machine, no local list (documented)               exit 0
+IPv6 address                                                             exit 0
+cloud / API keys of other kinds                                          exit 0
+no local forbidden list at all                                           exit 0 | ローカルの禁止の値の一覧なし（ホストの名
+== git: content that enters only through a merge commit
+token written while resolving a merge conflict                           exit 1 | value printed: False
+token added to one side's file inside the merge commit                   exit 1 | value printed: False
+== the documented pre-push hook, run in a repository other than the harness
+python3 -m arh.leakcheck from the target repository                      exit 1 | heck' (ModuleNotFoundError: No module named 'arh')
+target repository contains its own arh/ (PYTHONPATH set)                 exit 0 | replaced checker
