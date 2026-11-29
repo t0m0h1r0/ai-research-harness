@@ -1,0 +1,10 @@
+== 1. the command line with --root <temp dir> (as root, not --dry-run): which commands would go to the system?
+  would run on the real system: useradd -m -s /bin/bash -U arh-orch
+  would run on the real system: loginctl enable-linger arh-g
+  commands in all: 15, of which useradd 8, loginctl 7, systemctl 0; any of them mentions the temp root: False
+== 2. a deployment without a local override: the unit's --local
+  unit passes --local <config>/local.toml: True | the layout stage wrote it: False
+  the unit's ExecStartPre against that layout: exit 2 ([Errno 2] No such file or directory)
+== 3. what the root steps execute and read is not checked
+  config dir 0777 and profile.toml owned by another user, mode 0666: the stage reports ok=True
+  tool directory named in the unit's root steps: the directory this code runs from; its ownership checked: False
