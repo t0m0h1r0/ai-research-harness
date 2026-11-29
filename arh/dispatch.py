@@ -28,6 +28,7 @@ import datetime as _dt
 import fcntl
 import json
 import os
+import stat
 import subprocess
 import sys
 import time
@@ -42,6 +43,8 @@ FORBIDDEN_TOOLS = ("CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger"
 FORBIDDEN_TOOL_PREFIXES = ("mcp__claude-code-remote__",)
 DENY_SKILLS = ("Skill(loop)", "Skill(schedule)")
 UNKNOWN_REPORT_AFTER = 3     # 不明が続いたら報告する回数（R-ORC-5）
+LOCK_REPORT_AFTER = 12 * 3600   # 役割の鍵がこれより長く使われ続けたら知らせる（ほかの役割が持ち続ける場合。E の判定 PR #12）
+PENDING_MAX = 4096          # 判定が渡す起動の理由の大きさの上限
 LOCK_BUSY = 75              # 本体が役割の鍵を取れなかった（attach などが使用中）。記録・保留を変えない
 RATE_LIMIT_MAX = 3          # 利用枠で続けて終わった回数の上限（超えたら保留。時計のずれ・枠の違いで起こし続けない）
 RATE_LIMIT_FALLBACK = 5 * 3600   # 利用枠の解除の時刻が出力に無いとき、終わりの時刻からこの時間を解除とみなす（5 時間の窓）
@@ -85,9 +88,11 @@ def lock_held(path: str) -> bool:
 
 
 def write_json(path: str, data: Any, mode: int = 0o640) -> None:
+    """一時の名前に書いて置き換える。一時の名前は新しく作るだけで、既にある物（リンクを含む）はたどらない
+    （管理者の権限の段がリンクで別の場所を書き換えない。E の判定 PR #12 の Minor 1）。"""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = f"{path}.tmp-{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    tmp = f"{path}.tmp-{os.getpid()}-{os.urandom(4).hex()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
         f.flush()
@@ -115,7 +120,11 @@ class Paths:
         return os.path.join(self.state, r, "hold")
 
     def pending(self, r: str) -> str:
-        return os.path.join(self.state, r, "pending")
+        # 判定（arh-orch）が書く物は判定の場所に置く。<state>/<r>/ は root の所有（管理者の段だけが書く）
+        return os.path.join(self.state, "dispatch", f"pending-{r}.json")
+
+    def lock_since(self, r: str) -> str:
+        return os.path.join(self.state, "dispatch", f"lock-since-{r}")
 
     def stream(self, r: str) -> str:
         return os.path.join(self.state, r, "out", "stream.jsonl")
@@ -186,7 +195,7 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
         sessions[r] = {"state": "unknown"}      # 保留（モデルの不一致など）：運用者が確かめるまで起こさない
         return
     if lock_held(paths.lock(f"role-{r}")):
-        sessions[r] = {"state": "running"}      # 役割の鍵が使われている（attach など。C の判定 PR #30）
+        sessions[r] = {"state": "running", "via": "lock"}   # 役割の鍵が使われている（attach など。C の判定 PR #30）
         return
     act = active(r)
     if act is None:
@@ -401,6 +410,8 @@ def record_init(paths: Paths, r: str, now: float) -> bool:
     """デプロイの直後の初期の記録。既にあれば何もしない（冪等。False）。"""
     if os.path.lexists(paths.role_record(r)):
         return False
+    if os.path.islink(paths.role_dir(r)) or os.path.islink(os.path.dirname(paths.stream(r))):
+        raise RecordError("役割の場所がリンク（たどらない）")
     os.makedirs(os.path.dirname(paths.stream(r)), mode=0o700, exist_ok=True)
     write_json(paths.role_record(r), {"status": "initial", "at": iso(now)}, mode=0o644)
     return True
@@ -415,12 +426,17 @@ def record_start(paths: Paths, r: str, invocation: str, now: float) -> dict[str,
     if kind != "ok":
         raise RecordError("前回の実行の記録が無い・読めない（不明。初期の記録はデプロイが書く）")
     reason, sig = "manual", ""
-    try:
-        with open(paths.pending(r), encoding="utf-8") as f:
-            d = json.load(f)
+    try:   # 管理者の権限で、判定の利用者の場所の物を読む：リンクをたどらず、通常のファイルの小さい JSON だけ
+        fd = os.open(paths.pending(r), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            st_ = os.fstat(fd)
+            raw = os.read(fd, PENDING_MAX + 1) if stat.S_ISREG(st_.st_mode) else b""
+        finally:
+            os.close(fd)
+        d = json.loads(raw.decode("utf-8")) if 0 < len(raw) <= PENDING_MAX else None
         if isinstance(d, dict):
-            reason, sig = str(d.get("reason", reason)), str(d.get("signature", ""))
-    except (OSError, ValueError):
+            reason, sig = str(d.get("reason", reason))[:1000], str(d.get("signature", ""))[:64]
+    except (OSError, ValueError, UnicodeDecodeError):
         pass
     try:
         os.unlink(paths.pending(r))
@@ -428,6 +444,8 @@ def record_start(paths: Paths, r: str, invocation: str, now: float) -> dict[str,
         pass
     prev = rec.get("last_run") if isinstance(rec.get("last_run"), dict) else {}
     out = os.path.dirname(paths.stream(r))     # 本体の出力のファイルを空にする（前回の出力と混ぜない）
+    if os.path.islink(out) or os.path.islink(os.path.dirname(out)):
+        raise RecordError("出力の場所がリンク（たどらない）")
     os.makedirs(out, mode=0o700, exist_ok=True)
     os.chmod(out, 0o700)
     fd = os.open(paths.stream(r), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
@@ -446,8 +464,8 @@ def record_start(paths: Paths, r: str, invocation: str, now: float) -> dict[str,
 
 def write_session(paths: Paths, r: str, sid: str, owner: tuple[int, int] | None = None) -> None:
     """会話の続きの ID（0600）。管理者の権限で書くときは、役割の利用者の所有にする。"""
-    tmp = f"{paths.role_session(r)}.tmp-{os.getpid()}"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    tmp = f"{paths.role_session(r)}.tmp-{os.getpid()}-{os.urandom(4).hex()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "w") as f:
         if owner is not None:
             os.fchown(f.fileno(), *owner)
@@ -630,6 +648,22 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                     write_json(p, n)
                 if n >= UNKNOWN_REPORT_AFTER:
                     notes.append({"role": e["role"], "problem": f"不明が {n} 回続いた（{e['reason_kind']}）",
+                                  "notify": cfg["dispatch"].get("anomaly_role")})
+            elif os.path.exists(p) and not dry_run:
+                os.unlink(p)
+        # 役割の鍵が長く使われ続けている（ほかの役割が読み取りで開いて持ち続けると、不明でなく動作中になる）
+        for r in roles:
+            p = paths.lock_since(r)
+            if sessions.get(r, {}).get("via") == "lock":
+                try:
+                    with open(p) as f:
+                        since = float(f.read().strip())
+                except (OSError, ValueError):
+                    since = now
+                    if not dry_run:
+                        write_json(p, now)
+                if now - since >= LOCK_REPORT_AFTER:
+                    notes.append({"role": r, "problem": f"役割の鍵が {int((now - since) // 3600)} 時間使われ続けている",
                                   "notify": cfg["dispatch"].get("anomaly_role")})
             elif os.path.exists(p) and not dry_run:
                 os.unlink(p)

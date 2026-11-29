@@ -448,6 +448,66 @@ class EReviewTests(Env):
         self.assertEqual([x["role"] for x in rep["launched"]], ["a"])
 
 
+class SymlinkTests(Env):
+    """E の判定（PR #12 の Minor 1）：管理者の権限の段がリンクをたどって別の場所を書き換えない・読まない。"""
+
+    def victim(self, text="大事な中身\n"):
+        v = os.path.join(self.tmp.name, "victim")
+        os.makedirs(v, exist_ok=True)
+        f = os.path.join(v, "stream.jsonl")
+        with open(f, "w") as fh:
+            fh.write(text)
+        os.chmod(v, 0o755)
+        return v, f
+
+    def test_pending_symlink_is_not_followed(self):
+        v, secret = self.victim('{"reason": "秘密", "signature": "s"}')
+        os.makedirs(os.path.dirname(self.paths.pending("a")), exist_ok=True)
+        os.symlink(secret, self.paths.pending("a"))
+        rec = dp.record_start(self.paths, "a", "0123abcd", NOW)
+        self.assertEqual(rec["reason"], "manual")                  # リンク先を読まない
+        self.assertFalse(os.path.lexists(self.paths.pending("a")))  # リンクそのものは消す
+        with open(secret) as f:
+            self.assertIn("秘密", f.read())                          # リンク先は残る
+
+    def test_oversized_pending_is_ignored(self):
+        dp.write_json(self.paths.pending("a"), {"reason": "x" * (dp.PENDING_MAX + 10), "signature": "s"})
+        self.assertEqual(dp.record_start(self.paths, "a", "0123abcd", NOW)["reason"], "manual")
+
+    def test_out_symlink_refuses_and_leaves_target(self):
+        import shutil
+        v, f = self.victim()
+        out = os.path.dirname(self.paths.stream("a"))
+        shutil.rmtree(out)
+        os.symlink(v, out)
+        with self.assertRaises(dp.RecordError):
+            dp.record_start(self.paths, "a", "0123abcd", NOW)
+        self.assertEqual(oct(os.stat(v).st_mode & 0o777), "0o755")   # リンク先の権限を変えない
+        with open(f) as fh:
+            self.assertEqual(fh.read(), "大事な中身\n")              # リンク先を空にしない
+        self.assertEqual(self.record("a")["status"], "initial")
+
+    def test_record_path_symlink_is_replaced_not_written_through(self):
+        v, f = self.victim()
+        os.unlink(self.paths.role_record("a"))
+        os.symlink(f, self.paths.role_record("a"))
+        dp.write_json(self.paths.role_record("a"), {"status": "initial"})
+        self.assertFalse(os.path.islink(self.paths.role_record("a")))
+        with open(f) as fh:
+            self.assertEqual(fh.read(), "大事な中身\n")
+
+    def test_long_held_lock_is_reported(self):
+        rd = reads(it(1, "owner:a", "status:ready"))
+        with dp.try_lock(self.paths.lock("role-b")) as got:      # ほかの役割が b の鍵を持ち続ける
+            self.assertTrue(got)
+            rep = self.run_dispatch(rd)
+            self.assertFalse(any("鍵が" in n["problem"] for n in rep["notifications"]))
+            rep = self.run_dispatch(rd, now=NOW + dp.LOCK_REPORT_AFTER + 3600)
+            self.assertTrue(any(n["role"] == "b" and "鍵が 13 時間" in n["problem"] for n in rep["notifications"]))
+        self.run_dispatch(rd, now=NOW + dp.LOCK_REPORT_AFTER + 7200)
+        self.assertFalse(os.path.exists(self.paths.lock_since("b")))     # 放したら数え直す
+
+
 class SystemdLauncherTests(Env):
     def test_systemd_launcher_uses_unit_and_pending(self):
         seen = []

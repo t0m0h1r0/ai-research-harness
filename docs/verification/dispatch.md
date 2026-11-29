@@ -9,10 +9,12 @@
 | --- | --- | --- | --- |
 | 前回の実行の記録 | `<state>/<r>/record.json`（0644） | `role-record`（init はデプロイ、start・end は unit の `ExecStartPre=+`・`ExecStopPost=+`。管理者の権限） | 判定・その役割 |
 | 保留 | `<state>/<r>/hold`（0644） | `role-record end` | 判定・`role-record start` |
-| 判定が渡す起動の理由 | `<state>/<r>/pending`（0644） | 判定 | `role-record start`（取り込んで消す） |
+| 判定が渡す起動の理由 | `<state>/dispatch/pending-<r>.json`（判定の場所） | 判定 | `role-record start`（**リンクをたどらず**、通常のファイルの 4 KiB までの JSON だけを取り込んで消す） |
 | 会話の続きの ID | `<state>/<r>/session`（0600、役割の利用者の所有） | `role-record end --owner <役割の利用者>` | 本体（役割） |
 | 役割の排他・判定の排他 | `<state>/locks/role-<r>`・`dispatch` | — | flock は**読み取りの開き方**で取る（役割の利用者は鍵のファイルを書けない） |
-| 不明の回数・報告 | `<state>/dispatch/unknown-<r>`・`notifications.jsonl` | 判定 | 判定・運用者 |
+| 不明の回数・報告・鍵の使用の開始 | `<state>/dispatch/unknown-<r>`・`notifications.jsonl`・`lock-since-<r>` | 判定 | 判定・運用者 |
+
+**管理者の権限の段はリンクをたどらない**（E の判定 PR #12 の Minor 1）：`<state>/<r>/` は root の所有にする（デプロイの管理者の段。判定の利用者は書けない）。判定が書く物は `<state>/dispatch/` に分けた。記録の一時の名前は新しく作るだけ（`O_EXCL|O_NOFOLLOW`、名前に乱数）、`out` やその親がリンクなら起動しない、`pending` はリンクをたどらずに読む。
 
 **本体の `role-run`（役割の権限）は記録を書かない。** claude を動かし、出力を標準出力にそのまま流すだけ（unit が `StandardOutput=append:<state>/<r>/out/stream.jsonl` で判定の側のファイルに向ける。ファイルは systemd が管理者の権限で開き、`out` は root の 0700 で役割は読めない）。claude の標準エラーは出力に混ぜない（`--stderr` のファイルへ。unit では systemd が役割の利用者の所有で作る `LogsDirectory=`（`/var/log/arh-role-<r>`、0700）の下。既定は捨てる）。
 
@@ -54,6 +56,8 @@ E の判定（PR #30、669b91d の 17:46）の注入の再現を足した試験�
 - **既に過ぎた解除の時刻**は使わない（終わり + 5 時間の代わりの間隔。E の再現の 24 周で起動 0 回）。古い記録の終わり以前の解除の時刻も、判定の側で代わりの間隔にする
 - **利用枠で 3 回続けて止まると保留**（`consecutive_rate_limits`。不明の報告で F に届く）
 - **1 つの役割の壊れた記録で、ほかの役割の判定を止めない**（その役割だけ不明）
+
+E の判定（PR #12 の Minor 1・4）の再現を足した試験：`pending` を秘密のファイルへのリンクにしても読まない（リンクそのものは消す）、大きすぎる `pending` は使わない、`out` をリンクにすると起動を拒み、リンク先の権限・中身を変えない、記録の場所のリンクはリンク先を書き換えずに置き換える、**役割の鍵が 12 時間より長く使われ続けると知らせる**（ほかの役割が読み取りで開いて持ち続ける場合。放すと数え直す）。
 
 C の判定（PR #30 の 16:42・16:57・17:32）の再現を足した試験：
 - **利用枠の後の 6 周**（5 分ごと、Issue の更新の時刻が毎回変わる）で起動 0 回。解除の時刻がある場合と無い場合（5 時間とみなす）の両方。解除の後は、キューが同じでも `limit-lifted` で 1 回起こす
