@@ -109,6 +109,7 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(r.state, ss.IDLE)
         self.assertEqual(r.last_model, "model-a")
         self.assertFalse(r.needs_attention)
+        self.assertEqual(r.to_dict()["last_active"], "2026-01-10T11:00:00Z")
 
     def test_rate_limited_before_reset(self):
         resets = NOW + 600

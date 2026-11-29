@@ -68,6 +68,7 @@ class Result:
     registry_status: str | None = None
     duplicates: int = 0
     attention: bool = False
+    last_active: float | None = None  # 登録の statusUpdatedAt
     evidence: list[str] = field(default_factory=list)
     session_id: str | None = None
     pid: int | None = None
@@ -84,6 +85,7 @@ class Result:
             "needs_attention": self.needs_attention,
             "last_model": self.last_model,
             "registry_status": self.registry_status,
+            "last_active": _iso(self.last_active),
             "duplicates": self.duplicates,
             "evidence": self.evidence,
         }
