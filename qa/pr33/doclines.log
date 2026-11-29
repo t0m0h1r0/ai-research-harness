@@ -1,0 +1,14 @@
+== section 3: the install line
+no core.hooksPath (control)                  installed=True  入れた
+core.hooksPath in the clone                  installed=False core.hooksPath が設定されている（入れてもフックが使われない。F 
+core.hooksPath in the global config          installed=False core.hooksPath が設定されている（入れてもフックが使われない。F 
+core.hooksPath set to an empty string        installed=True  入れた
+run from a subdirectory                      installed=True  入れた
+== section 4: the posting lines (gh is a fake)
+create: clean title and body (control)               gh called=True  exit 0
+create: synthetic token in the title                 gh called=False exit 1
+create: synthetic token in the body                  gh called=False exit 1
+create: forbidden local value in the title           gh called=False exit 1
+create: title that starts with '-'                   gh called=True  exit 0
+comment: synthetic token in the body                 gh called=False exit 1
+comment: the local list is missing                   gh called=False exit 2
