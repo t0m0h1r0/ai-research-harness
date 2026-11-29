@@ -268,6 +268,39 @@ class AdminTests(unittest.TestCase):
         self.assertIn("/etc/systemd/system/arh-role@a.service.d/10-arh.conf を置く",
                       [a for x in rep["stages"] for a in x["actions"]])
         self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o644)
+    def test_scheduling_units_polkit_and_timer_not_enabled_by_default(self):
+        rep = self.admin()
+        self.assertTrue(rep["ok"], rep)
+        with open(self.p("/etc/systemd/system/arh-dispatch.service")) as f:
+            svc = f.read()
+        self.assertIn("User=arh-orch", svc)
+        self.assertIn("--launcher systemd", svc)
+        self.assertNotIn("--no-lease", svc)                               # 明示が無ければ渡さない
+        with open(self.p("/etc/systemd/system/arh-dispatch.timer")) as f:
+            self.assertIn(f"OnUnitInactiveSec={self.c['dispatch']['interval']}", f.read())
+        with open(self.p("/etc/polkit-1/rules.d/50-arh.rules")) as f:
+            rule = f.read()
+        self.assertIn('subject.user == "arh-orch"', rule)
+        self.assertIn('verb == "start"', rule)
+        self.assertIn("/^arh-role@[a-z0-9][a-z0-9-]*\\.service$/", rule)
+        self.assertFalse(any(c[:2] == ["systemctl", "enable"] for c in self.sys.calls))   # timer は有効にしない
+        self.sys.calls.clear()
+        rep = ad.run_admin(self.c, sysx=self.sys, require_root=False, enable_timer=True, no_lease=True)
+        self.assertIn(["systemctl", "enable", "--now", "arh-dispatch.timer"], self.sys.calls)
+        with open(self.p("/etc/systemd/system/arh-dispatch.service")) as f:
+            self.assertIn("--no-lease", f.read())
+        self.assertEqual(sum(c == ["systemctl", "daemon-reload"] for c in self.sys.calls), 1)
+
+    def test_polkit_rule_regex_allows_only_role_units(self):
+        import re
+        with open(os.path.join(ad.UNITS, "50-arh.rules")) as f:
+            pat = re.search(r"/(\^arh-role@.*\$)/", f.read()).group(1)
+        rx = re.compile(pat)
+        for ok in ("arh-role@a.service", "arh-role@f.service"):
+            self.assertTrue(rx.match(ok), ok)
+        for bad in ("arh-dispatch.service", "ssh.service", "arh-role@a.service;x", "arh-role@.service",
+                    "arh-role@A.service", "arh-role@a.service.d"):
+            self.assertFalse(rx.match(bad), bad)
 
     def test_non_root_apply_refused(self):
         with mock.patch.object(ad.os, "geteuid", return_value=1000):
