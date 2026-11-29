@@ -281,7 +281,7 @@ class Source:
                         continue
                     if any(self._outside(m.group(0), venvs) for m in pat_path.finditer(text)):
                         n += 1
-        if argv and os.path.basename(argv[0]).startswith("python"):
+        if argv and PYTHON_NAME.match(os.path.basename(argv[0])):   # 名前が python の解釈系だけを実行して聞く（E の Minor 1）
             q = dict(env)
             if q.get("PYTHONPATH"):
                 q["PYTHONPATH"] = os.pathsep.join(x for x in q["PYTHONPATH"].split(os.pathsep)
@@ -295,6 +295,65 @@ class Source:
             own = venvs + ([prefix] if isinstance(prefix, str) and prefix else [])
             n += sum(1 for x in paths if isinstance(x, str) and x and self._outside(x, own))
         return n
+
+
+SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
+WRAPPERS = {"timeout": 1, "nice": 0, "nohup": 0, "stdbuf": 0, "ionice": 0, "time": 0, "exec": 0}   # 飛ばす前置き（位置の引数の数）
+WRAPPER_OPTS = {"timeout": {"-s", "--signal", "-k", "--kill-after"}, "nice": {"-n", "--adjustment"},
+                "ionice": {"-c", "--class", "-n", "--classdata", "-p", "--pid"}, "stdbuf": {"-i", "-o", "-e"}}  # 値を取るオプション
+PYTHON_NAME = re.compile(r"^python(3(\.\d+)?)?$")   # sys.path を聞く（実行する）のは、この名前の解釈系だけ
+
+
+def interpreters(argv: list[str], cwd: str) -> tuple[list[str], bool]:
+    """(調べる解釈系の候補, 中を調べきれたか)。`env …`（`-S` の文字列の中も）、`timeout`・`nice` などの前置き、
+    `sh -c "…"`（`-lc`・`-ec` のような束も）を経る呼び方の中も見る（C・E の判定 PR #42）。シェルの文字列は語と
+    区切り（; & | 括弧）に分け、名前が python で始まる語を全て候補にする（安全側）。シェルの文字列は変数・関数を
+    通して別の解釈系を呼びうるので、「調べきれた」としない（記録に残す）。"""
+    import shlex
+
+    def norm(a: str) -> str:
+        return os.path.abspath(os.path.join(cwd, a)) if ("/" in a and not os.path.isabs(a)) else a
+
+    def words_of(text: str) -> list[str]:
+        try:
+            ws = shlex.split(text)
+        except ValueError:
+            ws = text.split()
+        return [x for w in ws for x in re.split(r"[;&|()]+", w) if x]
+
+    out: list[str] = []
+    complete = True
+    rest = list(argv)
+    while rest:
+        base = os.path.basename(rest[0])
+        if base == "env":
+            i = 1
+            while i < len(rest) and (rest[i].startswith("-") or "=" in rest[i]):
+                if rest[i] in ("-S", "--split-string") and i + 1 < len(rest):
+                    rest = ["env"] + words_of(rest[i + 1]) + rest[i + 2:]   # 変数の代入などを、続けて env として読む
+                    i = None
+                    break
+                i += 2 if rest[i] in ("-u", "--unset", "-C", "--chdir") else 1
+            if i is not None:
+                rest = rest[i:]
+            continue
+        if base in WRAPPERS:
+            i = 1
+            while i < len(rest) and rest[i].startswith("-"):
+                i += 2 if rest[i] in WRAPPER_OPTS.get(base, ()) else 1
+            rest = rest[i + WRAPPERS[base]:]
+            continue
+        if base in SHELLS:
+            idx = next((i for i, a in enumerate(rest[1:], 1)
+                        if a.startswith("-") and not a.startswith("--") and "c" in a[1:]), None)
+            if idx is not None:
+                text = next((a for a in rest[idx + 1:] if not a.startswith("-")), "")
+                out += [norm(w) for w in words_of(text) if os.path.basename(w).startswith("python")]
+                complete = False
+                break
+        out.append(norm(rest[0]))
+        break
+    return out, complete
 
 
 def venv_of(exe: str, env: dict | None = None) -> str | None:
@@ -478,7 +537,10 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
     # 解釈系（argv[0]）は環境であってソースでない：相対のパスは作業の場所から解いて調べる（C の軽微。cwd="/" で黙って空にならない）
     a0 = argv[0]
     abs0 = os.path.abspath(os.path.join(cwd, a0)) if ("/" in a0 and not os.path.isabs(a0)) else a0
-    live = src.editable_installs(env, [abs0] + list(argv[1:])) if src else 0
+    # 有効化した仮想環境（VIRTUAL_ENV）は、コマンドの形（sh -c・env -S など）によらず毎回確かめる（C の判定 PR #42：後退の直し）。
+    # 加えて、コマンドの中から見つけた解釈系の候補を 1 つずつ確かめる
+    cands, checked_all = interpreters(argv, cwd)
+    live = (src.editable_installs(env, None) + sum(src.editable_installs(env, [c]) for c in cands) if src else 0)
     if live and not allow_live_source:
         raise JobError("仮想環境の editable install が作業のツリーを指している（写しでなく作業のツリーのコードが動く）。"
                        "そのまま動かすなら --allow-live-source を明示（記録に残る）")
@@ -499,31 +561,45 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
         run_argv, run_env = list(argv), {}
         if src is not None:
             dest = state.src(jid)
+            renamed: list[tuple[str, str]] = []
             if os.path.lexists(dest) and not reuse_src:
                 # 前の実行の写しには結果・途中の保存がありうる：黙って消さない（C の重要 1・E の Major 1）
                 if not fresh:
                     raise JobError("前の実行の写しがある（結果・途中の保存を含みうる）。続けるなら resume、"
                                    "作り直すなら --fresh（前の写しは名前を変えて残す）", 3)
                 stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-                os.rename(dest, f"{dest}.prev-{stamp}")
-                if os.path.lexists(state.out(jid)):   # 出力の場所も名前を変えて残す（E の判定 PR #32 の Minor）
-                    os.rename(state.out(jid), f"{state.out(jid)}.prev-{stamp}")
-            run_cwd = os.path.join(dest, src.rel) if reuse_src and os.path.isdir(dest) else src.make(dest)
-            # 作業のツリーを指す PYTHONPATH・コマンドの絶対のパスは写しに置き換える（C の重要 2）
-            if env.get("PYTHONPATH"):
-                run_env["PYTHONPATH"] = os.pathsep.join(src.to_snapshot(x, dest) if x and src.under_top(x) else x
-                                                        for x in env["PYTHONPATH"].split(os.pathsep))
-            run_argv = [src.to_snapshot(a, dest) if os.path.isabs(a) and src.under_top(a) else a for a in argv]
-            if venv_of(abs0, env):
-                run_argv[0] = abs0      # 仮想環境の解釈系は元の場所のまま（作業のツリーの中の .venv は無視され、写しに無い）
-            elif "/" in a0 and not os.path.exists(run_argv[0] if os.path.isabs(run_argv[0])
-                                                  else os.path.join(run_cwd, run_argv[0])):
-                shutil.rmtree(dest, ignore_errors=True)
-                raise JobError("コマンドの実行の物が写しに無い（無視されたファイルなど）。仮想環境の解釈系なら pyvenv.cfg の場所を確かめる")
+                for old in (dest, state.out(jid)):   # 出力の場所も名前を変えて残す（E の判定 PR #32 の Minor）
+                    if os.path.lexists(old):
+                        os.rename(old, f"{old}.prev-{stamp}")
+                        renamed.append((old, f"{old}.prev-{stamp}"))
+            try:
+                run_cwd = os.path.join(dest, src.rel) if reuse_src and os.path.isdir(dest) else src.make(dest)
+                # 作業のツリーを指す PYTHONPATH・コマンドの絶対のパスは写しに置き換える（C の重要 2）
+                if env.get("PYTHONPATH"):
+                    run_env["PYTHONPATH"] = os.pathsep.join(src.to_snapshot(x, dest) if x and src.under_top(x) else x
+                                                            for x in env["PYTHONPATH"].split(os.pathsep))
+                run_argv = [src.to_snapshot(a, dest) if os.path.isabs(a) and src.under_top(a) else a for a in argv]
+                if venv_of(abs0, env):
+                    run_argv[0] = abs0      # 仮想環境の解釈系は元の場所のまま（作業のツリーの中の .venv は無視され、写しに無い）
+                elif "/" in a0 and not os.path.exists(run_argv[0] if os.path.isabs(run_argv[0])
+                                                      else os.path.join(run_cwd, run_argv[0])):
+                    shutil.rmtree(dest, ignore_errors=True)
+                    raise JobError("コマンドの実行の物が写しに無い（無視されたファイルなど）。仮想環境の解釈系なら pyvenv.cfg の場所を確かめる")
+            except BaseException:
+                # --fresh の途中で止まった（拒否・容量の不足・中断など、例外の種類を問わず）：作りかけの写しを消し、
+                # 前の写しと出力を元の名前に戻す（C・E の判定 PR #42）
+                if renamed:
+                    if os.path.lexists(dest):
+                        shutil.rmtree(dest, ignore_errors=True)
+                    for old, moved in renamed:
+                        if not os.path.lexists(old):
+                            os.rename(moved, old)
+                raise
         else:
             run_cwd = os.path.realpath(cwd)
         os.makedirs(state.out(jid), mode=0o700, exist_ok=True)
         meta["live_source"] = bool(live)
+        meta["interpreters_checked_all"] = checked_all   # False = シェルの文字列などで中を調べきれていない（未確認）
         meta["argv_rewritten"] = run_argv != list(argv)
         rewritten = [i for i, (a0, a1) in enumerate(zip(argv, run_argv)) if a0 != a1]
         os.makedirs(os.path.dirname(state.argv(jid)), exist_ok=True)
