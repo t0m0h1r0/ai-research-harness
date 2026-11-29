@@ -397,6 +397,13 @@ def classify(role: str, entry: RegistryEntry | None, records: list[dict] | None,
         if (entry.status == "busy" and su is not None and err_t is not None and su > err_t
                 and (last_asst_idx < len(records) - 1 or now - su <= stale)):
             res.state, res.reason = RUNNING, "誤りの後に、登録が busy に更新されている（再開済み）"
+            # 規則 6 と同じ停滞の検査（C の軽微 1・E の Minor 3：busy のまま記録が進まない場合を見逃さない）
+            if age is None:
+                res.attention = True
+                res.reason += "（最後の記録の時刻を読めない）"
+            elif age > stale:
+                res.attention = True
+                res.reason += f"（最後の記録から {int(age // 60)} 分、更新が無い）"
             return res
         if _is_rate_limit(err):
             # 最後の正常の応答より後の、連続した利用枠の誤りの最初を停止の時刻とする

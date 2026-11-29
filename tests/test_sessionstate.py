@@ -423,6 +423,40 @@ class QaCasesTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
 
 
+class FollowupTests(unittest.TestCase):
+    """PR #8 の C の軽微 1・E の Minor 1〜3。"""
+
+    def setUp(self):
+        self.h = Home()
+
+    def tearDown(self):
+        self.h.tmp.cleanup()
+
+    def test_busy_after_rate_limit_with_stale_records_needs_attention(self):
+        # 利用枠の誤りの後に user の記録があり、busy のまま 24 時間進まない
+        self.h.add("[A]", [ok("2026-01-09T08:00:00Z"), rate_limit("2026-01-09T09:00:00Z", NOW - 80000),
+                           user("2026-01-09T09:30:00Z")], status="busy", status_ts="2026-01-09T09:30:00Z")
+        r = self.h.one()
+        self.assertEqual((r.state, r.needs_attention), (ss.RUNNING, True))
+
+    def test_busy_after_rate_limit_recent_is_fine(self):
+        self.h.add("[A]", [ok("2026-01-10T08:00:00Z"), rate_limit("2026-01-10T09:00:00Z", NOW - 3600),
+                           user("2026-01-10T11:50:00Z")], status="busy", status_ts="2026-01-10T11:50:00Z")
+        r = self.h.one()
+        self.assertEqual((r.state, r.needs_attention), (ss.RUNNING, False))
+
+    def test_free_text_in_timestamp_fields_is_not_copied(self):
+        leak = "free " + "text" + " in timestamp"
+        rec = rate_limit(leak, NOW - 1)
+        self.h.add("[A]", [ok("2026-01-10T08:00:00Z"), rec])
+        self.h.add("[B]", [ok("2026-01-10T08:00:00Z"), api_error(leak)])
+        self.h.add("[C]", [ok("2026-01-10T08:00:00Z"), user(leak)], pid=dead_pid())
+        res, _ = self.h.detect(["a", "b", "c"])
+        out = json.dumps([r.to_dict() for r in res], ensure_ascii=False)
+        self.assertNotIn(leak, out)
+        self.assertIn(ss.UNKNOWN_VALUE, out)
+
+
 class TailTests(unittest.TestCase):
     def test_tail_expands_until_ok_assistant(self):
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
