@@ -1,0 +1,19 @@
+== 1. the command line, --system without --apply, on the real '/' (read-only here)
+   - exit 3 dry_run=True steps=[('prefix', True), ('inspect', True)] 
+   ['--dry-run'] exit 3 dry_run=True steps=[('prefix', True), ('inspect', True)] 
+   anything created: []
+== 2. temp root, umask 077: deploy --system -> deploy-admin (fake users) -> deploy --system again
+   deploy-admin ok=True []
+   second deploy --system: all steps ok=True
+   role a: reads profile.toml True, local.toml True | enters its workdir True | enters role b's workdir False
+== 3. protected places
+   a home that is a link to /srv                                      ACCEPTED
+   claude_home that does not exist                                    ACCEPTED
+   <root>/srv/arh is a link to another place                          refused (inspect)
+      written behind the link: []
+== 4. the interpreter's own library (real root ids)
+   the shipped default /usr/bin/python3                               trust done
+   own tree, python3.13, writable site-packages                       trust failed
+   own tree, real file named python3, writable site-packages          trust done
+   own tree, python3.13, a standard library module every user can write trust done
+--- exit 0; real commands reached: 0

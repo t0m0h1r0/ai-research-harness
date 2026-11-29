@@ -1,0 +1,2 @@
+killed    dispatch unit gets the given path (E on PR 43)               (--- exit 1; real commands reached: 0)
+killed    interpreter file's own mode not checked (E on PR 43)         (--- exit 1; real commands reached: 0)
