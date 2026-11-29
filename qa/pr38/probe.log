@@ -1,0 +1,6 @@
+== 5. new rules and their edges
+rate limit every time, no reset time (6 h apart)                         claude launched 3 times in 24 cycles | end_reason=failed failures=1 hold=True
+reset 30 days ahead                                launched in 25 weekly cycles: 1 | now wake=False none | notes about a: 0
+reset 200 years ahead (inside the accepted range)  launched in 25 weekly cycles: 1 | now wake=False none | notes about a: 0
+init lists slash commands loop/schedule            end_reason=failed problems=1 hold=True
+record with Infinity: dispatch ran; launched ['c']

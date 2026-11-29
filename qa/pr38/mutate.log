@@ -1,0 +1,21 @@
+killed    record end: exception not caught
+killed    shape errors ignored
+killed    missing tool lists accepted
+SURVIVED  reset time range not checked
+killed    past reset kept in the record
+killed    past reset used by the judge
+killed    no cap on consecutive rate limits
+killed    one damaged record stops all roles
+killed    skills not detected
+killed    pending link followed
+killed    non-regular pending read
+killed    pending size unlimited
+killed    linked out accepted
+killed    record temp follows links
+SKIP(0)   long lock not reported
+killed    dry-run creates the lock file
+killed    far reset used by the judge
+killed    far reset kept in the record
+killed    Infinity stops all roles
+killed    lock reported every cycle
+SURVIVED  (control: no-op, must survive)
