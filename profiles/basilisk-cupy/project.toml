@@ -1,0 +1,102 @@
+# basilisk-cupy のプロファイル（設定の形の初版。docs/architecture.md の 9 節）
+# 秘密の値・識別子・ホストの情報は書かない（REQ-CFG-5、REQ-SEC-6）。
+# 役割の責務と規約の文章の正本は、研究のリポジトリの docs/operations.md（REQ-CFG-6）。
+
+schema_version = 1
+
+[project]
+name = "basilisk-cupy"
+rules_path = "docs/operations.md"     # 規約の正本（研究のリポジトリの中のパス）
+dashboard_issue = 145                  # 研究の状況のダッシュボード
+
+[repository]
+url = "https://github.com/t0m0h1r0/basilisk-cupy.git"
+default_branch = "main"
+lease_branch = "arh-lease"             # 稼働の権利（architecture.md の 8 節）
+
+[deploy]
+root = "/srv/arh"                      # 役割の作業ディレクトリの親
+state = "/var/lib/arh"
+config = "/etc/arh"
+
+[dispatch]
+interval = "5min"
+# 判定の材料はラベル・状態・更新の時刻だけ（REQ-ORC-6）
+
+[resources]
+gpus = 1
+gpu_exclusive_for_perf = true
+cpu_total = 32                          # 試験のホストに合わせて上書きする
+
+[dependencies]
+python = "3.13"
+lock_file = "requirements.lock"        # 研究のリポジトリに置く（未作成。REQ-DEP-5）
+reference_solver = "unpinned"          # 参照用の C 版のソルバー：取得元と版が未記録（requirements.md の 13 節）
+
+[secrets]
+# 種類と置き場所の名前だけ。実体はホストの /etc/arh/<project>/secrets/ に、デプロイの時に運用者が置く。
+claude = { kind = "claude-oauth-token", name = "claude.env" }
+github = { kind = "github-token", name = "github-<role>.env" }
+
+# ---- 役割 ----
+# model は完全な ID（別名は REQ-CFG-3 で誤り）。fallback は持たない（REQ-MDL-2）。
+# wake：起動の条件（architecture.md の 4 節）。heartbeat は「status:doing があるとき」だけ。
+# write：書いてよい場所（研究のリポジトリの中のパス）。最終の境界は OS の利用者の権限。
+
+[roles.a]
+title = "A 推進"
+model = "claude-opus-5-5"
+effort = "high"                         # 現行は未指定（既定）。確定は運用者
+queue_labels = ["owner:a"]
+wake = ["queue", "job_done", "resume_after_limit", "manual"]
+heartbeat = "2h"
+priority = 2
+gpu = true
+write = ["basilisk_cupy/", "cases/", "tests/", "docs/notes/", "README.md"]
+
+[roles.b]
+title = "B 総監督"
+model = "claude-fable-5-2"
+effort = "medium"
+queue_labels = ["owner:b"]              # 上申（owner:b + status:decision）と戦略監査だけ
+queue_require = ["status:decision"]
+wake = ["queue", "manual"]              # heartbeat なし（REQ-ORC-3）
+priority = 1
+write = ["docs/operations.md", "docs/notes/111_new_policy_r0_r4.md"]
+
+[roles.c]
+title = "C 監修"
+model = "claude-sonnet-5-5"
+effort = "medium"
+queue_labels = ["owner:c", "needs:c"]
+wake = ["queue", "job_done", "resume_after_limit", "manual"]
+priority = 1
+write = []                              # main に入れない。audit/ のブランチだけ（git の規則で担保。Q-2）
+
+[roles.d]
+title = "D 設計"
+model = "claude-fable-5-2"
+effort = "high"
+queue_labels = ["owner:d"]
+wake = ["queue", "manual"]              # heartbeat なし（REQ-ORC-3）
+priority = 2
+write = ["design/"]
+
+[roles.e]
+title = "E 品質保証"
+model = "claude-sonnet-5-5"
+effort = "medium"
+queue_labels = ["owner:e", "needs:e"]
+wake = ["queue", "job_done", "resume_after_limit", "manual"]
+priority = 1
+write = []                              # qa/ のブランチだけ
+
+[roles.f]
+title = "F 研究執行"
+model = "claude-opus-5-5"
+effort = "high"
+queue_labels = ["owner:f"]
+wake = ["queue", "resume_after_limit", "manual", "heartbeat"]
+heartbeat = "1h"                        # 規約の 6 節の定期の確認
+priority = 1
+write = ["tools/ops/"]
