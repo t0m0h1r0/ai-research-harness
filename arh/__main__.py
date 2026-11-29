@@ -1,0 +1,107 @@
+"""arh：ai-research-harness の操作の入口（標準ライブラリだけ）。
+
+  python3 -m arh sessions [--claude-home DIR] [--roles a,b] [--map FILE]
+                          [--include-ids] [--output FILE] [--now ISO]
+
+sessions：役割のセッションの状態（動作中・待機・利用枠で停止・失敗・不明）を JSON で出す。
+読み取りだけ。--output のファイルは 0600 で作る（識別の情報を含みうるため。リポジトリの外に置く）。
+終了の状態：0 = 対応の要るものが無い、3 = 対応の要るもの（失敗・不明・解除の後の未再開・停滞・重複、
+または検出器が確かめられなかった：役割が 0 件・登録の誤り・登録の場所が無い）がある、2 = 使い方の誤り。
+誤りの文（arh: …）は内部のパスを含みうる。共有しない出力として扱う。
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+
+from . import sessionstate
+
+
+def _duration(text: str) -> float | None:
+    import re
+    m = re.fullmatch(r"(\d+)(s|min|h|d)", text)
+    if not m:
+        return None
+    return int(m.group(1)) * {"s": 1, "min": 60, "h": 3600, "d": 86400}[m.group(2)]
+
+
+def _load_map(path: str) -> dict[str, dict[str, str]]:
+    import tomllib
+    with open(path, "rb") as f:
+        d = tomllib.load(f)
+    roles = d.get("roles", {})
+    if not isinstance(roles, dict):
+        raise ValueError("map: [roles] が無い")
+    out = {}
+    for r, sel in roles.items():
+        if not isinstance(sel, dict) or not ({"session_name", "session_id"} & set(sel)):
+            raise ValueError(f"map: roles.{r} に session_name か session_id が要る")
+        out[r] = {k: str(v) for k, v in sel.items() if k in ("session_name", "session_id")}
+    return out
+
+
+def cmd_sessions(a: argparse.Namespace) -> int:
+    now = time.time()
+    if a.now:
+        t = sessionstate.parse_ts(a.now)
+        if t is None:
+            print("--now の形が読めない（例 2026-11-29T09:00:00Z）", file=sys.stderr)
+            return 2
+        now = t
+    roles = [r.strip().lower() for r in a.roles.split(",")] if a.roles else None
+    explicit = _load_map(a.map) if a.map else None
+    stale = _duration(a.stale)
+    if stale is None:
+        print("--stale の形が読めない（例 2h、90min）", file=sys.stderr)
+        return 2
+    results, errors = sessionstate.detect(os.path.expanduser(a.claude_home), now, roles,
+                                          explicit=explicit, stale=stale)
+    problems = list(errors)
+    if not results:
+        problems.append("役割が 1 つも見つからない（--roles か --map で期待する役割を指定する）")
+    doc = {
+        "checked_at": sessionstate._iso(now),
+        "source_format": "claude-code local session registry + transcript (internal, unversioned)",
+        "expected_roles": "指定あり" if (roles or explicit) else "指定なし（見つかった役割だけを判定。止まった役割を見逃しうる）",
+        "roles": [r.to_dict(include_ids=a.include_ids) for r in results],
+        "registry_errors": errors,
+        "detector_problems": problems,
+        "needs_attention": bool(problems) or any(r.needs_attention for r in results),
+    }
+    text = json.dumps(doc, ensure_ascii=False, indent=2)
+    if a.output:
+        fd = os.open(a.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)  # 既にあるファイルの権限も直す
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text + "\n")
+    else:
+        print(text)
+    return 3 if doc["needs_attention"] else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="arh")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("sessions", help="役割のセッションの状態（読み取りだけ）")
+    s.add_argument("--claude-home", default="~/.claude")
+    s.add_argument("--roles", help="対象の役割（例 a,c,e）。省略時は見つかった全て")
+    s.add_argument("--map", help="役割とセッションの対応の TOML（[roles.<r>] session_name か session_id）")
+    s.add_argument("--include-ids", action="store_true", help="セッションの ID と PID を出す（共有しない出力だけに）")
+    s.add_argument("--output", help="出力のファイル（0600 で作る）")
+    s.add_argument("--now", help="判定の時刻（試験用。ISO 8601）")
+    s.add_argument("--stale", default="2h", help="停滞を要対応にする経過の時間（既定 2h）")
+    s.set_defaults(func=cmd_sessions)
+    a = p.parse_args(argv)
+    try:
+        return a.func(a)
+    except (OSError, ValueError) as e:
+        print(f"arh: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
