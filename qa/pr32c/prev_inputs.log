@@ -1,0 +1,17 @@
+== 2. an --input file changes while the job waits for the GPU
+record: end=inputs-changed, inputs_sha256 is that of ONE: True | the job used: (did not run)
+== 3. an untracked file changes between the digest and the copy
+Traceback (most recent call last):
+  File "<WORK>", line 29, in <module>
+    k = run(["sh", "-c", "cat u.cfg > got.txt"]); J.Source.make = orig
+  File "<WORK>", line 13, in run
+    r = J.run_job(st, cmd, src, "calc", launcher="direct", **kw); r["_proc"].wait(60); return r
+  File "<WORK>", line 443, in run_job
+    run_cwd = os.path.join(dest, src.rel) if reuse_src and os.path.isdir(dest) else src.make(dest)
+                                                                                    ~~~~~~~~^^^^^^
+  File "<WORK>", line 27, in make
+    open(os.path.join(src, "u.cfg"), "w").write("cfg-TWO\n"); return orig(self, dest)
+                                                                     ~~~~^^^^^^^^^^^^
+  File "<WORK>", line 217, in make
+    raise JobError("写しを作る間に未追跡のファイルが変わった（もう一度投入する）")
+arh.job.JobError: 写しを作る間に未追跡のファイルが変わった（もう一度投入する）
