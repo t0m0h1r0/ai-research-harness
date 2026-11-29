@@ -1,0 +1,4 @@
+free lock: 59 min later unknown | 61 min later idle
+61 min later but the lock is held (shell form): running
+clear-busy: True -> judge idle
+unreadable busy_at: unknown even a day later

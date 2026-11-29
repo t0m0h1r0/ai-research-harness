@@ -1,0 +1,7 @@
+killed   never retried
+killed   retried at once (never unknown)
+killed   busy_at not written
+SURVIVED clear-busy keeps busy_at
+killed   clear-busy command does nothing
+killed   new role treated as lost record
+SURVIVED (control: no-op, must survive)
