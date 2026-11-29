@@ -1,6 +1,7 @@
 """arh：ai-research-harness の操作の入口（標準ライブラリだけ）。
 
   python3 -m arh config-check <profile.toml> [--local local.toml]
+  python3 -m arh doctor [--profile <profile.toml>] [--local …] [--json] [--offline]
   python3 -m arh sessions [--claude-home DIR] [--roles a,b] [--map FILE]
                           [--include-ids] [--output FILE] [--now ISO]
 
@@ -19,7 +20,7 @@ import os
 import sys
 import time
 
-from . import config, sessionstate
+from . import config, doctor, sessionstate
 
 
 def _duration(text: str) -> float | None:
@@ -103,6 +104,18 @@ def cmd_config_check(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_doctor(a: argparse.Namespace) -> int:
+    checks = doctor.run_all(a.profile, a.local, claude_home=a.claude_home, network=not a.offline)
+    summ = doctor.summary(checks)
+    if a.json:
+        print(json.dumps({**summ, "checks": [c.to_dict() for c in checks]}, ensure_ascii=False, indent=2))
+    else:
+        for c in checks:
+            print(f"{c.result:8} {c.name:28} {c.detail}")
+        print(f"結果：{'合格の前提を満たす' if summ['ok'] else '満たさない'} {summ['counts']}")
+    return 0 if summ["ok"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="arh")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -121,6 +134,13 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("profile")
     c.add_argument("--local", help="ローカルの上書き（リポジトリの外）")
     c.set_defaults(func=cmd_config_check)
+    dr = sub.add_parser("doctor", help="前提の検査（読み取りだけ）")
+    dr.add_argument("--profile")
+    dr.add_argument("--local")
+    dr.add_argument("--claude-home", default="~/.claude")
+    dr.add_argument("--json", action="store_true")
+    dr.add_argument("--offline", action="store_true", help="GitHub への問い合わせをしない")
+    dr.set_defaults(func=cmd_doctor)
     a = p.parse_args(argv)
     try:
         return a.func(a)

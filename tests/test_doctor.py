@@ -1,0 +1,217 @@
+"""arh.doctor の単体の試験（合成の環境：一時のディレクトリと、偽の PATH の道具）。"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import stat
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from unittest import mock
+
+from arh import doctor as dr
+from arh.__main__ import main
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+SECRET_EMAIL = "someone@example.com"
+SECRET_ACCOUNT = "secret-account-name"
+SECRET_TOKEN = "gho_" + "Z" * 36
+
+GOOD = {
+    "claude": f"""case "$1 $2" in
+  "--version "*) echo "9.9.9 (Claude Code)";;
+  "auth status") echo '{{"loggedIn": true, "authMethod": "claude.ai", "loginExpiresAt": "2030-01-01T00:00:00Z", "email": "{SECRET_EMAIL}", "orgId": "org-1"}}';;
+esac""",
+    "gh": f"""case "$1 $2" in
+  "--version "*) echo "gh version 2.46.0";;
+  "auth status") echo "Logged in to github.com account {SECRET_ACCOUNT}"; echo "  - Token: gho_****"; echo "  - Token scopes: 'gist', 'read:org', 'repo'";;
+  api*) echo true;;
+esac""",
+    "git": 'echo "git version 2.47.3"',
+    "systemctl": 'echo "systemd 257 (257.13)"',
+    "flock": 'echo "flock from util-linux 2.41"',
+    "nvidia-smi": 'echo "GPU 0: Example GPU (UUID: GPU-x)"',
+    "systemd-detect-virt": "echo lxc",
+}
+
+
+class Env:
+    def __init__(self, tools=None, gpus=1, claude_pin="9.9.9", cpu=1):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = self.tmp.name
+        self.bin = os.path.join(self.root, "bin")
+        os.makedirs(self.bin)
+        for name, body in {**GOOD, **(tools or {})}.items():
+            if body is None:
+                continue
+            p = os.path.join(self.bin, name)
+            with open(p, "w") as f:
+                f.write("#!/bin/sh\n" + body + "\n")
+            os.chmod(p, 0o755)
+        self.deploy = os.path.join(self.root, "srv")
+        self.home = os.path.join(self.root, "claude-home")
+        os.makedirs(os.path.join(self.home, "sessions"))
+        self.local = os.path.join(self.root, "local.toml")
+        with open(self.local, "w") as f:
+            f.write(f'[deploy]\nroot = "{self.deploy}"\n[resources]\ncpu_cores_max = {cpu}\ngpus = {gpus}\n'
+                    f'[dependencies]\nclaude_code = "{claude_pin}"\n')
+        if gpus == 0:
+            with open(self.local, "a") as f:
+                f.write('[roles.a]\ngpu = false\n')
+        self.patch = mock.patch.dict(os.environ, {"PATH": self.bin})
+
+    def __enter__(self):
+        self.patch.start()
+        return self
+
+    def __exit__(self, *a):
+        self.patch.stop()
+        self.tmp.cleanup()
+
+    def run(self, procs=(), profile=PROFILE, local="default", read=None):
+        local = self.local if local == "default" else local
+        kw = {"read": read} if read else {}
+        return {c.name: c for c in dr.run_all(profile, local, claude_home=self.home, procs=list(procs), **kw)}
+
+
+def res(checks, name):
+    return checks[name].result
+
+
+class DoctorTests(unittest.TestCase):
+    def test_all_good(self):
+        with Env() as e:
+            cs = e.run()
+            fails = {n: c.detail for n, c in cs.items() if c.result in (dr.FAIL, dr.UNKNOWN)}
+            self.assertEqual(fails, {})
+            self.assertEqual(res(cs, "claude:version"), dr.PASS)
+            self.assertEqual(res(cs, "claude:auth"), dr.PASS)
+            self.assertEqual(res(cs, "existing-environment"), dr.PASS)
+
+    def test_no_identifiers_in_output(self):
+        with Env() as e:
+            text = json.dumps([c.to_dict() for c in e.run().values()], ensure_ascii=False)
+        for secret in (SECRET_EMAIL, SECRET_ACCOUNT, "org-1", SECRET_TOKEN, "gho_"):
+            self.assertNotIn(secret, text)
+
+    def test_claude_missing_or_unauthenticated(self):
+        with Env(tools={"claude": None}) as e:
+            self.assertEqual(res(e.run(), "claude:version"), dr.FAIL)
+        with Env(tools={"claude": GOOD["claude"].replace('"loggedIn": true', '"loggedIn": false')}) as e:
+            self.assertEqual(res(e.run(), "claude:auth"), dr.FAIL)
+        with Env(tools={"claude": GOOD["claude"].replace("echo '{", "echo 'x{")}) as e:
+            self.assertEqual(res(e.run(), "claude:auth"), dr.UNKNOWN)
+
+    def test_version_pin(self):
+        with Env(claude_pin="1.0.0") as e:
+            c = e.run()["claude:version"]
+            self.assertEqual(c.result, dr.FAIL)
+            self.assertIn("claude install 1.0.0", c.detail)
+        with Env(claude_pin="unpinned") as e:
+            self.assertEqual(res(e.run(), "claude:version"), dr.WARN)
+
+    def test_gh_auth_variants(self):
+        with Env(tools={"gh": 'case "$1 $2" in "auth status") exit 1;; *) echo x;; esac'}) as e:
+            self.assertEqual(res(e.run(), "github:auth"), dr.FAIL)
+        with Env(tools={"gh": GOOD["gh"].replace("'repo'", "'repo', 'admin:org'")}) as e:
+            c = e.run()["github:auth"]
+            self.assertEqual(c.result, dr.WARN)
+            self.assertIn("admin:org", c.detail)
+        with Env(tools={"gh": GOOD["gh"].replace("Token scopes: 'gist', 'read:org', 'repo'", "")}) as e:
+            self.assertIn("範囲は読めない", e.run()["github:auth"].detail)
+
+    def test_repo_access(self):
+        with Env(tools={"gh": GOOD["gh"].replace("api*) echo true", "api*) echo false")}) as e:
+            self.assertEqual(res(e.run(), "github:repo:research"), dr.WARN)
+        with Env(tools={"gh": GOOD["gh"].replace("api*) echo true", "api*) exit 1")}) as e:
+            self.assertEqual(res(e.run(), "github:repo:research"), dr.FAIL)
+
+    def test_offline_skips_github(self):
+        with Env() as e:
+            names = {c.name for c in dr.run_all(PROFILE, e.local, claude_home=e.home, procs=[], network=False)}
+        self.assertFalse(any(n.startswith("github:") for n in names))
+
+    def test_gpu(self):
+        with Env(tools={"nvidia-smi": None}) as e:
+            self.assertEqual(res(e.run(), "gpu"), dr.FAIL)
+        with Env(gpus=2) as e:
+            self.assertEqual(res(e.run(), "gpu"), dr.FAIL)
+        with Env(gpus=0, tools={"nvidia-smi": None}) as e:
+            self.assertEqual(res(e.run(), "gpu"), dr.PASS)
+
+    def test_cpu_over_config(self):
+        with Env(cpu=100000) as e:
+            self.assertEqual(res(e.run(), "cpu"), dr.WARN)
+
+    def test_systemd_absent(self):
+        def read(path):
+            return "init\n" if path == "/proc/1/comm" else dr._read(path)
+        with Env() as e:
+            self.assertEqual(res(e.run(read=read), "systemd"), dr.FAIL)
+
+    def test_existing_environment_detected(self):
+        with Env() as e:
+            cs = e.run(procs=[["claude", "rc"]])
+            self.assertEqual(res(cs, "existing-environment"), dr.WARN)
+            with open(os.path.join(e.home, "sessions", "1.json"), "w") as f:
+                json.dump({"pid": os.getpid(), "sessionId": "x", "status": "idle"}, f)
+            self.assertIn("生きているセッション 1", e.run()["existing-environment"].detail)
+
+    def test_rc_server_detection(self):
+        self.assertTrue(dr.is_rc_server(["claude", "remote-control", "--spawn", "worktree"]))
+        self.assertTrue(dr.is_rc_server(["/usr/bin/node", "/opt/x/claude", "rc"]))
+        self.assertFalse(dr.is_rc_server(["claude", "-p", "rc"]))
+        self.assertFalse(dr.is_rc_server(["vim", "rc"]))
+        self.assertFalse(dr.is_rc_server([]))
+
+    def test_existing_workdirs(self):
+        with Env() as e:
+            os.makedirs(os.path.join(e.deploy, "a"))
+            with open(os.path.join(e.deploy, "a", "keep.txt"), "w") as f:
+                f.write("x")
+            c = e.run()["workdirs"]
+            self.assertEqual(c.result, dr.WARN)
+            self.assertIn("a", c.detail)
+
+    def test_disk_thresholds(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(dr.check_disk(d, "x", warn_gb=1e9, fail_gb=0).result, dr.WARN)
+            self.assertEqual(dr.check_disk(d, "x", warn_gb=1e9, fail_gb=1e9).result, dr.FAIL)
+            self.assertEqual(dr.check_disk(os.path.join(d, "no", "such"), "x", 0, 0).result, dr.PASS)
+
+    def test_config_missing_or_invalid(self):
+        with Env() as e:
+            self.assertEqual(res(e.run(profile=None, local=None), "config"), dr.UNKNOWN)
+            bad = os.path.join(e.root, "bad.toml")
+            with open(bad, "w") as f:
+                f.write("schema_version = 1\n")
+            self.assertEqual(res(e.run(profile=bad, local=None), "config"), dr.FAIL)
+
+    def test_read_only(self):
+        with Env() as e:
+            snap = lambda: sorted((p, os.stat(p).st_mtime_ns) for d, _, fs in os.walk(e.root)  # noqa: E731
+                                  for p in (os.path.join(d, x) for x in fs))
+            before = snap()
+            e.run(procs=[["claude", "rc"]])
+            self.assertEqual(before, snap())
+
+    def test_cli_exit_codes(self):
+        with Env() as e:
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = main(["doctor", "--profile", PROFILE, "--local", e.local, "--claude-home", e.home, "--json"])
+            doc = json.loads(out.getvalue())
+            # この試験の環境では、本物の /proc に Remote Control のサーバがありうる（WARN）。FAIL は無い
+            self.assertEqual(code, 0 if doc["ok"] else 1)
+            self.assertEqual(doc["counts"]["FAIL"], 0)
+        with Env(tools={"git": None}) as e:
+            with redirect_stdout(io.StringIO()):
+                code = main(["doctor", "--profile", PROFILE, "--local", e.local, "--claude-home", e.home])
+            self.assertEqual(code, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

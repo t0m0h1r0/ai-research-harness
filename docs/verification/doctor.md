@@ -1,0 +1,36 @@
+# 前提の検査 `arh doctor`（#13）
+
+- 対象：`arh/doctor.py`、`python3 -m arh doctor [--profile <profile>] [--local <local>] [--json] [--offline]`
+- 要求：R-DEP-1 (1)(3)、R-DEP-5、R-DEP-8、R-OPS-2、R-SEC-5・7
+- **読み取りだけ**：ファイルを書かない。プロセスに信号を送らない（`/proc/*/cmdline` を読むだけ）。GitHub には読み取りの API だけ（`--offline` で無し）。
+- 終了の状態：FAIL か UNKNOWN が 1 つでもあれば 1、無ければ 0（WARN は 0）。デプロイの検証（R-DEP-6）では、1 なら自律の研究を開始しない。
+
+## 検査
+| 名前 | PASS | WARN | FAIL | UNKNOWN |
+| --- | --- | --- | --- | --- |
+| `python` | 3.11 以上 | — | それ未満 | — |
+| `os` | `/etc/os-release` と仮想化（`systemd-detect-virt`）を読めた | — | — | 読めない |
+| `systemd` | PID 1 が systemd | — | ほかの init | 読めない |
+| `command:<git・gh・systemctl・flock>` | ある（版） | — | 無い | — |
+| `config` | 設定が正しい（#6） | — | 誤り | 指定なし |
+| `pin:<項目>` | — | 版が未固定 | — | — |
+| `claude:version` | 設定の版と一致 | 設定が未固定 | 無い・版が違う（`claude install <版>` を示す） | 読めない |
+| `claude:auth` | 認証済み（方式・期限だけ） | — | 未認証（U-1） | 出力を読めない |
+| `github:auth` | 認証済み（範囲の名前だけ） | 研究に要らない広い範囲（`admin:org`・`delete_repo`・`workflow` など） | 未認証（U-2） | 実行できない |
+| `github:repo:<key>` | 読み書きできる | 読めるが書けない | 読めない | — |
+| `gpu` | 設定の枚数以上 | — | 足りない・`nvidia-smi` が無い（U-3） | — |
+| `cpu` | 設定の上限以下 | 設定の上限が論理 CPU より多い | — | — |
+| `disk` | 空き 20 GB 以上 | 20 GB 未満 | 2 GB 未満 | 読めない |
+| `workdirs` | デプロイ先に既存の作業の場所が無い | ある（deploy は上書きしない） | — | — |
+| `cloud-triggers` | — | 常に WARN：クラウドの定期の起動はホストから見えない（Claude のセッションの中で確かめる） | — | — |
+| `existing-environment` | 動いている Claude Code の環境が無い | Remote Control のサーバか、生きているセッションがある（deploy は明示の指示なしに止めない・書き換えない） | — | — |
+
+**出力に入れないもの**：`claude auth status` の出力のうち `loggedIn`・`authMethod`・`loginExpiresAt` 以外（メール・組織の ID など）、`gh auth status` の出力のうち範囲の名前以外（アカウント名・トークンの一部）、ホスト名。
+
+## 試験
+- 単体：`tests/test_doctor.py`（一時のディレクトリと、`PATH` を偽の道具だけにした合成の環境）。全ての分岐、**偽の道具の出力に入れたメール・アカウント名・組織の ID・トークンの型が、出力に現れないこと**、読み取りだけであること、終了の状態。
+- 今のホスト（2026-11-29、G）：FAIL・UNKNOWN は 0。WARN は、未固定の依存 6 件・Claude Code の版の未固定・クラウドの定期の起動・既存の環境（Remote Control のサーバ 1 個、生きているセッション 8 個）。出力は F が手元で見る。
+
+## 限界
+- 役割ごとの OS の利用者に分けた後（M4）、検査する利用者が読めない場所（ほかの役割の `~/.claude`）は、管理者の権限で動かすか、読めないことを UNKNOWN にする必要がある（M1 の deploy の設計で決める）。
+- Remote Control のサーバの検出は、プロセスの引数の形（`claude remote-control`・`claude rc`）に依る。
