@@ -145,6 +145,12 @@ def wanted(cfg: dict) -> list[tuple[str, str, str, int]]:
         out += [(f"{st}/locks/role-{r}", "file", "root", 0o644), (f"{st}/{r}", "dir", "root", 0o755),
                 (f"{st}/{r}/out", "dir", "root", 0o700), (f"{st}/{r}/record.json", "file", "root", 0o644),
                 (f"{st}/{r}/jobs", "dir", role_user(r), 0o755)]
+    # 役割の作業の場所（unit の WorkingDirectory）は役割の利用者の 0700。親の <deploy.root> は root の 0755
+    # （展開は root の所有で置くので、付け替えないと役割の unit が作業の場所に入れない。C の判定 PR #44 の軽微 2）
+    wr = cfg["deploy"]["root"]
+    out.append((wr, "dir", "root", 0o755))
+    for r in sorted(cfg["roles"]):
+        out.append((os.path.join(wr, cfg["roles"][r]["workdir"]), "dir", role_user(r), 0o700))
     return out
 
 
@@ -171,7 +177,7 @@ def _parents_safe(sysx: Sys, path: str) -> list[str]:
 
 def stage_ownership(cfg: dict, sysx: Sys, dry: bool, plan: Plan) -> None:
     st = cfg["deploy"]["state"]
-    bad = _parents_safe(sysx, st)
+    bad = _parents_safe(sysx, st) + _parents_safe(sysx, cfg["deploy"]["root"])
     for real, kind, owner, mode in wanted(cfg):
         p = sysx.path(real)
         try:

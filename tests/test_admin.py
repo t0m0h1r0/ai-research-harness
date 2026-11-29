@@ -128,6 +128,9 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(sorted(self.sys.users), sorted(["arh-orch"] + [f"arh-{r}" for r in self.c["roles"]]))
         jobs = os.lstat(self.p(f"{self.st}/a/jobs"))
         self.assertEqual((jobs.st_uid, stat.S_IMODE(jobs.st_mode)), (self.sys.users["arh-a"].pw_uid, 0o755))
+        wd = os.lstat(self.p(os.path.join(self.c["deploy"]["root"], self.c["roles"]["a"]["workdir"])))
+        self.assertEqual((wd.st_uid, stat.S_IMODE(wd.st_mode)), (self.sys.users["arh-a"].pw_uid, 0o700))   # 作業の場所
+        self.assertEqual(stat.S_IMODE(os.lstat(self.p(self.c["deploy"]["root"])).st_mode), 0o755)
         disp = os.lstat(self.p(f"{self.st}/dispatch"))
         self.assertEqual(disp.st_uid, self.sys.users["arh-orch"].pw_uid)
         self.assertEqual(os.lstat(self.p(f"{self.st}/a/out")).st_uid, os.getuid())     # root（試験では実行者）
