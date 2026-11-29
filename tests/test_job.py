@@ -555,6 +555,10 @@ class Review2Tests(Base):
                 with self.assertRaises(jb.JobError):
                     jb.run_job(self.st, cmd, self.cwd, label=f"v{k}", launcher="direct")
         self.assertEqual(jb.interpreters(["sh", "-c", "echo hi"], self.cwd), ([], False))   # 調べきれていない
+        for cmd in (["make"], ["./run.sh"], ["sh", "launch.sh"], ["setsid", "-w", py], ["xargs", py],
+                    ["taskset", "1", py], []):
+            self.assertFalse(jb.interpreters(cmd, self.cwd)[1], cmd)   # 先頭が python の解釈系でなければ未確認
+        self.assertTrue(jb.interpreters(["timeout", "60", "python3", "x"], self.cwd)[1])
 
     def test_python_named_script_is_not_executed_at_submit(self):
         # E の判定（PR #42 の Minor 1）：sys.path を聞く（実行する）のは、名前が python・python3・python3.N の物だけ

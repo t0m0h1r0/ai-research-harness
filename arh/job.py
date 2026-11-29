@@ -352,7 +352,12 @@ def interpreters(argv: list[str], cwd: str) -> tuple[list[str], bool]:
                 complete = False
                 break
         out.append(norm(rest[0]))
+        # 「調べきれた」は、前置きを外した先頭が python の名前の解釈系のときだけ。スクリプト・make・setsid・xargs など、
+        # 中で別の解釈系を呼びうる物は未確認（C の軽微・E の Minor、PR #42）
+        complete = complete and bool(PYTHON_NAME.match(os.path.basename(rest[0])))
         break
+    else:
+        complete = False
     return out, complete
 
 
