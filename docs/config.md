@@ -34,6 +34,7 @@
 - `queue`：起こす条件のキューの一覧。各項目 `{repo, labels_all, kind?}` は「`repo` の開いている Issue・PR のうち、`labels_all` を全て持つもの」。どれか 1 つに当たれば候補になる。状態（`status:blocked` など）による除外の規則は、判定の道具（#5）が持つ。
 - `wake`：`queue`、`job_done`、`resume_after_limit`、`heartbeat`、`manual` の組。`heartbeat` を入れたら期間 `heartbeat` が要る（逆も）。**B・D は `heartbeat` を持たない**（Fable を確認だけで起こさない。R-ORC-3）。
 - `gpu`：その役割が GPU のジョブを投入してよいか（GPU の排他の対象になる）。A（実験）、C・E（独立の再現・ビット一致・性能の確認）が true。
+- `dispatch.retry_max`・`retry_backoff`・`resume_after`・`doing_stale`：キューの判定の再試行の上限と最初の間隔（倍々）、未完了の再開の間隔、長い `status:doing` の注意のしきい値（`docs/verification/queue-judge.md`）。
 - `write`：書いてよい場所（研究のリポジトリの中のパス）。最終の境界は OS の利用者の権限（M4）。
 
 ## 二重の管理（R-CFG-6）
@@ -44,8 +45,6 @@
 
 | 項目（予定の場所） | 意味 | 段階 |
 | --- | --- | --- |
-| `dispatch.doing_stale` | 長い `status:doing` の注意のしきい値（今の既定 48h） | M2（#11） |
-| `dispatch.retry_max`・`retry_backoff`・`resume_after` | 再試行の上限と間隔、未完了の再開の間隔 | M2（#11 で追加） |
 | `dispatch.unknown_report_after` | 「不明」が続いたら報告する回数・時間（R-ORC-5） | M2 |
 | `dispatch.session_stale` | セッションの停滞のしきい値（`arh sessions --stale` の既定 2h） | M2 |
 | `dispatch.lease_ttl` | 稼働の権利の期限（`lease_branch` と組で要る） | M4 |
