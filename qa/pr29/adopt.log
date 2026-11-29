@@ -1,0 +1,16 @@
+install: installed
+== 1. main checkout
+clean commit                                                       push ACCEPTED 
+token                                                              push rejected 
+== 2. linked worktree (the sessions use worktrees)
+clean commit from a linked worktree                                push rejected {"mode": "pre-push", "error": "道具の版が固定のコミットと違う"}
+token from a linked worktree                                       push rejected {"mode": "pre-push", "error": "道具の版が固定のコミットと違う"}
+== 3. the pin
+NO pin file + the tool replaced by 'exit 0' + a token              push ACCEPTED 
+tool replaced + 'git status' of the tool fails (broken index)      push ACCEPTED 
+== 4. core.hooksPath set in the clone (the installed hook is not run)
+install again: exists | hooks dir git uses: otherhooks
+token with core.hooksPath set                                      push ACCEPTED 
+== 5. what the hook gets from git
+main checkout    GIT_DIR=(unset)
+linked worktree  GIT_DIR=<D>/work/.git/worktrees/wt
