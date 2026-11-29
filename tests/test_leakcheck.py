@@ -58,6 +58,7 @@ ALLOWED = [
     "00000000-0000-0000-0000-000000000000",
     "claude-opus-5-5 Claude Code session_short",
     "version 2.1.332", "a/home/alice-like-segment",
+    J(["arh-role", AT, "a.service"]), J(["getty", AT, "tty1.service"]),
 ]
 
 

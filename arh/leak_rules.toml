@@ -31,7 +31,9 @@ pattern = '-----BEGIN [A-Z ]*PRIVATE KEY-----'
 name = "email"
 pattern = '[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}'
 # GitHub の noreply（id+login@ と login@ の形、画面でのマージのコミッター）と、Anthropic の公式の noreply（Co-Authored-By の行）だけを許す
-allow = ['^(?:\d+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com$', '^noreply@github\.com$', '^noreply@anthropic\.com$']
+# systemd のテンプレートの unit の名前（例 arh-role@a.service）もメールの形になるので許す
+allow = ['^(?:\d+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com$', '^noreply@github\.com$', '^noreply@anthropic\.com$',
+         '^[A-Za-z0-9_-]+@[A-Za-z0-9_.-]*\.(?:service|timer|socket|target|path|mount|slice|scope)$']
 
 [[rule]]
 name = "session-id"
