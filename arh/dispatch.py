@@ -381,11 +381,12 @@ def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str
     """終わった後（unit の ExecStopPost=+）。本体の出力（journal。読めなければ None）から終わり方とモデルを確かめて、
     記録を書く。不一致・読めない・起動の経路の道具の残りは保留にする。"""
     kind, rec = read_record(paths, r)
-    rec = rec if kind == "ok" else {}
+    if kind != "ok" or rec.get("status") != "running" or rec.get("invocation") != invocation:
+        # この起動の開始の記録が無い = ExecStartPre が拒んで本体は動いていない（systemd は開始の失敗の後も
+        # ExecStopPost を動かす。役割の利用者は記録を書けない）。記録・保留・失敗の回数を変えない
+        return {"role": r, "started": False, "reason": "この起動の開始の記録が無い（起動しなかった）。記録は変えない"}
     prev = rec.get("last_run") if isinstance(rec.get("last_run"), dict) else {}
     problems = []
-    if rec.get("status") != "running" or rec.get("invocation") != invocation:
-        problems.append("記録の起動の ID がこの起動と違う（開始の記録が無い）")
     chk = check_stream(lines or [], cfg["roles"][r]["model"])
     end = end_reason_of(chk, returncode, timed_out)
     if lines is None:

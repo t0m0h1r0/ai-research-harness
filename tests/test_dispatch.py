@@ -362,13 +362,27 @@ class RecordTests(Env):
         self.assertEqual((oct(st.st_mode & 0o777), st.st_uid), ("0o600", os.getuid()))
         self.assertNotIn("fake-session", json.dumps(self.record("a")))
 
-    def test_end_with_other_invocation_or_unreadable_journal_holds(self):
-        dp.record_start(self.paths, "a", "0123abcd", NOW)
-        lines, code = self.out()
-        res = dp.record_end(self.c, self.paths, "a", "ffff", lines, code, False, NOW)
-        self.assertEqual(res["end_reason"], "failed")
-        self.assertTrue(os.path.exists(self.paths.hold("a")))
-        os.unlink(self.paths.hold("c")) if os.path.exists(self.paths.hold("c")) else None
+    def test_end_after_refused_start_changes_nothing(self):
+        # systemd は ExecStartPre の失敗の後も ExecStopPost を動かす：記録・保留・失敗の回数を変えない
+        dp.write_json(self.paths.hold("a"), {"problems": ["x"]})
+        with self.assertRaises(dp.RecordError):
+            dp.record_start(self.paths, "a", "0123abcd", NOW)
+        before = self.record("a")
+        res = dp.record_end(self.c, self.paths, "a", "0123abcd", None, -1, False, NOW)
+        self.assertFalse(res["started"])
+        self.assertEqual(self.record("a"), before)
+        os.unlink(self.paths.hold("a"))
+        os.unlink(self.paths.role_record("a"))                      # 記録が無い場合も、作らない
+        dp.record_end(self.c, self.paths, "a", "0123abcd", None, -1, False, NOW)
+        self.assertFalse(os.path.exists(self.paths.role_record("a")))
+        self.assertFalse(os.path.exists(self.paths.hold("a")))
+        dp.record_init(self.paths, "a", NOW)
+        dp.record_start(self.paths, "a", "0123abcd", NOW)            # 別の起動の ID の終わりも変えない
+        before = self.record("a")
+        dp.record_end(self.c, self.paths, "a", "ffff", [], 0, False, NOW)
+        self.assertEqual(self.record("a"), before)
+
+    def test_end_with_unreadable_journal_holds(self):
         dp.record_start(self.paths, "c", "0123abcd", NOW)
         res = dp.record_end(self.c, self.paths, "c", "0123abcd", None, 0, False, NOW)
         self.assertIn("本体の出力（journal）を読めない", res["problems"])
