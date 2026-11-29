@@ -122,6 +122,89 @@ class ReviewCasesTests(unittest.TestCase):
             self.assertEqual(dr.check_existing_env([], home).result, dr.PASS)   # sessions が無い
 
 
+class QaCases298610bTests(unittest.TestCase):
+    """E の判定（PR #15、298610b）。"""
+
+    def test_config_error_output_has_no_path_or_values(self):
+        with Env() as e:
+            secret_key = "someone" + "@" + "example.org"
+            with open(e.local, "a") as f:
+                f.write(f'[unknown_table]\nx = 1\n[project]\n"{secret_key}" = "v"\n')
+            c = e.run()["config"]
+            self.assertEqual(c.result, dr.FAIL)
+            text = json.dumps(c.to_dict(), ensure_ascii=False)
+            self.assertNotIn(e.root, text)
+            self.assertNotIn(secret_key, text)
+            self.assertIn("ローカルの上書き", text)
+
+    def test_broken_toml_local_reports_and_continues(self):
+        with Env() as e:
+            with open(e.local, "w") as f:
+                f.write("[[[broken")
+            cs = e.run()
+            self.assertEqual(cs["config"].result, dr.FAIL)
+            self.assertIn("python", cs)                          # 残りの検査も報告される
+
+    def test_unreadable_sessions_dir_is_unknown(self):
+        with Env() as e:
+            real_listdir = os.listdir
+
+            def deny(path):
+                if str(path).endswith("sessions"):
+                    raise PermissionError
+                return real_listdir(path)
+            with mock.patch.object(dr.os, "listdir", deny):
+                self.assertEqual(dr.check_existing_env([], e.home).result, dr.UNKNOWN)
+            real_stat = os.stat
+
+            def deny_stat(path, *a, **k):
+                if str(path).endswith("sessions"):
+                    raise PermissionError
+                return real_stat(path, *a, **k)
+            with mock.patch.object(dr.os, "stat", deny_stat):
+                self.assertEqual(dr.check_existing_env([], e.home).result, dr.UNKNOWN)
+
+    def test_huge_pid_in_registry_is_unknown_not_crash(self):
+        with Env() as e:
+            with open(os.path.join(e.home, "sessions", "1.json"), "w") as f:
+                json.dump({"pid": 10 ** 30, "sessionId": "x", "status": "idle"}, f)
+            self.assertEqual(e.run()["existing-environment"].result, dr.UNKNOWN)
+
+    def test_non_utf8_gh_output_does_not_crash(self):
+        with Env(tools={"gh": GOOD["gh"].replace('echo "  - Token scopes', "printf '\\377\\376\\n'; echo \"  - Token scopes")}) as e:
+            self.assertEqual(e.run()["github:auth"].result, dr.PASS)
+
+    def test_claude_auth_nonzero_exit_is_fail_even_with_logged_in_json(self):
+        script = GOOD["claude"].replace('"org-1"}\'', '"org-1"}\'; exit 1')
+        self.assertIn("exit 1", script)
+        with Env(tools={"claude": script}) as e:
+            self.assertEqual(e.run()["claude:auth"].result, dr.FAIL)
+
+    def test_auth_field_missing_is_unknown(self):
+        with Env(tools={"claude": GOOD["claude"].replace('"loggedIn": true, ', "")}) as e:
+            self.assertEqual(e.run()["claude:auth"].result, dr.UNKNOWN)
+
+    def test_gh_scope_names_are_filtered(self):
+        weird = "repo', 'x y', '" + "someone" + "@" + "example.org"
+        with Env(tools={"gh": GOOD["gh"].replace("'gist', 'read:org', 'repo'", "'" + weird + "'")}) as e:
+            d = e.run()["github:auth"].detail
+        self.assertIn("repo", d)
+        self.assertNotIn("x y", d)
+        self.assertNotIn("example.org", d)
+
+    def test_unknown_alone_makes_exit_1(self):
+        cs = [dr.Check("a", dr.PASS, "x"), dr.Check("b", dr.UNKNOWN, "x")]
+        self.assertFalse(dr.summary(cs)["ok"])
+        self.assertTrue(dr.summary([dr.Check("a", dr.WARN, "x")])["ok"])
+
+    def test_auth_method_and_expiry_values_are_shape_checked(self):
+        bad = GOOD["claude"].replace('"authMethod": "claude.ai"', '"authMethod": "x y ' + "someone" + "@" + 'example.org"')
+        with Env(tools={"claude": bad}) as e:
+            d = e.run()["claude:auth"].detail
+        self.assertNotIn("example.org", d)
+        self.assertIn("未知の値", d)
+
+
 class DoctorTests(unittest.TestCase):
     def test_all_good(self):
         with Env() as e:

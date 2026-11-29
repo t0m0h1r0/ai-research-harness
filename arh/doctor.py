@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import tomllib
 import re
 import shutil
 import subprocess
@@ -31,8 +32,8 @@ class Check:
 
 def _run(run: Runner, argv: list[str], timeout: int = 20) -> subprocess.CompletedProcess | None:
     try:
-        return run(argv, capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
+        return run(argv, capture_output=True, text=True, errors="replace", timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
 
 
@@ -94,6 +95,8 @@ def check_claude_auth(run: Runner) -> Check:
     p = _run(run, ["claude", "auth", "status"])
     if p is None:
         return Check("claude:auth", UNKNOWN, "実行できない")
+    if p.returncode != 0:   # ほかの道具とそろえる：終了の状態が 0 でなければ PASS にしない（E の Minor 3）
+        return Check("claude:auth", FAIL, f"認証の確認の失敗（終了の状態 {p.returncode}）")
     try:
         d = json.loads(p.stdout)
     except ValueError:
@@ -101,9 +104,10 @@ def check_claude_auth(run: Runner) -> Check:
     if not isinstance(d, dict):
         return Check("claude:auth", UNKNOWN, "出力の形が違う")
     logged = d.get("loggedIn")
-    method = d.get("authMethod") if isinstance(d.get("authMethod"), str) else "不明"
+    am = d.get("authMethod")
+    method = am if isinstance(am, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,30}", am) else "未知の値"
     exp = d.get("loginExpiresAt")
-    exp_s = str(exp) if isinstance(exp, (str, int, float)) else "記録なし"
+    exp_s = exp if isinstance(exp, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT[\d:.]+Z?", exp) else "記録なし・未知の形"
     if logged is True:
         return Check("claude:auth", PASS, f"認証済み（方式 {method}、期限 {exp_s}）")
     if logged is False:
@@ -247,13 +251,30 @@ def check_existing_env(procs: list[list[str]], claude_home: str, explicit_home: 
     確かめられないとき（登録を読めない、生存が不明、指定の場所が無い）は UNKNOWN。"""
     from . import sessionstate
     rc = sum(1 for a in procs if is_rc_server(a))
-    if not os.path.isdir(claude_home):
+
+    def kind(path: str) -> str:
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            return "missing"
+        except OSError:
+            return "denied"
+        return "dir" if os.path.isdir(path) else "other"
+    k_home, k_sess = kind(claude_home), kind(os.path.join(claude_home, "sessions"))
+    if "denied" in (k_home, k_sess):
+        return Check("existing-environment", UNKNOWN, "セッションの登録の場所を確かめられない（権限が無い）")
+    if k_sess == "dir":
+        try:
+            os.listdir(os.path.join(claude_home, "sessions"))
+        except OSError:
+            return Check("existing-environment", UNKNOWN, "セッションの登録の一覧を読めない（権限が無い）")
+    if k_home != "dir":
         if explicit_home:
             return Check("existing-environment", UNKNOWN, "指定の --claude-home が無い（指定の誤りの可能性）")
         if rc:
             return Check("existing-environment", WARN, f"Remote Control のサーバ {rc} 個（~/.claude は無い）")
         return Check("existing-environment", PASS, "~/.claude が無い（新規のホスト）")
-    if not os.path.isdir(os.path.join(claude_home, "sessions")):
+    if k_sess != "dir":
         if rc:
             return Check("existing-environment", WARN, f"Remote Control のサーバ {rc} 個（セッションの登録の場所は無い）")
         return Check("existing-environment", PASS, "セッションの登録の場所が無い（セッションを使ったことのない利用者）")
@@ -277,7 +298,13 @@ def check_config(profile: str | None, local: str | None) -> tuple[Check, dict | 
     try:
         d = config.load(profile, local)
     except config.ConfigError as e:
-        return Check("config", FAIL, f"誤り {len(e.errors)} 件（例：{e.errors[0]}）"), None, []
+        # 誤りの文はファイルの絶対パスや鍵・値を含みうるので、出力には件数と、どちらのファイルかだけを出す（E の M1）
+        n_prof = sum(1 for x in e.errors if x.startswith(f"{profile}: "))
+        n_local = len(e.errors) - n_prof
+        return Check("config", FAIL, f"誤り {len(e.errors)} 件（プロファイル {n_prof} 件、ローカルの上書き {n_local} 件。"
+                                     "内容は手元で `arh config-check` で確かめる）"), None, []
+    except tomllib.TOMLDecodeError:
+        return Check("config", FAIL, "TOML の形が違う（プロファイルかローカルの上書き）"), None, []
     except OSError as e:
         return Check("config", FAIL, f"読めない（{type(e).__name__}）"), None, []
     pins = [Check(f"pin:{k}", WARN, "未固定") for k in config.unpinned(d)]
@@ -305,9 +332,10 @@ def run_all(profile: str | None = None, local: str | None = None, run: Runner = 
     checks.append(cfg_check)
     checks += pins
     pinned = cfg["dependencies"]["claude_code"] if cfg else None
-    checks += [check_claude_version(run, pinned), check_claude_auth(run)]
+    checks += [_guard("claude:version", lambda: check_claude_version(run, pinned)),
+               _guard("claude:auth", lambda: check_claude_auth(run))]
     if network:
-        checks.append(check_gh_auth(run))
+        checks.append(_guard("github:auth", lambda: check_gh_auth(run)))
         if cfg:
             for key, repo in sorted(cfg["repositories"].items()):
                 m = re.match(r"^https://github\.com/([\w.-]+)/([\w.-]+?)(\.git)?$", repo["url"])
@@ -321,9 +349,18 @@ def run_all(profile: str | None = None, local: str | None = None, run: Runner = 
     else:
         checks.append(check_disk(os.path.expanduser("~"), "ホームディレクトリ"))
     checks.append(check_triggers())
-    checks.append(check_existing_env(scan_processes() if procs is None else procs,
-                                     os.path.expanduser(claude_home), explicit_home=claude_home != "~/.claude"))
+    checks.append(_guard("existing-environment", lambda: check_existing_env(
+        scan_processes() if procs is None else procs, os.path.expanduser(claude_home),
+        explicit_home=claude_home != "~/.claude")))
     return checks
+
+
+def _guard(name: str, fn: Callable[[], Check]) -> Check:
+    """1 つの検査の想定外の誤りで、ほかの報告を失わない（E の Minor 2）。例外の中身は出さない。"""
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001
+        return Check(name, UNKNOWN, f"検査の中の想定外の誤り（{type(e).__name__}）")
 
 
 def summary(checks: list[Check]) -> dict[str, Any]:
