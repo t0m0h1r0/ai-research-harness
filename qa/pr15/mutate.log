@@ -1,0 +1,11 @@
+SURVIVED gh: scope-name filter removed
+killed   gh: raw output in detail
+killed   claude: whole auth JSON in detail
+killed   claude: logged out passes
+SURVIVED claude: missing field passes
+killed   registry errors ignored
+killed   unknown liveness ignored
+killed   gh: logged out passes
+killed   repo: API error ignored
+SURVIVED summary: UNKNOWN passes
+SURVIVED (control: no-op, must survive)
