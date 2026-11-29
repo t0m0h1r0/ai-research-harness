@@ -1,0 +1,3 @@
+== --fresh after a completed job: the documented output directory
+plain second run: refused (3)
+run with --fresh: the first result.txt kept in a renamed output directory: True

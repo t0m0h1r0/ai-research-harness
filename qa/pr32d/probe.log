@@ -1,0 +1,8 @@
+  500 committed files of 1 KB: submitted in 0.2 s
+ 3000 committed files of 1 KB: submitted in 0.4 s
+20000 committed files of 1 KB: submitted in 1.8 s
+== editable install in a virtual environment outside the tree, job calls <venv>/bin/python, VIRTUAL_ENV not set
+refused: 2
+== --fresh after a completed job: the documented output directory
+plain second run: refused (3)
+run with --fresh: the first result.txt in ARH_JOB_OUTPUT OVERWRITTEN (no copy kept)

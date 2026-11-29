@@ -1,0 +1,10 @@
+killed            write all SHAs before reading (old deadlock)
+killed            venv of the interpreter not looked at
+killed            sys.path not asked
+killed            .pth not read
+SURVIVED          entries inside the venv counted again
+killed            venv interpreter rewritten to the snapshot
+killed            missing command not refused
+killed            --fresh does not keep the outputs
+killed            relative interpreter not resolved
+SURVIVED          control: no change

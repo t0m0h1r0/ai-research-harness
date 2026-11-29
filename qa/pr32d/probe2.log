@@ -1,0 +1,20 @@
+Traceback (most recent call last):
+  File "<TMP>", line 1, in <module>
+    import os, time, mylib
+ModuleNotFoundError: No module named 'mylib'
+== A. editable install of the work tree (VIRTUAL_ENV unset): which command forms are refused?
+  <venv>/bin/python (absolute)                                       refused (2)
+  a link named python3 outside the venv -> <venv>/bin/python         failed live_source=False imported=-
+  env <venv>/bin/python                                              completed live_source=False imported=EDITED-after-submission
+  sh -c '<venv>/bin/python …'                                        completed live_source=False imported=EDITED-after-submission
+  .venv inside the tree with an editable .pth, relative              refused (2)
+  .venv inside the tree, .pth with a relative path                   refused (2)
+  finder-style editable install                                      refused (2)
+== B. an ignored, non-editable .venv inside the tree
+  .venv/bin/python, relative                                         completed live_source=False imported=ONE
+== C. --fresh refused after the old snapshot was renamed away
+  --fresh run refused (2): 写しが大きすぎる（--snapshot-
+  after it: snapshot dir False, output dir False, kept copies: 2
+  resume of the interrupted job: refused (2)
+== D. size limit exceeded with many files: does the submission return?
+  refused (2) in 0.0 s
