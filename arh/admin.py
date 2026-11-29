@@ -6,6 +6,8 @@
   ownership  状態の場所の所有と権限を設計 0.6 の表にする。<state> とその上の階層は root の所有で、ほかの利用者が書けないこと
              を確かめる（書ければ止める：名前の付け替えで下の場所を置き換えられるため。PR #36 の E の Minor 1）。
   units      役割の unit（arh-role@.service）と、役割ごとの drop-in（作業の場所）を置く。変われば daemon-reload。
+  scheduling 判定の unit（arh-dispatch.service、判定の利用者で動く）と timer（dispatch.interval ごと）、polkit の規則
+             （判定の利用者に arh-role@<役割>.service の start だけを許す。V-11）を置く。timer は --enable-timer の明示だけで有効に。
 
 `--prefix` の下の展開（layout の段）の後に行う。root で動かす（それ以外は拒む）。dry-run は確かめて、行う操作を出すだけ。
 操作は Runner（命令を動かす）と Sys（利用者・所有の読み書き）を通すので、試験では偽物に差し替える。
@@ -27,6 +29,8 @@ JUDGE_USER = "arh-orch"
 UNIT_DIR = "/etc/systemd/system"
 TOOL = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TEMPLATE = os.path.join(TOOL, "arh", "units", "arh-role@.service")
+UNITS = os.path.join(TOOL, "arh", "units")
+POLKIT_RULE = "/etc/polkit-1/rules.d/50-arh.rules"
 
 
 def role_user(r: str) -> str:
@@ -87,6 +91,7 @@ class Plan:
     actions: list[str] = field(default_factory=list)     # 行った（dry-run では行う）操作
     ok: list[str] = field(default_factory=list)          # 既に設計どおり
     problems: list[str] = field(default_factory=list)    # 止める理由
+    timer: str | None = None                             # 判定の timer の今の状態（scheduling の段）
 
 
 def _cmd(sysx: Sys, argv: list[str], dry: bool, plan: Plan, what: str) -> None:
@@ -291,6 +296,61 @@ def unit_text(cfg: dict, python: str = "/usr/bin/python3", tool: str = TOOL, run
     return t
 
 
+def _fill(text: str, reps: dict[str, str]) -> str:
+    for k, v in reps.items():
+        text = text.replace(k, v)
+    if any("@" in ln.replace("arh-role@", "") for ln in text.splitlines()
+           if not ln.lstrip().startswith(("#", "//"))):
+        raise AdminError(["雛形に埋まっていない @…@ がある"])
+    return text
+
+
+def scheduling_texts(cfg: dict, python: str = "/usr/bin/python3", tool: str = TOOL, no_lease: bool = False,
+                     **_) -> dict[str, str]:
+    """判定の unit・timer と polkit の規則（scheduling の段）。"""
+    dep = cfg["deploy"]
+    conf = dep["config"]
+    reps = {"@PYTHON@": python, "@TOOL@": tool, "@PROFILE@": os.path.join(conf, "profile.toml"),
+            "@LOCAL@": os.path.join(conf, "local.toml"), "@STATE@": dep["state"], "@CONFIG@": conf,
+            "@INTERVAL@": cfg["dispatch"]["interval"],
+            # 稼働の権利（M4）は未実装：単一のホストの試験であることの明示（--no-lease）が無ければ、判定は拒む
+            "@EXTRA@": " --no-lease" if no_lease else ""}
+    out = {}
+    for name in ("arh-dispatch.service", "arh-dispatch.timer"):
+        with open(os.path.join(UNITS, name), encoding="utf-8") as f:
+            out[f"{UNIT_DIR}/{name}"] = _fill(f.read(), reps)
+    with open(os.path.join(UNITS, "50-arh.rules"), encoding="utf-8") as f:
+        out[POLKIT_RULE] = f.read()
+    return out
+
+
+def stage_scheduling(cfg: dict, sysx: Sys, dry: bool, plan: Plan, enable_timer: bool = False,
+                     disable_timer: bool = False, **kw) -> None:
+    """判定の unit・timer と polkit の規則を置く。timer は置くだけで、--enable-timer の明示のときだけ有効にする
+    （有効にすると自動の起動が始まる）。"""
+    for real, text in scheduling_texts(cfg, **kw).items():
+        _put(sysx, real, text, dry, plan)
+    # 役割の unit・判定の unit の両方を置いた後に、毎回 1 回（C の判定 PR #40・#41 の軽微）
+    _cmd(sysx, ["systemctl", "daemon-reload"], dry, plan, "systemctl daemon-reload")
+    if enable_timer and disable_timer:
+        raise AdminError(["--enable-timer と --disable-timer は同時に指定できない"])
+    if enable_timer:
+        _cmd(sysx, ["systemctl", "enable", "--now", "arh-dispatch.timer"], dry, plan, "判定の timer を有効にする")
+    elif disable_timer:
+        _cmd(sysx, ["systemctl", "disable", "--now", "arh-dispatch.timer"], dry, plan, "判定の timer を止める")
+    # 今の状態を報告する（前に有効にした timer は、明示が無ければそのまま。E の判定 PR #41 の Minor）
+    if sysx.root != "/" and not sysx.fake:
+        now = "unknown（代わりの根：本物の計算機の状態は聞かない。E の判定 PR #41 の Minor 2）"
+    else:
+        try:
+            p = sysx.call(["systemctl", "is-enabled", "arh-dispatch.timer"], capture_output=True, text=True)
+            now = (p.stdout or "").strip() or "unknown"
+        except OSError:
+            now = "unknown"
+    plan.ok.append(f"判定の timer の今の状態：{now}")
+    plan.timer = now
+
+
 def dropin_text(cfg: dict, r: str) -> str:
     wd = os.path.join(cfg["deploy"]["root"], cfg["roles"][r]["workdir"])
     return f"# arh：役割 {r} の作業の場所（デプロイの管理者の段が置く）\n[Service]\nWorkingDirectory={wd}\n"
@@ -321,12 +381,12 @@ def _put(sysx: Sys, real: str, text: str, dry: bool, plan: Plan) -> bool:
     return True
 
 
-def stage_units(cfg: dict, sysx: Sys, dry: bool, plan: Plan, **kw) -> None:
-    changed = _put(sysx, f"{UNIT_DIR}/arh-role@.service", unit_text(cfg, **kw), dry, plan)
+def stage_units(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr/bin/python3", tool: str = TOOL,
+                runtime_max: str = "6h", **_) -> None:
+    changed = _put(sysx, f"{UNIT_DIR}/arh-role@.service", unit_text(cfg, python, tool, runtime_max), dry, plan)
     for r in sorted(cfg["roles"]):
         changed |= _put(sysx, f"{UNIT_DIR}/arh-role@{r}.service.d/10-arh.conf", dropin_text(cfg, r), dry, plan)
-    # 変えていなくても毎回 daemon-reload（前の実行で reload が失敗した後に、同じ内容のまま成功を報告しないため。C の軽微）
-    _cmd(sysx, ["systemctl", "daemon-reload"], dry, plan, "systemctl daemon-reload")
+    # daemon-reload は scheduling の段で、毎回 1 回（前の実行の reload の失敗の後に、同じ内容のまま成功を報告しない）
 
 
 # ---------------------------------------------------------------- 入口
@@ -341,17 +401,20 @@ def run_admin(cfg: dict, dry_run: bool = False, sysx: Sys | None = None, require
         # 代わりの根はパスだけを置き換える。命令（useradd など）は本物の計算機に走るので、dry-run だけ（E の判定 PR #40）
         raise AdminError(["--root が / でないときは --dry-run だけ（命令は本物の計算機に対して動くため）"])
     report: dict[str, Any] = {"dry_run": dry_run, "stages": []}
-    stages = (("os-users", stage_users), ("ownership", stage_ownership), ("trust", stage_trust), ("units", stage_units))
+    stages = (("os-users", stage_users), ("ownership", stage_ownership), ("trust", stage_trust), ("units", stage_units),
+              ("scheduling", stage_scheduling))
     for name, fn in stages:
         plan = Plan()
         try:
-            fn(cfg, sysx, dry_run, plan, **(unit_kw if name in ("trust", "units") else {}))
+            fn(cfg, sysx, dry_run, plan, **(unit_kw if name in ("trust", "units", "scheduling") else {}))
             status = "done" if not dry_run else "planned"
         except AdminError as e:
             plan.problems = e.problems
             status = "failed"
-        report["stages"].append({"stage": name, "status": status, "actions": plan.actions,
-                                 "ok": len(plan.ok), "problems": plan.problems})
+        entry = {"stage": name, "status": status, "actions": plan.actions, "ok": len(plan.ok), "problems": plan.problems}
+        if plan.timer is not None:
+            entry["timer"] = plan.timer
+        report["stages"].append(entry)
         if status == "failed":
             break
     report["ok"] = all(s["status"] != "failed" for s in report["stages"]) and len(report["stages"]) == len(stages)

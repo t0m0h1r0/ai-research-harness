@@ -1,0 +1,11 @@
+# 起動の判定の 1 回（雛形。デプロイの管理者の段が @…@ を埋めて置く。timer が周期で起こす）
+# 判定の利用者で動く。役割の unit を起こす権限は polkit の規則で arh-role@<役割>.service の start だけ（V-11）
+[Unit]
+Description=arh: dispatch (one judgment)
+
+[Service]
+Type=oneshot
+User=arh-orch
+ExecStart=@PYTHON@ -I @TOOL@/bin/arh dispatch --profile @PROFILE@ --local @LOCAL@ --state @STATE@ --config-dir @CONFIG@ --launcher systemd@EXTRA@
+TimeoutStartSec=10min
+NoNewPrivileges=yes

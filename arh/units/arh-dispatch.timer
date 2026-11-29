@@ -1,0 +1,11 @@
+# 起動の判定の周期（雛形。@INTERVAL@ は設定の dispatch.interval）。置くだけでは有効にしない（--enable-timer の明示）
+[Unit]
+Description=arh: dispatch every @INTERVAL@
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=@INTERVAL@
+Unit=arh-dispatch.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,10 @@
+// arh：判定の利用者 arh-orch に、役割の unit（arh-role@<役割>.service）の start だけを許す（デプロイの管理者の段が置く。V-11）
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.systemd1.manage-units" && subject.user == "arh-orch") {
+        var unit = action.lookup("unit");
+        var verb = action.lookup("verb");
+        if (verb == "start" && unit && /^arh-role@[a-z0-9][a-z0-9-]*\.service$/.test(unit)) {
+            return polkit.Result.YES;
+        }
+    }
+});
