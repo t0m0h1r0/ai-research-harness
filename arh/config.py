@@ -140,6 +140,7 @@ SCHEMA = {
     "dispatch": (True, {
         "interval": F(str, True, _str(DURATION, "期間")),
         "lease_branch": F(str, False),
+        "anomaly_role": F(str, False),                 # ラベルの不整合を直す役割（R-ORC-12）
     }),
     "resources": (True, {
         "cpu_cores_max": F(int, True),
@@ -259,6 +260,9 @@ def validate(d: dict, public: bool = True) -> list[str]:
                 errors.append(f"roles.{r}.queue[{i}].repo: repositories に無い")
         if role.get("gpu") and d["resources"]["gpus"] < 1:
             errors.append(f"roles.{r}.gpu: resources.gpus が 0")
+    ar = d["dispatch"].get("anomaly_role")
+    if ar is not None and ar not in d["roles"]:
+        errors.append("dispatch.anomaly_role: roles に無い")
     for a, audit in d.get("audits", {}).items():
         if audit["role"] not in d["roles"]:
             errors.append(f"audits.{a}.role: roles に無い")

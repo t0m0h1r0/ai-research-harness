@@ -29,6 +29,7 @@ config = "/etc/arh/basilisk-cupy"
 [dispatch]
 interval = "5min"
 lease_branch = "arh-lease"             # 稼働の権利（二重の稼働の防止。M4）
+anomaly_role = "f"                     # ラベルの不整合（担当なし・状態の欠けなど）を直す役割
 
 [resources]
 cpu_cores_max = 32                     # ホストに合わせてローカルで上書きする
