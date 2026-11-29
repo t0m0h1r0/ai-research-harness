@@ -127,6 +127,15 @@ def cmd_deploy(a: argparse.Namespace) -> int:
     except deploy.DeployError as e:
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": e.step, "problems": e.problems}
         code = 1
+    except config.ConfigError as e:   # 誤りの文はパスや値を含みうるので、件数だけ（#15 の M1 と同じ扱い）
+        rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": "config",
+               "problems": [f"設定の誤り {len(e.errors)} 件（内容は手元で `arh config-check` で確かめる）"]}
+        code = 1
+    except OSError as e:   # 報告に絶対パスを出さない
+        import errno as _errno
+        rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": "io",
+               "problems": [f"入出力の誤り（{_errno.errorcode.get(e.errno, 'OSError')}）"]}
+        code = 1
     print(json.dumps(rep, ensure_ascii=False, indent=2))
     return code
 

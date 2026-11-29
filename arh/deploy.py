@@ -76,13 +76,22 @@ def check_prefix(prefix: str, claude_home: str = "~/.claude", home: str = "~") -
         problems.append("--prefix に / は使えない")
     protected = [("~/.claude（会話の履歴・記憶）", claude_home)]
     entries, errors = _ss.load_registry(_real(claude_home))
+
+    def alive(e):
+        try:
+            return _ss.entry_alive(e)
+        except (OverflowError, ValueError):   # 巨大な pid など（E の Minor 3）
+            return None
     if os.path.isdir(_real(claude_home)) and os.path.isdir(os.path.join(_real(claude_home), "sessions")):
-        unknown = [e for e in entries if e.pid is None or _ss.entry_alive(e) is None]
+        unknown = [e for e in entries if e.pid is None or alive(e) is None]
         if errors or unknown:
             problems.append(f"セッションの登録を確かめられない（読めない {len(errors)} 個、生存が不明 {len(unknown)} 個）。"
                             "生きている作業の場所と重ならないことを確かめられないので止める")
     for e in entries:
-        if e.cwd and _ss.entry_alive(e) is True:
+        if alive(e) is True:
+            if not e.cwd:
+                problems.append("作業の場所の分からない生きているセッションがある（重ならないことを確かめられないので止める）")
+                continue
             protected.append(("生きているセッションの作業の場所", e.cwd))
     for label, p in protected:
         if _overlaps(rp, p):
@@ -142,7 +151,38 @@ def plan(cfg: dict, prefix: str, profile_path: str, local_path: str | None) -> l
             Item("dir", os.path.join(prefix, "home", f"arh-{r}", ".claude"), 0o700),
             Item("dir", os.path.join(state, r), 0o700),
         ]
+    # 途中の親も計画に入れて権限を固定する（umask に依らない。E の Minor 1）
+    planned = {it.path for it in items}
+    parents: list[Item] = []
+    for it in list(items):
+        p = os.path.dirname(it.path)
+        chain = []
+        while p.startswith(prefix.rstrip("/") + "/") and p not in planned:
+            chain.append(p)
+            planned.add(p)
+            p = os.path.dirname(p)
+        parents += [Item("dir", q, 0o755, note="途中の親") for q in reversed(chain)]
+    items = sorted(parents + items, key=lambda it: it.path.count("/"))
     return items
+
+
+def plan_conflicts(items: list[Item], prefix: str) -> list[str]:
+    """計画の中の重複と、役割の場所どうしの包含（E の M1）。書く前に止める。"""
+    out = []
+    seen: dict[str, Item] = {}
+    for it in items:
+        n = os.path.normpath(it.path)
+        if not n.startswith(prefix.rstrip("/") + "/"):
+            out.append(f"{os.path.relpath(n, prefix)}：展開先の外を指す")
+        if n in seen:
+            out.append(f"{os.path.relpath(n, prefix)}：計画の中で、同じ場所を 2 回作る（役割の場所の重複など）")
+        seen[n] = it
+    role_dirs = [os.path.normpath(it.path) for it in items if it.note == "役割の作業の場所"]
+    for a in role_dirs:
+        for b in role_dirs:
+            if a != b and a.startswith(b + "/"):
+                out.append(f"{os.path.relpath(a, prefix)}：ほかの役割の作業の場所の中にある")
+    return sorted(set(out))
 
 
 # ---------------------------------------------------------------- 4〜6
@@ -219,7 +259,7 @@ def _create(it: Item) -> None:
         try:
             os.chmod(tmp, it.mode)
             if os.path.lexists(it.path):
-                raise DeployError("apply", [f"{it.path}：検査の後に別の物ができた（置き換えない）"])
+                raise DeployError("apply", [f"{os.path.basename(it.path)}：検査の後に別の物ができた（置き換えない）"])
             os.rename(tmp, it.path)
         finally:
             if os.path.isdir(tmp):
@@ -237,7 +277,7 @@ def _create(it: Item) -> None:
         try:
             os.link(tmp, it.path)
         except FileExistsError:
-            raise DeployError("apply", [f"{it.path}：検査の後に別の物ができた（置き換えない）"]) from None
+            raise DeployError("apply", [f"{os.path.basename(it.path)}：検査の後に別の物ができた（置き換えない）"]) from None
     finally:
         try:
             os.unlink(tmp)
@@ -344,6 +384,10 @@ def deploy(profile_path: str, local_path: str | None, prefix: str, dry_run: bool
     # 3 plan・4 inspect
     items = plan(cfg, prefix, profile_path, local_path)
     rel = lambda p: os.path.relpath(p, prefix)  # noqa: E731（報告は展開先からの相対のパス）
+    pc = plan_conflicts(items, prefix)
+    if pc:
+        step("plan", False, pc)
+        raise DeployError("plan", pc)
     states = [(it, *inspect(it, prefix)) for it in items]
     conflicts = [f"{rel(it.path)}：{why}" for it, s, why in states if s == CONFLICT]
     todo = [it for it, s, _ in states if s == CREATE]
@@ -377,6 +421,11 @@ def deploy(profile_path: str, local_path: str | None, prefix: str, dry_run: bool
             create_fn(it)
         except FileExistsError:
             raise DeployError("apply", [f"{rel(it.path)}：検査の後に別の物ができた（置き換えない）"]) from None
+        except DeployError as e:
+            raise DeployError("apply", [f"{rel(it.path)}：検査の後に別の物ができた（置き換えない）"]) from None
+        except OSError as e:   # ディスクの枯渇など：報告に絶対パスを出さない（E の Minor 2）
+            import errno as _errno
+            raise DeployError("apply", [f"{rel(it.path)}：書き込みの失敗（{_errno.errorcode.get(e.errno, 'OSError')}）"]) from None
     step("apply", True, f"作った {len(todo)}" + (f"、残っていた一時のファイルを {removed} 個消した" if removed else ""))
     # 6 verify
     after = [f"{rel(it.path)}：{s} {why}" for it in items for s, why in [inspect(it, prefix)] if s != SAME]

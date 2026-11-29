@@ -325,6 +325,95 @@ class SingleEntryTests(Base):
             config.load(PROFILE, local)
 
 
+class QaCases46b288fTests(Base):
+    """E の判定（PR #16、46b288f）。"""
+
+    def local(self, text):
+        p = os.path.join(self.tmp.name, "local.toml")
+        with open(p, "w") as f:
+            f.write(text)
+        return p
+
+    def test_shared_or_bad_workdir_rejected_by_config(self):
+        from arh import config
+        for text in ('[roles.c]\nworkdir = "a"\n', '[roles.c]\nworkdir = "."\n', '[roles.c]\nworkdir = ""\n',
+                     '[roles.c]\nworkdir = "x/../b"\n',
+                     f'[deploy]\nstate = "{"/srv/arh/basilisk-cupy"}"\n',
+                     f'[deploy]\nstate = "{"/srv/arh/basilisk-cupy/state"}"\n'):
+            with self.assertRaises(config.ConfigError, msg=text):
+                config.load(PROFILE, self.local(text))
+
+    def test_shared_workdir_via_cli_writes_nothing_and_no_path(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["deploy", "--profile", PROFILE, "--local", self.local('[roles.c]\nworkdir = "a"\n'),
+                         "--prefix", self.prefix, "--skip-doctor", "--claude-home", self.home])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.getvalue())["failed_step"], "config")
+        self.assertNotIn(self.tmp.name, out.getvalue())
+        self.assertFalse(os.path.exists(self.prefix))
+
+    def test_plan_conflict_stops_before_writing(self):
+        from arh import config
+        cfg = config.load(PROFILE, None)
+        cfg["roles"]["c"]["workdir"] = "a"      # 設定の検証を通らない形を直接に作る
+        items = dp.plan(cfg, self.prefix, PROFILE, None)
+        self.assertTrue(any("同じ場所" in p for p in dp.plan_conflicts(items, self.prefix)))
+        cfg["roles"]["c"]["workdir"] = "a/c"
+        items = dp.plan(cfg, self.prefix, PROFILE, None)
+        self.assertTrue(any("ほかの役割の作業の場所の中" in p for p in dp.plan_conflicts(items, self.prefix)))
+
+    def test_parent_modes_fixed_under_umask(self):
+        for mask in (0o077, 0o002):
+            prefix = os.path.join(self.tmp.name, f"p{mask:o}")
+            old = os.umask(mask)
+            try:
+                dp.deploy(PROFILE, None, prefix, claude_home=self.home, home=self.tmp.name + "/h", run_doctor=False)
+            finally:
+                os.umask(old)
+            for rel in ("etc", "etc/arh", "home", "srv", "srv/arh", "var", "var/lib", "var/lib/arh"):
+                self.assertEqual(stat.S_IMODE(os.stat(os.path.join(prefix, rel)).st_mode), 0o755, (mask, rel))
+
+    def test_disk_full_reports_without_absolute_path(self):
+        import errno
+
+        def full(it):
+            raise OSError(errno.ENOSPC, "No space left", it.path)
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_deploy(create_fn=full)
+        self.assertNotIn(self.tmp.name, " ".join(cm.exception.problems))
+        self.assertIn("ENOSPC", " ".join(cm.exception.problems))
+
+    def test_live_session_without_cwd_or_huge_pid_stops(self):
+        with open(os.path.join(self.home, "sessions", "1.json"), "w") as f:
+            json.dump({"pid": os.getpid(), "sessionId": "x", "status": "idle"}, f)       # cwd が無い
+        self.assertTrue(any("作業の場所の分からない" in p for p in dp.check_prefix(self.prefix, self.home)))
+        with open(os.path.join(self.home, "sessions", "1.json"), "w") as f:
+            json.dump({"pid": 10 ** 30, "sessionId": "x", "cwd": "/x", "status": "idle"}, f)
+        self.assertTrue(any("確かめられない" in p for p in dp.check_prefix(self.prefix, self.home)))
+
+    def test_preflight_unknown_stops(self):
+        fake = lambda *a, **k: [dr.Check("existing-environment", dr.UNKNOWN, "x")]  # noqa: E731
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_deploy(run_doctor=True, doctor_fn=fake)
+        self.assertEqual(cm.exception.step, "preflight")
+        self.assertFalse(os.path.exists(self.prefix))
+
+    def test_verify_mismatch_stops(self):
+        def wrong_mode(it):
+            dp._create(it)
+            if it.kind == "dir" and it.note == "役割の作業の場所":
+                os.chmod(it.path, 0o755)        # 作った後に権限が違う
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_deploy(create_fn=wrong_mode)
+        self.assertEqual(cm.exception.step, "verify")
+
+    def test_role_settings_deny_killall_and_pkill(self):
+        s = dp.role_settings({"model": "claude-opus-5-5"})
+        self.assertIn("Bash(killall:*)", s["permissions"]["deny"])
+        self.assertIn("Bash(pkill:*)", s["permissions"]["deny"])
+
+
 class PrefixTests(Base):
     def test_rejects_unsafe_prefixes(self):
         self.assertTrue(dp.check_prefix("relative/path", self.home))
