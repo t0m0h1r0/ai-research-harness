@@ -331,10 +331,20 @@ class ReviewCasesTests(unittest.TestCase):
                            cwd=self.r.dir, capture_output=True, text=True, env=env)
         self.assertEqual(p.returncode, 1)
         self.assertIn("github-token", p.stdout)
+        # -I は PYTHONPATH も読まない：偽の arh を PYTHONPATH の先頭に置いても本物が動く
+        p = subprocess.run([sys.executable, "-I", tool, "--local", LOCAL, "push", "--range", "HEAD~1..HEAD"],
+                           cwd=self.r.dir, capture_output=True, text=True, env=dict(env, PYTHONPATH=self.r.dir))
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn("fake", p.stdout)
         # フックのひな形：道具の場所を指し、見つからなければ終了 2
         hook = os.path.join(os.path.dirname(tool), "hooks", "pre-push")
         line = f"refs/heads/main {self.head()} refs/heads/main {self.zero()}\n"
-        local_env = dict(env, ARH_LEAKCHECK=tool, XDG_CONFIG_HOME=_LOCAL_DIR.name)
+        # PYTHONPATH に偽の標準ライブラリ（json）を置く：フックから -I を外すと、偽物が読まれて終了 0 になり、この試験が失敗する
+        fake_std = os.path.join(self.r.tmp.name, "fake-std")
+        os.makedirs(fake_std)
+        with open(os.path.join(fake_std, "json.py"), "w") as f:
+            f.write("import sys\nprint('fake')\nsys.exit(0)\n")
+        local_env = dict(env, ARH_LEAKCHECK=tool, XDG_CONFIG_HOME=_LOCAL_DIR.name, PYTHONPATH=fake_std)
         cfg_dir = os.path.join(_LOCAL_DIR.name, ".config", "arh")
         os.makedirs(cfg_dir, exist_ok=True)
         shutil.copy(LOCAL, os.path.join(cfg_dir, "leak-local.toml"))
@@ -387,6 +397,22 @@ class ReviewCasesTests(unittest.TestCase):
         self.assertIn("trigger-id", self.rules_hit(out))
         self.assertNotIn(SYN["trigger-id"], out)
 
+    def test_pre_push_tag_of_tag(self):
+        env = {"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])}
+        self.r.git("tag", "-a", "inner", "-m", "inner " + SYN["anthropic-key"], env=env)
+        self.r.git("tag", "-a", "outer", "-m", "outer clean", "inner", env=env)
+        outer = self.r.git("rev-parse", "outer").strip()
+        code, out, _ = self.cli("pre-push", stdin=f"refs/tags/outer {outer} refs/tags/outer {self.zero()}\n")
+        self.assertIn("anthropic-key", self.rules_hit(out))
+
+    def test_textconv_does_not_hide_content(self):
+        with open(os.path.join(self.r.dir, ".gitattributes"), "w") as f:
+            f.write("*.txt diff=hide\n")
+        self.r.git("config", "diff.hide.textconv", "true")
+        self.r.commit("t.txt", SYN["github-token"] + "\n")
+        code, out, _ = self.cli("push", "--range", "HEAD~1..HEAD")
+        self.assertIn("github-token", self.rules_hit(out))
+
     def test_pre_push_deletion_skipped_and_bad_input(self):
         self.assertEqual(self.cli("pre-push", stdin=f"(delete) {self.zero()} refs/heads/x {self.head()}\n")[0], 0)
         self.assertEqual(self.cli("pre-push", stdin="garbage line\n")[0], 2)
@@ -426,6 +452,111 @@ class ReviewCasesTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertNotIn(SYN["github-token"], out + err)
         self.assertIn("ValueError", err)
+
+
+def png(*chunks):
+    """合成の PNG（1×1）。chunks は (種類, 中身) の組。"""
+    import struct
+    import zlib
+
+    def ch(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xffffffff)
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)
+    out = b"\x89PNG\r\n\x1a\n" + ch(b"IHDR", ihdr)
+    for kind, body in chunks:
+        out += ch(kind, body)
+    return out + ch(b"IDAT", zlib.compress(b"\0\0")) + ch(b"IEND", b"")
+
+
+class BinaryPolicyTests(unittest.TestCase):
+    """E の判定（PR #18、28a12cf）の Major：図などの二進のファイル。黙って通さない（C の指摘）。"""
+
+    def setUp(self):
+        self.r = GitRepo()
+        self.addCleanup(self.r.tmp.cleanup)
+        self.r.commit("base.txt", "base\n")
+        self.local = os.path.join(self.r.tmp.name, "local.toml")
+        self.write_local([])
+
+    def write_local(self, allow):
+        with open(self.local, "w") as f:
+            f.write('forbidden = ["SyntheticWorkRoot"]\n')
+            f.write("binary_allow = [" + ", ".join(f'"{h}"' for h in allow) + "]\n")
+
+    def add_bin(self, name, data):
+        with open(os.path.join(self.r.dir, name), "wb") as f:
+            f.write(data)
+        self.r.git("add", name)
+        self.r.git("commit", "-q", "-m", "bin", env={"GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+                   "GIT_AUTHOR_EMAIL": J(["1+t", AT, "users.noreply.github.com"]),
+                   "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])})
+
+    def push(self):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = lk.main(["--repo", self.r.dir, "--local", self.local, "push", "--range", "HEAD~1..HEAD"])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_clean_png_with_text_passes(self):
+        self.add_bin("fig.png", png((b"tEXt", b"Software\0matplotlib")))
+        self.assertEqual(self.push()[0], 0)
+
+    def test_png_text_chunks_are_checked(self):
+        import zlib
+        tok = SYN["github-token"]
+        for chunk in ((b"tEXt", b"Comment\0" + tok.encode()),
+                      (b"zTXt", b"Comment\0\0" + zlib.compress(tok.encode())),
+                      (b"iTXt", b"Comment\0\0\0\0\0" + tok.encode()),
+                      (b"iTXt", b"Comment\0\1\0\0\0" + zlib.compress(tok.encode()))):
+            self.add_bin("fig.png", png(chunk))
+            code, out = self.push()
+            self.assertEqual(code, 1, chunk[0])
+            self.assertIn("png-text", out)
+            self.assertNotIn(tok, out)
+
+    def test_png_with_unknown_chunk_or_broken_is_not_checked(self):
+        self.add_bin("fig.png", png((b"eXIf", b"MM\0*")))
+        code, out = self.push()
+        self.assertEqual(code, 1)
+        self.assertIn("binary-not-checked", out)
+        self.add_bin("fig2.png", png()[:-5])
+        self.assertIn("binary-not-checked", self.push()[1])
+
+    def test_other_binary_needs_hash_allow(self):
+        data = b"\0\1\2 opaque"
+        self.add_bin("blob.bin", data)
+        self.assertIn("binary-not-checked", self.push()[1])
+        import hashlib
+        self.write_local([hashlib.sha256(data).hexdigest()])
+        self.assertEqual(self.push()[0], 0)
+        self.write_local(["not-a-hash"])
+        self.assertEqual(self.push()[0], 2)
+
+    def test_deleted_binary_is_not_a_finding(self):
+        self.add_bin("blob.bin", b"\0\1")
+        os.unlink(os.path.join(self.r.dir, "blob.bin"))
+        self.r.git("rm", "-q", "--cached", "blob.bin")
+        self.r.git("commit", "-q", "-m", "rm", env={"GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+                   "GIT_AUTHOR_EMAIL": J(["1+t", AT, "users.noreply.github.com"]),
+                   "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])})
+        self.assertEqual(self.push()[0], 0)
+
+    def test_binary_hash_mode(self):
+        p = os.path.join(self.r.tmp.name, "x.bin")
+        with open(p, "wb") as f:
+            f.write(b"\0abc")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(lk.main(["--local", self.local, "binary-hash", p]), 0)
+        import hashlib
+        self.assertEqual(json.loads(out.getvalue())["files"][0]["sha256"], hashlib.sha256(b"\0abc").hexdigest())
+
+    def test_files_mode_png(self):
+        p = os.path.join(self.r.tmp.name, "fig.png")
+        with open(p, "wb") as f:
+            f.write(png((b"tEXt", b"Software\0x")))
+        lk.BINARY_ALLOW = set()
+        self.assertEqual(lk.scan_files([p], rules()), [])
 
 
 class TextAndFileTests(unittest.TestCase):

@@ -5,11 +5,13 @@
   python3 -m arh.leakcheck push [--range A..B]     これから push するコミット（既定：どのリモートにも無いコミット）
   python3 -m arh.leakcheck pre-push                git の pre-push のフック（標準入力の ref の組を全て検査。枝・タグの名前、注釈つきタグの本文を含む）
   python3 -m arh.leakcheck history [--rev REV] [--max N]   公開済みの履歴（件数と種類だけ）
+  python3 -m arh.leakcheck binary-hash FILE...      目で確かめた二進のファイルの SHA-256（許可の一覧に足すため）
   共通：--local FILE（禁止の値の一覧。既定 ~/.config/arh/leak-local.toml、無くてもよい）
 
 規則は arh/leak_rules.toml（public。規則の形だけ）。禁止の値そのもの（ホスト名・作業の根のパスなど）は、
 リポジトリの外のローカルの設定に置く：
     forbidden = ["<禁止の値>", ...]
+    binary_allow = ["<目で確かめた二進のファイルの SHA-256>", ...]   # 二進のファイルの許可の一覧
 ホストの名前（socket.gethostname）は、ローカルの設定が無くても検査する。ただし一般の語と同じ名前がありうるので、
 アドレスの形（`@<ホスト名>`、`<ホスト名>.localdomain`・`.local`・`.lan`・`.internal`・`.home`）だけで検出する（規則 hostname）。
 
@@ -23,6 +25,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -30,6 +33,7 @@ import socket
 import subprocess
 import sys
 import tomllib
+import zlib
 from dataclasses import dataclass
 from typing import Iterable
 
@@ -87,23 +91,95 @@ def load_rules(path: str = RULES_PATH) -> list[Rule]:
     return rules
 
 
-def load_forbidden(local: str | None) -> list[str]:
-    """ローカルの禁止の値。明示の指定のファイルが無ければ誤り、既定の場所に無ければ空。"""
+def load_local(local: str | None) -> dict:
+    """ローカルの設定（検査される側の外）。明示の指定のファイルが無ければ誤り、既定の場所に無ければ空。"""
     path = os.path.expanduser(local or DEFAULT_LOCAL)
     if not os.path.exists(path):
         if local:
             raise CheckError("指定のローカルの設定が無い")
-        vals = []
-    else:
-        try:
-            with open(path, "rb") as f:
-                d = tomllib.load(f)
-        except (OSError, tomllib.TOMLDecodeError):
-            raise CheckError("ローカルの設定を読めない") from None
-        vals = d.get("forbidden", [])
-        if not isinstance(vals, list) or not all(isinstance(v, str) for v in vals):
-            raise CheckError("ローカルの設定の forbidden は文字列の一覧にする")
+        return {}
+    try:
+        with open(path, "rb") as f:
+            d = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        raise CheckError("ローカルの設定を読めない") from None
+    if set(d) - {"forbidden", "binary_allow"}:
+        raise CheckError("ローカルの設定に未知の項目がある")
+    return d
+
+
+def load_forbidden(local: str | None) -> list[str]:
+    vals = load_local(local).get("forbidden", [])
+    if not isinstance(vals, list) or not all(isinstance(v, str) for v in vals):
+        raise CheckError("ローカルの設定の forbidden は文字列の一覧にする")
     return [v for v in vals if len(v) >= 3]
+
+
+def load_binary_allow(local: str | None) -> set[str]:
+    """目で確かめた二進のファイルの内容の SHA-256（ローカルの設定の binary_allow）。"""
+    vals = load_local(local).get("binary_allow", [])
+    if not isinstance(vals, list) or not all(isinstance(v, str) and re.fullmatch(r"[0-9a-f]{64}", v) for v in vals):
+        raise CheckError("ローカルの設定の binary_allow は SHA-256（小文字の 16 進 64 字）の一覧にする")
+    return set(vals)
+
+
+# ---------------------------------------------------------------- 二進のファイル
+# 方針：黙って通さない。(1) 内容の SHA-256 が許可の一覧（検査される側の外）にあれば通す。
+# (2) PNG は、文字列を持ちうる塊（tEXt・zTXt・iTXt）を取り出して検査し、ほかの塊が画像の標準の塊だけなら通す。
+# (3) それ以外は binary-not-checked（検出あり）。
+BINARY_ALLOW: set[str] = set()
+PNG_SIG = b"\x89PNG\r\n\x1a\n"
+PNG_IMAGE_CHUNKS = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"bKGD", b"pHYs",
+                    b"sBIT", b"tIME", b"hIST", b"sPLT"}
+PNG_TEXT_CHUNKS = {b"tEXt", b"zTXt", b"iTXt"}
+
+
+def png_texts(data: bytes) -> list[str] | None:
+    """PNG の文字列の塊の中身の一覧。PNG でない・壊れている・知らない塊がある → None（検査できない）。"""
+    if not data.startswith(PNG_SIG):
+        return None
+    pos, texts = len(PNG_SIG), []
+    try:
+        while pos < len(data):
+            n = int.from_bytes(data[pos:pos + 4], "big")
+            kind = data[pos + 4:pos + 8]
+            body = data[pos + 8:pos + 8 + n]
+            if len(body) != n:
+                return None
+            pos += 12 + n
+            if kind in PNG_IMAGE_CHUNKS:
+                if kind == b"IEND":
+                    return texts if pos == len(data) else None
+                continue
+            if kind not in PNG_TEXT_CHUNKS:
+                return None
+            key, _, rest = body.partition(b"\0")
+            if kind == b"tEXt":
+                text = rest
+            elif kind == b"zTXt":
+                text = zlib.decompress(rest[1:], bufsize=1 << 16)
+            else:  # iTXt：圧縮の旗、方式、言語\0、訳した鍵\0、本文
+                flag = rest[0]
+                lang_rest = rest[2:].split(b"\0", 2)
+                if len(lang_rest) != 3:
+                    return None
+                text = zlib.decompress(lang_rest[2]) if flag else lang_rest[2]
+            texts.append(key.decode("latin-1") + "\n" + text.decode("utf-8", "replace"))
+    except (zlib.error, IndexError, ValueError):
+        return None
+    return None  # IEND が無い
+
+
+def scan_binary(data: bytes, rules: list[Rule], where: str) -> list[Finding]:
+    if hashlib.sha256(data).hexdigest() in BINARY_ALLOW:
+        return []
+    texts = png_texts(data)
+    if texts is None:
+        return [Finding(where, BINARY_RULE)]
+    out = []
+    for i, t in enumerate(texts, start=1):
+        out += [Finding(f"{where}:png-text-{i}", f.rule) for f in scan_text(t, rules, "x")]
+    return out
 
 
 def forbidden_rule(values: list[str]) -> Rule | None:
@@ -153,21 +229,25 @@ def scan_files(paths: Iterable[str], rules: list[Rule]) -> list[Finding]:
         except OSError:
             raise CheckError(f"{n} 番目のファイルを読めない") from None
         shown = namer.show(_shown_path(p), "")
-        if b"\0" in data[:8192]:
-            out.append(Finding(shown, BINARY_RULE))
+        if b"\0" in data[:8192] or data.startswith(PNG_SIG):
+            out += scan_binary(data, rules, shown)
             continue
         out += scan_text(data.decode("utf-8", "replace"), rules, shown)
     return out + namer.found
 
 
 def _git(args: list[str], cwd: str) -> str:
+    return _git_bytes(args, cwd).decode("utf-8", "replace")  # UTF-8 でない内容も、置き換えて検査する
+
+
+def _git_bytes(args: list[str], cwd: str) -> bytes:
     try:
         p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired):
         raise CheckError("git を実行できない") from None
     if p.returncode != 0:
         raise CheckError(f"git {next((a for a in args if not a.startswith('-') and '=' not in a), '')} が失敗した")
-    return p.stdout.decode("utf-8", "replace")  # UTF-8 でない内容も、置き換えて検査する
+    return p.stdout
 
 
 AUTHOR_RULE = "commit-identity"
@@ -235,8 +315,11 @@ def scan_commits(commits: list[str], rules: list[Rule], cwd: str) -> list[Findin
                     continue
                 m = re.match(r"^Binary files (?:a/)?(.+?) and (?:b/)?(.+) differ$", line)
                 if m:
-                    target = m.group(2) if m.group(2) != "/dev/null" else m.group(1)
-                    out.append(Finding(f"commit {short}:{namer.show(target, f'commit {short}:')}", BINARY_RULE))
+                    if m.group(2) == "/dev/null":
+                        continue  # 二進のファイルの削除：中身は公開されない
+                    target = m.group(2)
+                    blob = _git_bytes(["cat-file", "blob", f"{c}:{target}"], cwd)
+                    out += scan_binary(blob, rules, f"commit {short}:{namer.show(target, f'commit {short}:')}")
                     continue
                 if line.startswith("@@"):
                     in_header = False
@@ -273,7 +356,11 @@ def pre_push(stdin_text: str, rules: list[Rule], cwd: str) -> list[Finding]:
             continue  # 削除の push
         for ref in (lref, rref):
             namer.show(ref, "ref:")
-        if _git(["cat-file", "-t", lsha], cwd).strip() == "tag":
+        depth = 0
+        while _git(["cat-file", "-t", lsha], cwd).strip() == "tag":  # タグを指すタグも順にたどる（C の軽微）
+            depth += 1
+            if depth > 20:
+                raise CheckError("タグのたどりが深すぎる")
             tag = _git(["cat-file", "-p", lsha], cwd)
             head, _, body = tag.partition("\n\n")
             m = re.search(r"^tagger (.*) <([^>]*)>", head, re.M)
@@ -281,7 +368,12 @@ def pre_push(stdin_text: str, rules: list[Rule], cwd: str) -> list[Finding]:
                 out += identity_findings(lsha[:7], "tagger", m.group(1), m.group(2), rules)
             out += [Finding(f"tag {lsha[:7]}:message:{f.where.rsplit(':', 1)[1]}", f.rule)
                     for f in scan_text(body, rules, "m")]
-            lsha = _git(["rev-parse", f"{lsha}^{{commit}}"], cwd).strip()
+            obj = re.search(r"^object ([0-9a-f]{40,64})$", head, re.M)
+            if not obj:
+                raise CheckError("タグの形が違う")
+            lsha = obj.group(1)
+        if _git(["cat-file", "-t", lsha], cwd).strip() != "commit":
+            continue  # コミット以外を指すタグ（木・blob）：本文は上で検査した
         rng = [lsha, "--not", "--remotes"] if set(rsha) == {"0"} else [f"{rsha}..{lsha}"]
         for c in _git(["rev-list", "--reverse", *rng], cwd).split():
             if c not in commits:
@@ -337,6 +429,8 @@ def main(argv: list[str] | None = None) -> int:
     ps = sub.add_parser("push")
     ps.add_argument("--range")
     sub.add_parser("pre-push")
+    bh = sub.add_parser("binary-hash")
+    bh.add_argument("paths", nargs="+")
     hs = sub.add_parser("history")
     hs.add_argument("--rev", default="--remotes")
     hs.add_argument("--max", type=int)
@@ -358,6 +452,20 @@ def main(argv: list[str] | None = None) -> int:
 def _run(a: argparse.Namespace) -> int:
     rules = load_rules(a.rules)
     forbidden = load_forbidden(a.local)
+    global BINARY_ALLOW
+    BINARY_ALLOW = load_binary_allow(a.local)
+    if a.mode == "binary-hash":
+        # 目で確かめた二進のファイルを許可の一覧に足すための値（ハッシュは秘密ではない。名前は伏せる規則に従う）
+        namer = Namer(rules)
+        res = []
+        for n, p in enumerate(a.paths, start=1):
+            try:
+                with open(p, "rb") as f:
+                    res.append({"file": namer.show(_shown_path(p), ""), "sha256": hashlib.sha256(f.read()).hexdigest()})
+            except OSError:
+                raise CheckError(f"{n} 番目のファイルを読めない") from None
+        print(json.dumps({"mode": "binary-hash", "files": res}, ensure_ascii=False, indent=2))
+        return 0
     for extra in (forbidden_rule(forbidden), hostname_rule()):
         if extra:
             rules.append(extra)
