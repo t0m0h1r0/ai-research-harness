@@ -644,6 +644,47 @@ class ReviewCasesC0c2b4bTests(BinaryPolicyTests):
         self.assertIn("binary-not-checked", out)
 
 
+class LargeChangeTests(BinaryPolicyTests):
+    """E の判定（PR #18、761933a）：大きいテキストの変更で検査が終わらない。時間の上限。"""
+
+    def test_twenty_thousand_line_json_is_fast_and_checked(self):
+        import time as _t
+        lines = [json.dumps({"i": i, "v": i * 0.5}) for i in range(20000)]
+        self.r.commit("big.json", "\n".join(lines) + "\n")
+        lines2 = [json.dumps({"i": i, "v": i * 0.25}) for i in range(20000)]
+        lines2[12345] = json.dumps({"note": SYN["github-token"]})
+        self.r.commit("big.json", "\n".join(lines2) + "\n")
+        t0 = _t.monotonic()
+        code, out = self.push()
+        self.assertLess(_t.monotonic() - t0, 30)
+        self.assertEqual(code, 1)
+        self.assertIn("big.json:12346", out)
+
+    def test_reordered_lines_are_not_added(self):
+        self.r.commit("o.txt", "a\nb\nc\n")
+        self.r.commit("o.txt", "c\na\nb\n")
+        self.assertEqual(lk._added_lines(b"c\na\nb\n", [b"a\nb\nc\n"]), [])
+        self.assertEqual(lk._added_lines(b"a\nx\na\n", [b"a\n"]), [(2, "x"), (3, "a")])
+
+    def test_timeout_means_cannot_check(self):
+        self.r.commit("t.txt", "\n".join(str(i) for i in range(50000)) + "\n")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = lk.main(["--repo", self.r.dir, "--local", self.local, "--timeout", "0.000001",
+                            "push", "--range", "HEAD~1..HEAD"])
+        self.assertEqual(code, 2)
+        self.assertIn("時間の上限", err.getvalue())
+        self.assertIsNone(lk._DEADLINE)                      # 上限は呼び出しごとに戻る
+
+    def test_too_large_blob_is_not_checked(self):
+        from unittest import mock
+        with mock.patch.object(lk, "MAX_BLOB_BYTES", 100):
+            self.r.commit("large.txt", "x" * 1000 + "\n")
+            code, out = self.push()
+        self.assertEqual(code, 1)
+        self.assertIn("too-large-not-checked", out)
+
+
 class TextAndFileTests(unittest.TestCase):
     def test_text_from_stdin(self):
         with mock.patch("sys.stdin", io.StringIO("body\n" + SYN["session-id"] + "\n")), \

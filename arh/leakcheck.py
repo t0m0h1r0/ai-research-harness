@@ -40,6 +40,15 @@ from typing import Iterable
 RULES_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "leak_rules.toml")
 DEFAULT_LOCAL = "~/.config/arh/leak-local.toml"
 MAX_FILE_BYTES = 20 << 20
+MAX_BLOB_BYTES = 50 << 20        # これより大きい blob は検査できない（検出として止める）
+DEFAULT_TIMEOUT = 300.0          # 検査の全体の時間の上限（秒）。超えたら検査できない（終了 2）
+_DEADLINE: float | None = None
+
+
+def _check_deadline() -> None:
+    import time
+    if _DEADLINE is not None and time.monotonic() > _DEADLINE:
+        raise CheckError("時間の上限を超えた（検査できない。通さない）")
 
 
 class CheckError(Exception):
@@ -238,6 +247,8 @@ def hostname_rule(host: str | None = None) -> Rule | None:
 def scan_text(text: str, rules: list[Rule], where: str) -> list[Finding]:
     out = []
     for i, line in enumerate(text.splitlines(), start=1):
+        if i % 5000 == 0:
+            _check_deadline()
         for r in rules:
             if r.hits(line):
                 out.append(Finding(f"{where}:{i}", r.name))
@@ -361,18 +372,24 @@ def _changed_blobs(c: str, cwd: str) -> dict[str, tuple[str, list[str | None]]]:
 
 
 def _added_lines(new: bytes, olds: list[bytes | None]) -> list[tuple[int, str]]:
-    """新しい中身の行のうち、どの親の中身にも無い行（行の番号つき）。差分は自前で取る（属性に依らない）。"""
-    import difflib
+    """新しい中身の行のうち、どの親の中身にも無い行（行の番号つき）。差分は自前で取る（属性に依らない）。
+
+    行の内容の出現の数を比べる（行の数に比例する時間。E の判定 761933a：差分の計算が 2 万行で終わらなかった）。
+    ある内容の行が、新しい中身で親より多く出るとき、その多い分（後ろの出現）を「追加」とする。
+    行の並べ替えだけの変更は追加と数えない（同じ内容は既に公開されている）。"""
+    from collections import Counter
     nl = new.decode("utf-8", "replace").splitlines()
     added: set[int] | None = None
     for old in olds:
-        ol = [] if old is None else old.decode("utf-8", "replace").splitlines()
-        sm = difflib.SequenceMatcher(None, ol, nl, autojunk=False)
+        oc = Counter([] if old is None else old.decode("utf-8", "replace").splitlines())
+        seen: Counter = Counter()
         cur = set()
-        for tag, _, _, j1, j2 in sm.get_opcodes():
-            if tag in ("insert", "replace"):
-                cur.update(range(j1, j2))
+        for j, line in enumerate(nl):
+            seen[line] += 1
+            if seen[line] > oc[line]:
+                cur.add(j)
         added = cur if added is None else added & cur
+        _check_deadline()
     return [(j + 1, nl[j]) for j in sorted(added or ())]
 
 
@@ -392,6 +409,11 @@ def scan_commits(commits: list[str], rules: list[Rule], cwd: str) -> list[Findin
                 for f in scan_text(body, rules, "m")]
         for path, (new_sha, old_shas) in sorted(_changed_blobs(c, cwd).items()):
             shown = namer.show(path, f"commit {short}:")
+            _check_deadline()
+            size = int(_git(["cat-file", "-s", new_sha], cwd).strip() or 0)
+            if size > MAX_BLOB_BYTES:
+                out.append(Finding(f"commit {short}:{shown}", "too-large-not-checked"))
+                continue
             new = _git_bytes(["cat-file", "blob", new_sha], cwd)
             if _is_binary(new):
                 out += scan_binary(new, rules, f"commit {short}:{shown}")
@@ -487,6 +509,8 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--local", help=f"禁止の値の一覧（既定 {DEFAULT_LOCAL}）")
     p.add_argument("--rules", default=RULES_PATH, help=argparse.SUPPRESS)
     p.add_argument("--repo", default=".", help="git のリポジトリ（push・pre-push・history）")
+    p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
+                   help=f"検査の全体の時間の上限（秒。既定 {int(DEFAULT_TIMEOUT)}）。超えたら検査できない（終了 2）")
     p.add_argument("--allow-no-local", action="store_true",
                    help="push・pre-push で、ローカルの禁止の値の一覧が無くても検査を続ける（明示の指定だけ）")
     sub = p.add_subparsers(dest="mode", required=True, parser_class=_Parser)
@@ -506,6 +530,7 @@ def main(argv: list[str] | None = None) -> int:
         a = p.parse_args(argv)
     except SystemExit as e:
         return int(e.code or 0)
+    global _DEADLINE
     try:
         return _run(a)
     except CheckError as e:
@@ -515,9 +540,16 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps({"mode": a.mode, "error": f"想定外の誤り（{type(e).__name__}）"}, ensure_ascii=False),
               file=sys.stderr)
         return 2
+    finally:
+        _DEADLINE = None
 
 
 def _run(a: argparse.Namespace) -> int:
+    import time
+    global _DEADLINE
+    if a.timeout <= 0:
+        raise CheckError("--timeout は正の数")
+    _DEADLINE = time.monotonic() + a.timeout
     rules = load_rules(a.rules)
     forbidden = load_forbidden(a.local)
     global BINARY_ALLOW
@@ -568,6 +600,6 @@ def _run(a: argparse.Namespace) -> int:
 
 
 if __name__ == "__main__":
-    # 推奨の起動：python3 -I <道具の絶対の場所>/arh/leakcheck.py …
+    # 推奨の起動：python3 -I <道具の絶対の場所>/arh/leakcheck.py …（時間の上限は --timeout。既定 300 秒）
     # （-I：カレントのディレクトリ・PYTHONPATH を読み込みの経路に入れない。検査される側が道具を差し替えられない）
     sys.exit(main())
