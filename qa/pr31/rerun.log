@@ -1,0 +1,70 @@
+=== pr10/fuzz.py
+changes tried: 3346
+== validate() raised (not a ConfigError list): 0
+== accepted changes: 46
+  audits                             DELETED
+  audits.strategic.triggers          empty list
+  audits.strategic.triggers.[i]      DELETED
+  dependencies.claude_code           empty str, str
+  dependencies.reference_solver      DELETED
+  dependencies.reference_solver.rev  empty str, str
+  dependencies.reference_solver.source empty str, str
+  deploy.config                      empty str, str
+  deploy.root                        empty str, str
+  deploy.state                       empty str, str
+  dispatch.anomaly_role              DELETED
+  dispatch.doing_stale               DELETED
+  dispatch.lease_branch              DELETED, empty str, str
+  dispatch.resume_after              DELETED
+  dispatch.retry_backoff             DELETED
+  dispatch.retry_max                 DELETED, int -1, int 0
+  project.dashboard_issue            DELETED, int -1, int 0
+  project.name                       str
+  project.rules_path                 empty str, str
+  repositories.harness.clone         DELETED, bool
+  repositories.harness.default_branch empty str, str
+  repositories.research.clone        DELETED
+  repositories.research.default_branch empty str, str
+  roles.<role>                       DELETED
+  roles.<role>.gpu                   DELETED
+  roles.<role>.priority              int -1, int 0
+  roles.<role>.queue.[i]             DELETED
+  roles.<role>.queue.[i].labels_all.[i] DELETED, str
+  roles.<role>.title                 empty str, str
+  roles.<role>.wake.[i]              DELETED
+  roles.<role>.workdir               empty str, str
+  roles.<role>.write                 empty list
+  roles.<role>.write.[i]             DELETED, empty str, str
+  runtimes.audit.extras              DELETED, empty list
+  runtimes.audit.extras.[i]          DELETED, empty str, str
+  runtimes.design.extras             DELETED, empty list
+  runtimes.design.extras.[i]         DELETED, empty str, str
+  runtimes.impl.extras               DELETED, empty list
+  runtimes.impl.extras.[i]           DELETED, empty str, str
+  runtimes.qa.extras                 DELETED, empty list
+  runtimes.qa.extras.[i]             DELETED, empty str, str
+  secrets                            DELETED
+  secrets.claude                     DELETED
+  secrets.claude.file                str
+  secrets.github                     DELETED
+  secrets.github.file                str
+=== pr10/leakgaps.py
+home path at the start (control)     reported: True
+home path inside a sentence          reported: True
+home path after '='                  reported: True
+session id (control)                 reported: True
+session id after '_'                 reported: True
+=== pr11/probe.py
+timeout, 5 s ago, 1 failure       wake=False retry-wait
+timeout, 3 failures               wake=False retry-limit
+failed, exactly the backoff       wake=True  retry
+completed, resume_after - 1 s     wake=False none
+completed, resume_after exactly   wake=True  unfinished
+only a status:backlog item        wake=False none
+failed (retry due), queue empty   wake=True  retry
+session state not in the list     wake=None  session-unknown
+Traceback (most recent call last):
+  File "<TMP>", line 27, in <module>
+    print("two priority labels: anomalies", len(out["anomalies"]), "| work priority", out["roles"][0]["work"][0]["priority"])
+                                                                                      ~~~~~~~~~~~~~~~~~~~~~~~^^^
+IndexError: list index out of range
