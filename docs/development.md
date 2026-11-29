@@ -24,7 +24,7 @@
 4. 完成の判定：C と E の判定がそろった後、F が B に上申する。
 
 ## public の検査
-push の前に `python3 -m arh.leakcheck push`、投稿の前に `python3 -m arh.leakcheck text <本文>`（PR #18、`docs/verification/leakcheck.md`）。E は、コミットの履歴を含めて検査する。
+push の前のフック（`arh/hooks/pre-push`）、投稿の前に `python3 -I <道具の絶対の場所>/arh/leakcheck.py text <本文>`（PR #18、`docs/verification/leakcheck.md`。検査される側の根で `-m` の形で起動しない）。E は、コミットの履歴を含めて検査する。
 - **試験・文書の合成の秘密・識別の値は、そのままの形で書かない**（試験では実行時に組み立てる。文書では形を言葉で書く）。
 - コミットの作者は GitHub の noreply のアドレスにする（R-SEC-8）。
 - 結合の試験は、試験用の private のリポジトリ `ai-research-harness-sandbox`（合成のデータだけ）で行う。研究のリポジトリでは試験しない。
