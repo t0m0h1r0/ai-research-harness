@@ -26,7 +26,7 @@ class FakeSys(ad.Sys):
     """利用者は辞書、命令は記録。useradd・loginctl の効果だけを真似る。所有の付け替えは本物（root の試験だけ）。"""
 
     def __init__(self, root):
-        super().__init__(root=root, run=self.fake_run)
+        super().__init__(root=root, run=self.fake_run, fake=True)
         self.users: dict[str, User] = {}
         self.groups: dict[str, set[str]] = {}
         self.calls: list[list[str]] = []
@@ -114,10 +114,10 @@ class AdminTests(unittest.TestCase):
             self.assertIn(f"WorkingDirectory={self.c['deploy']['root']}/{self.c['roles']['a']['workdir']}", f.read())
         self.assertEqual(sum(c == ["systemctl", "daemon-reload"] for c in self.sys.calls), 1)
         self.sys.calls.clear()
-        rep = self.admin()                                                 # 2 回目は何もしない
+        rep = self.admin()                                                 # 2 回目は daemon-reload だけ（毎回呼ぶ）
         self.assertTrue(rep["ok"])
-        self.assertEqual([a for s in rep["stages"] for a in s["actions"]], [])
-        self.assertEqual(self.sys.calls, [])
+        self.assertEqual([a for s in rep["stages"] for a in s["actions"]], ["systemctl daemon-reload"])
+        self.assertEqual(self.sys.calls, [["systemctl", "daemon-reload"]])
 
     def test_existing_user_in_admin_group_refused(self):
         self.sys.users["arh-a"] = User("arh-a", 60500)
@@ -145,6 +145,77 @@ class AdminTests(unittest.TestCase):
         st = next(s for s in rep["stages"] if s["stage"] == "ownership")
         self.assertEqual(st["status"], "failed")
         self.assertTrue(any("/a/out：種類が違う" in x for x in st["problems"]))
+
+    def test_unit_start_args_work_without_local_override(self):
+        import json as _json
+        from arh import __main__ as m
+        self.admin()
+        local = self.p(os.path.join(self.c["deploy"]["config"], "local.toml"))
+        st = os.stat(local)
+        self.assertEqual((st.st_size, stat.S_IMODE(st.st_mode)), (0, 0o644))   # 指定が無くても空で置く・読める
+        with open(self.p("/etc/systemd/system/arh-role@.service")) as f:
+            line = next(ln for ln in f.read().splitlines() if ln.startswith("ExecStartPre=+"))
+        args = line.split("bin/arh", 1)[1].split()
+        args = [a.replace("%i", "a") for a in args]
+        args = [self.p(a) if a.startswith(("/etc/", "/var/")) else a for a in args]   # 展開した場所に向ける
+        with mock.patch.dict(os.environ, {"INVOCATION_ID": "0123abcd"}):
+            self.assertEqual(m.main(args), 0)                                 # unit の引数で実際に読める
+        with open(self.p(f"{self.st}/a/record.json")) as f:
+            self.assertEqual(_json.load(f)["status"], "running")
+
+    def test_alternate_root_without_fake_refused(self):
+        # 守りが壊れても本物の計算機を変えないよう、命令は「呼ばれたら記録するだけ」の偽物にする（旗は偽物でない）
+        called = []
+
+        def rec(argv, **k):
+            called.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        notfake = ad.Sys(root=self.root, run=rec)
+        with self.assertRaises(ad.AdminError):
+            ad.run_admin(self.c, sysx=notfake, require_root=False)
+        self.assertEqual(called, [])                                        # 命令を 1 つも動かさない
+        from arh import __main__ as m
+        with mock.patch.object(m.admin, "Sys", lambda root: ad.Sys(root=root, run=rec)):
+            self.assertEqual(m.main(["deploy-admin", "--profile", PROFILE, "--root", self.root]), 2)
+        self.assertEqual(called, [])
+
+    def test_writable_tool_or_config_refused(self):
+        import shutil
+        tool = os.path.join(self.tmp.name, "tool")
+        shutil.copytree(ad.TOOL, tool, ignore=shutil.ignore_patterns(".git", "__pycache__", "tests"))
+        os.chmod(os.path.join(tool, "arh", "dispatch.py"), 0o666)            # ほかの利用者が書ける道具
+        rep = ad.run_admin(self.c, sysx=self.sys, require_root=False, tool=tool)
+        st = next(x for x in rep["stages"] if x["stage"] == "trust")
+        self.assertEqual(st["status"], "failed")
+        self.assertTrue(any("道具の arh/dispatch.py" in x for x in st["problems"]))
+        self.assertFalse(os.path.exists(self.p("/etc/systemd/system/arh-role@.service")))   # unit を置かない
+        os.chmod(os.path.join(tool, "arh", "dispatch.py"), 0o644)
+        os.chmod(self.p(self.c["deploy"]["config"]), 0o777)                   # 設定の場所が書ける
+        rep = ad.run_admin(self.c, sysx=self.sys, require_root=False, tool=tool)
+        st = next(x for x in rep["stages"] if x["stage"] == "trust")
+        self.assertEqual(st["status"], "failed")
+
+    def test_uid0_alias_refused(self):
+        self.sys.users["arh-b"] = User("arh-b", 0)
+        self.sys.groups["arh-b"] = {"arh-b"}
+        rep = self.admin()
+        self.assertFalse(rep["ok"])
+        self.assertIn("uid が 0", rep["stages"][0]["problems"][0])
+
+    def test_unit_files_modes_do_not_depend_on_umask(self):
+        old = os.umask(0o077)
+        try:
+            self.admin()
+        finally:
+            os.umask(old)
+        f = self.p("/etc/systemd/system/arh-role@a.service.d/10-arh.conf")
+        self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(f)).st_mode), 0o755)
+        os.chmod(f, 0o600)                                                   # 内容が同じでも権限が違えば直す
+        rep = self.admin()
+        self.assertIn("/etc/systemd/system/arh-role@a.service.d/10-arh.conf を置く",
+                      [a for x in rep["stages"] for a in x["actions"]])
+        self.assertEqual(stat.S_IMODE(os.stat(f).st_mode), 0o644)
 
     def test_non_root_apply_refused(self):
         with mock.patch.object(ad.os, "geteuid", return_value=1000):

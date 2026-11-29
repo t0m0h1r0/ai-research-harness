@@ -44,6 +44,7 @@ class Sys:
     """利用者と所有の読み書き。試験では差し替える。root は実際の / の代わりの根（試験用の一時の場所）。"""
     root: str = "/"
     run: Callable[..., Any] = subprocess.run
+    fake: bool = False          # 命令も利用者も偽物（試験）。偽物でないのに根が / でなければ、dry-run だけ
 
     def path(self, p: str) -> str:
         return os.path.join(self.root, p.lstrip("/"))
@@ -104,7 +105,9 @@ def stage_users(cfg: dict, sysx: Sys, dry: bool, plan: Plan) -> None:
             missing.append(name)
             continue
         bad = sysx.groups_of(name) & ADMIN_GROUPS
-        if bad:   # 既にある利用者を信じない（#23 の段 1 で既にある利用者がいた）
+        if sysx.user(name).pw_uid == 0:   # uid 0 の別名（E の判定 PR #40 の Minor）
+            plan.problems.append(f"利用者 {name} の uid が 0（使わない）")
+        elif bad:   # 既にある利用者を信じない（#23 の段 1 で既にある利用者がいた）
             plan.problems.append(f"利用者 {name} が管理者の群（{', '.join(sorted(bad))}）にいる（使わない）")
         else:
             plan.ok.append(f"利用者 {name}")
@@ -191,6 +194,68 @@ def stage_ownership(cfg: dict, sysx: Sys, dry: bool, plan: Plan) -> None:
             os.chmod(p, mode)
 
 
+# ---------------------------------------------------------------- trust（root が動かす・読む物）
+
+def _tree_bad(top: str, label: str, root_uid: int) -> list[str]:
+    """top の木の全体（リンクはたどらない）が root の所有で、群・ほかの利用者が書けないこと。"""
+    bad = []
+    for d, dirs, files in os.walk(top, followlinks=False):
+        for n in [""] + dirs + files:
+            p = os.path.join(d, n) if n else d
+            try:
+                s = os.lstat(p)
+            except OSError:
+                continue
+            if stat.S_ISLNK(s.st_mode):
+                continue        # リンクそのものの権限は意味が無い。リンク先は木の外なら下の解釈系と同じく別に確かめる
+            if s.st_uid != root_uid or s.st_mode & 0o022:
+                bad.append(f"{label}の {os.path.relpath(p, top)}：root の所有でない、または群・ほかの利用者が書ける")
+                if len(bad) >= 5:
+                    return bad + [f"{label}：ほかにもある（最初の 5 件だけ）"]
+    return bad
+
+
+def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr/bin/python3", tool: str = TOOL,
+                **_) -> None:
+    """unit の + の段は root で <道具>/bin/arh を解釈系で動かし、<config> を読む。道具の木の全体・解釈系・<config> の全体と、
+    それぞれの上の階層が root の所有で、群・ほかの利用者が書けないことを確かめる（違えば止める：書ければ root への経路。
+    C・E の判定 PR #40）。読むだけなので dry-run でも同じ。"""
+    uid = sysx.root_ids()[0]
+    bad = []
+    bad += _tree_bad(tool, "道具", uid) + [f"道具の上の階層 {x}" for x in _parents_real(tool, uid)]
+    exe = os.path.realpath(python)
+    try:
+        s = os.stat(exe)
+        if s.st_uid != uid or s.st_mode & 0o022:
+            bad.append(f"解釈系 {python}：root の所有でない、または書ける")
+    except OSError:
+        bad.append(f"解釈系 {python}：無い")
+    bad += [f"解釈系の上の階層 {x}" for x in _parents_real(exe, uid)]
+    conf = cfg["deploy"]["config"]
+    bad += _tree_bad(sysx.path(conf), "設定", uid) + _parents_safe(sysx, conf + "/x")
+    if bad:
+        plan.problems += bad
+        raise AdminError(plan.problems)
+    plan.ok.append("道具・解釈系・設定は root の所有で書けない")
+
+
+def _parents_real(path: str, root_uid: int) -> list[str]:
+    bad = []
+    cur = os.path.dirname(os.path.abspath(path))
+    while True:
+        try:
+            s = os.lstat(cur)
+            if not stat.S_ISLNK(s.st_mode) and (s.st_uid != root_uid or s.st_mode & 0o022) and \
+                    not (s.st_mode & stat.S_ISVTX and cur == "/tmp"):
+                bad.append(f"{cur}：root の所有でない、または群・ほかの利用者が書ける")
+        except OSError:
+            bad.append(f"{cur}：無い")
+        if cur == "/":
+            break
+        cur = os.path.dirname(cur)
+    return bad
+
+
 # ---------------------------------------------------------------- units
 
 def unit_text(cfg: dict, python: str = "/usr/bin/python3", tool: str = TOOL, runtime_max: str = "6h") -> str:
@@ -220,17 +285,22 @@ def _put(sysx: Sys, real: str, text: str, dry: bool, plan: Plan) -> bool:
     p = sysx.path(real)
     try:
         with open(p, encoding="utf-8") as f:
-            if f.read() == text:
-                plan.ok.append(real)
-                return False
+            same = f.read() == text
+        if same and stat.S_IMODE(os.lstat(p).st_mode) == 0o644:
+            plan.ok.append(real)
+            return False
     except FileNotFoundError:
         pass
     plan.actions.append(f"{real} を置く")
     if not dry:
-        os.makedirs(os.path.dirname(p), mode=0o755, exist_ok=True)
+        d = os.path.dirname(p)
+        if not os.path.isdir(d):
+            os.makedirs(d, exist_ok=True)
+            os.chmod(d, 0o755)          # umask に依らない（C の判定 PR #41 の軽微 1）
         tmp = f"{p}.arh-tmp-{os.getpid()}"
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
         with os.fdopen(fd, "w", encoding="utf-8") as f:
+            os.fchmod(f.fileno(), 0o644)
             f.write(text)
         os.replace(tmp, p)
     return True
@@ -240,8 +310,8 @@ def stage_units(cfg: dict, sysx: Sys, dry: bool, plan: Plan, **kw) -> None:
     changed = _put(sysx, f"{UNIT_DIR}/arh-role@.service", unit_text(cfg, **kw), dry, plan)
     for r in sorted(cfg["roles"]):
         changed |= _put(sysx, f"{UNIT_DIR}/arh-role@{r}.service.d/10-arh.conf", dropin_text(cfg, r), dry, plan)
-    if changed:
-        _cmd(sysx, ["systemctl", "daemon-reload"], dry, plan, "systemctl daemon-reload")
+    # 変えていなくても毎回 daemon-reload（前の実行で reload が失敗した後に、同じ内容のまま成功を報告しないため。C の軽微）
+    _cmd(sysx, ["systemctl", "daemon-reload"], dry, plan, "systemctl daemon-reload")
 
 
 # ---------------------------------------------------------------- 入口
@@ -252,11 +322,15 @@ def run_admin(cfg: dict, dry_run: bool = False, sysx: Sys | None = None, require
     sysx = sysx or Sys()
     if require_root and os.geteuid() != 0 and not dry_run:
         raise AdminError(["管理者の段は root で動かす（dry-run は誰でも）"])
+    if sysx.root != "/" and not sysx.fake and not dry_run:
+        # 代わりの根はパスだけを置き換える。命令（useradd など）は本物の計算機に走るので、dry-run だけ（E の判定 PR #40）
+        raise AdminError(["--root が / でないときは --dry-run だけ（命令は本物の計算機に対して動くため）"])
     report: dict[str, Any] = {"dry_run": dry_run, "stages": []}
-    for name, fn in (("os-users", stage_users), ("ownership", stage_ownership), ("units", stage_units)):
+    stages = (("os-users", stage_users), ("ownership", stage_ownership), ("trust", stage_trust), ("units", stage_units))
+    for name, fn in stages:
         plan = Plan()
         try:
-            fn(cfg, sysx, dry_run, plan, **(unit_kw if name == "units" else {}))
+            fn(cfg, sysx, dry_run, plan, **(unit_kw if name in ("trust", "units") else {}))
             status = "done" if not dry_run else "planned"
         except AdminError as e:
             plan.problems = e.problems
@@ -265,7 +339,7 @@ def run_admin(cfg: dict, dry_run: bool = False, sysx: Sys | None = None, require
                                  "ok": len(plan.ok), "problems": plan.problems})
         if status == "failed":
             break
-    report["ok"] = all(s["status"] != "failed" for s in report["stages"]) and len(report["stages"]) == 3
+    report["ok"] = all(s["status"] != "failed" for s in report["stages"]) and len(report["stages"]) == len(stages)
     return report
 
 

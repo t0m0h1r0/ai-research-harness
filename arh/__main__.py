@@ -197,6 +197,9 @@ def cmd_dispatch(a: argparse.Namespace) -> int:
 
 def cmd_deploy_admin(a: argparse.Namespace) -> int:
     """デプロイの管理者の段（root。--prefix の展開の後）。終了：0 = 済み・計画どおり、1 = 止めた、2 = 使い方の誤り。"""
+    if a.root != "/" and not a.dry_run:
+        print("arh: --root が / でないときは --dry-run だけ（命令は本物の計算機に対して動くため）", file=sys.stderr)
+        return 2
     cfg = config.load(a.profile, a.local)
     try:
         rep = admin.run_admin(cfg, dry_run=a.dry_run, sysx=admin.Sys(root=a.root), python=a.python,
