@@ -1,0 +1,25 @@
+== the head is python: can the field still be true while nothing / the wrong thing was looked at?
+  env PATH=<venv>/bin:$PATH python3                    ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  env PYTHONPATH=<tree>/lib python3                    ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  --no-snapshot, <venv>/bin/python                     ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  python3 runner.py (starts <venv>/bin/python)         ACCEPTED completed live_source=False checked_all=True imported=EDITED
+  env PYTHONUSERBASE=<editable> python3                ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  env -S 'PYTHONPATH=<tree>/lib python3 …'             ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  timeout 60 env PYTHONPATH=<tree>/lib python3         ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  env -C <venv>/bin ./python …                         ACCEPTED completed live_source=False checked_all=False imported=EDITED
+== what interpreters() says
+  ['env', '-i', 'python3']                       checked_all=False
+  ['env', '-u', 'PYTHONPATH', 'python3']         checked_all=False
+  ['env', '--unset=VIRTUAL_ENV', 'python3']      checked_all=False
+  ['env', '-C', '/x', 'python3']                 checked_all=False
+  ['env', 'FOO=1', 'python3']                    checked_all=False
+  ['python3', 'x']                               checked_all=True
+== further forms
+  ['env', 'python3']                                   checked_all=True
+  ['/usr/bin/env', '-i', 'python3']                    checked_all=False
+  ['env', 'env', 'X=1', 'python3']                     checked_all=False
+  ['timeout', '60', 'env', '-C', '/x', 'python3']      checked_all=False
+  ['nice', '-n', '5', 'python3']                       checked_all=True
+  ['env', '--', 'python3']                             checked_all=False
+  ['stdbuf', '-oL', 'python3']                         checked_all=True
+  ['env', '-', 'python3']                              checked_all=False
