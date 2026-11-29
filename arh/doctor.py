@@ -63,7 +63,11 @@ def check_command(name: str, run: Runner, version_args: list[str], required: boo
     if shutil.which(name) is None:
         return Check(f"command:{name}", FAIL if required else WARN, "見つからない")
     p = _run(run, [name, *version_args])
-    v = _version(p.stdout + p.stderr) if p else None
+    if p is None:
+        return Check(f"command:{name}", UNKNOWN, "実行できない・時間切れ")
+    if p.returncode != 0:
+        return Check(f"command:{name}", FAIL, f"実行の失敗（終了の状態 {p.returncode}）")
+    v = _version(p.stdout + p.stderr)  # 版は成功したときだけ読む
     return Check(f"command:{name}", PASS, f"版 {v or '不明'}")
 
 
@@ -71,7 +75,11 @@ def check_claude_version(run: Runner, pinned: str | None) -> Check:
     if shutil.which("claude") is None:
         return Check("claude:version", FAIL, "Claude Code が見つからない（利用者の操作 U-1）")
     p = _run(run, ["claude", "--version"])
-    v = _version(p.stdout) if p else None
+    if p is None:
+        return Check("claude:version", UNKNOWN, "実行できない・時間切れ")
+    if p.returncode != 0:
+        return Check("claude:version", FAIL, f"実行の失敗（終了の状態 {p.returncode}）")
+    v = _version(p.stdout)
     if v is None:
         return Check("claude:version", UNKNOWN, "版を読めない")
     if not pinned or pinned in ("unpinned", "latest"):
@@ -144,7 +152,11 @@ def check_gpu(run: Runner, want: int) -> Check:
     if shutil.which("nvidia-smi") is None:
         return Check("gpu", FAIL, f"nvidia-smi が無い（設定は {want} 枚。利用者の操作 U-3）")
     p = _run(run, ["nvidia-smi", "-L"])
-    n = len([l for l in (p.stdout if p else "").splitlines() if l.startswith("GPU ")])
+    if p is None:
+        return Check("gpu", UNKNOWN, "nvidia-smi を実行できない・時間切れ")
+    if p.returncode != 0:
+        return Check("gpu", FAIL, f"nvidia-smi の失敗（終了の状態 {p.returncode}。ドライバ・受け渡し：U-3）")
+    n = len([l for l in p.stdout.splitlines() if l.startswith("GPU ")])
     if n < want:
         return Check("gpu", FAIL, f"{n} 枚（設定は {want} 枚）")
     return Check("gpu", PASS, f"{n} 枚（設定は {want} 枚）")
@@ -230,11 +242,26 @@ def is_rc_server(argv: list[str]) -> bool:
     return bool(args) and args[0] in ("remote-control", "rc")
 
 
-def check_existing_env(procs: list[list[str]], claude_home: str) -> Check:
-    """既に動いている研究の環境（R-DEP-8）。あれば WARN：deploy は明示の指示なしに変更しない。"""
+def check_existing_env(procs: list[list[str]], claude_home: str, explicit_home: bool = False) -> Check:
+    """既に動いている研究の環境（R-DEP-8）。あれば WARN：deploy は明示の指示なしに変更しない。
+    確かめられないとき（登録を読めない、生存が不明、指定の場所が無い）は UNKNOWN。"""
     from . import sessionstate
     rc = sum(1 for a in procs if is_rc_server(a))
-    entries, _ = sessionstate.load_registry(claude_home)
+    if not os.path.isdir(claude_home):
+        if explicit_home:
+            return Check("existing-environment", UNKNOWN, "指定の --claude-home が無い（指定の誤りの可能性）")
+        if rc:
+            return Check("existing-environment", WARN, f"Remote Control のサーバ {rc} 個（~/.claude は無い）")
+        return Check("existing-environment", PASS, "~/.claude が無い（新規のホスト）")
+    if not os.path.isdir(os.path.join(claude_home, "sessions")):
+        if rc:
+            return Check("existing-environment", WARN, f"Remote Control のサーバ {rc} 個（セッションの登録の場所は無い）")
+        return Check("existing-environment", PASS, "セッションの登録の場所が無い（セッションを使ったことのない利用者）")
+    entries, errors = sessionstate.load_registry(claude_home)
+    unknown = sum(1 for e in entries if e.pid is None or sessionstate.entry_alive(e) is None)
+    if errors or unknown:
+        return Check("existing-environment", UNKNOWN,
+                     f"セッションの登録を確かめられない（読めない登録 {len(errors)} 個、生存が不明 {unknown} 個）")
     live = sum(1 for e in entries if sessionstate.entry_alive(e) is True)
     if rc or live:
         return Check("existing-environment", WARN,
@@ -295,7 +322,7 @@ def run_all(profile: str | None = None, local: str | None = None, run: Runner = 
         checks.append(check_disk(os.path.expanduser("~"), "ホームディレクトリ"))
     checks.append(check_triggers())
     checks.append(check_existing_env(scan_processes() if procs is None else procs,
-                                     os.path.expanduser(claude_home)))
+                                     os.path.expanduser(claude_home), explicit_home=claude_home != "~/.claude"))
     return checks
 
 

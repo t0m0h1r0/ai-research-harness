@@ -16,9 +16,9 @@ from arh.__main__ import main
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
-SECRET_EMAIL = "someone@example.com"
+SECRET_EMAIL = "someone" + "@" + "example.org"   # 合成の値は実行時に組み立てる
 SECRET_ACCOUNT = "secret-account-name"
-SECRET_TOKEN = "gho_" + "Z" * 36
+SECRET_TOKEN = "gh" + "o_" + "Z" * 36
 
 GOOD = {
     "claude": f"""case "$1 $2" in
@@ -60,7 +60,7 @@ class Env:
                     f'[dependencies]\nclaude_code = "{claude_pin}"\n')
         if gpus == 0:
             with open(self.local, "a") as f:
-                f.write('[roles.a]\ngpu = false\n')
+                f.write('[roles.a]\ngpu = false\n[roles.c]\ngpu = false\n[roles.e]\ngpu = false\n')
         self.patch = mock.patch.dict(os.environ, {"PATH": self.bin})
 
     def __enter__(self):
@@ -79,6 +79,47 @@ class Env:
 
 def res(checks, name):
     return checks[name].result
+
+
+class ReviewCasesTests(unittest.TestCase):
+    """C の判定（PR #15、bb0ec52）。"""
+
+    def fake(self, code=0, out="", timeout=False):
+        import subprocess
+
+        def run(argv, **k):
+            if timeout:
+                raise subprocess.TimeoutExpired(argv, 1)
+            return subprocess.CompletedProcess(argv, code, out, "")
+        return run
+
+    def test_tool_that_cannot_run_is_not_pass(self):
+        with mock.patch.object(dr.shutil, "which", return_value="/x/git"):
+            self.assertEqual(dr.check_command("git", self.fake(timeout=True), ["--version"]).result, dr.UNKNOWN)
+            c = dr.check_command("git", self.fake(code=127, out="libfoo.so.2.34: cannot open"), ["--version"])
+            self.assertEqual(c.result, dr.FAIL)
+            self.assertNotIn("2.34", c.detail)
+            self.assertEqual(dr.check_claude_version(self.fake(code=1, out="1.2.3"), "1.2.3").result, dr.FAIL)
+            self.assertEqual(dr.check_claude_version(self.fake(timeout=True), "1.2.3").result, dr.UNKNOWN)
+            self.assertEqual(dr.check_gpu(self.fake(code=9, out="GPU 0: x"), 1).result, dr.FAIL)
+            self.assertEqual(dr.check_gpu(self.fake(timeout=True), 1).result, dr.UNKNOWN)
+
+    def test_unreadable_registry_is_unknown(self):
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, "sessions"))
+            with open(os.path.join(home, "sessions", "1.json"), "w") as f:
+                f.write("{")
+            self.assertEqual(dr.check_existing_env([], home).result, dr.UNKNOWN)
+            with open(os.path.join(home, "sessions", "1.json"), "w") as f:
+                json.dump({"sessionId": "x", "status": "idle"}, f)       # pid が無い
+            self.assertEqual(dr.check_existing_env([], home).result, dr.UNKNOWN)
+
+    def test_missing_home_new_host_vs_wrong_argument(self):
+        missing = "/nonexistent/claude-home"
+        self.assertEqual(dr.check_existing_env([], missing, explicit_home=False).result, dr.PASS)
+        self.assertEqual(dr.check_existing_env([], missing, explicit_home=True).result, dr.UNKNOWN)
+        with tempfile.TemporaryDirectory() as home:
+            self.assertEqual(dr.check_existing_env([], home).result, dr.PASS)   # sessions が無い
 
 
 class DoctorTests(unittest.TestCase):
