@@ -66,12 +66,15 @@ class Home:
 
     def add(self, name: str, records: list[dict] | None, status: str = "idle",
             status_ts: str = "2026-01-10T11:00:00Z", pid: int | None = None,
-            extra_lines: list[str] = (), with_transcript: bool = True) -> str:
+            extra_lines: list[str] = (), with_transcript: bool = True,
+            proc_start: str | None = None) -> str:
         self.n += 1
         sid = f"00000000-0000-0000-0000-{self.n:012d}"
         reg = {"pid": os.getpid() if pid is None else pid, "sessionId": sid, "cwd": CWD,
                "name": name, "status": status,
                "statusUpdatedAt": int(ss.parse_ts(status_ts) * 1000), "version": "0.0.0"}
+        if proc_start is not None:
+            reg["procStart"] = proc_start
         with open(os.path.join(self.root, "sessions", f"{self.n}.json"), "w") as f:
             json.dump(reg, f)
         if with_transcript and records is not None:
@@ -233,6 +236,101 @@ class ClassifyTests(unittest.TestCase):
         self.assertIsNone(ss.transcript_path(self.h.root, e))
 
 
+class ReviewCasesTests(unittest.TestCase):
+    """C の判定（PR #8、42c4985）の表の各行と、それに対応する規則。"""
+
+    def setUp(self):
+        self.h = Home()
+
+    def tearDown(self):
+        self.h.tmp.cleanup()
+
+    def test_rate_limited_then_process_died_needs_attention(self):
+        self.h.add("[A]", [ok("2026-01-10T08:00:00Z"), rate_limit("2026-01-10T09:00:00Z", NOW - 60)],
+                   pid=dead_pid())
+        r = self.h.one()
+        self.assertEqual(r.state, ss.UNKNOWN)
+        self.assertTrue(r.needs_attention)
+        self.assertIn("利用枠の誤り", r.reason)
+
+    def test_busy_then_process_died_needs_attention(self):
+        self.h.add("[A]", [ok("2026-01-10T08:00:00Z"), user("2026-01-10T11:00:00Z")],
+                   status="busy", pid=dead_pid())
+        r = self.h.one()
+        self.assertTrue(r.needs_attention)
+        self.assertIn("応答の途中", r.reason)
+
+    def test_expected_role_without_registry_needs_attention(self):
+        self.assertTrue(self.h.one("b").needs_attention)
+
+    def test_idle_trailing_user_attention_depends_on_age(self):
+        self.h.add("[A]", [ok("2026-01-10T08:00:00Z"), user("2026-01-10T09:00:00Z")])
+        self.h.add("[B]", [ok("2026-01-10T08:00:00Z"), user("2026-01-10T11:50:00Z")])
+        res, _ = self.h.detect(["a", "b"])
+        self.assertEqual([r.needs_attention for r in res], [True, False])
+
+    def test_busy_without_updates_for_long_needs_attention(self):
+        self.h.add("[A]", [ok("2026-01-09T12:00:00Z"), user("2026-01-09T12:00:01Z")],
+                   status="busy", status_ts="2026-01-09T12:00:00Z")
+        r = self.h.one()
+        self.assertEqual(r.state, ss.RUNNING)
+        self.assertTrue(r.needs_attention)
+
+    def test_rate_limit_without_reset_attention_depends_on_age(self):
+        self.h.add("[A]", [ok("2026-01-09T11:00:00Z"), rate_limit("2026-01-09T12:00:00Z", None)])
+        self.h.add("[B]", [ok("2026-01-10T11:00:00Z"), rate_limit("2026-01-10T11:50:00Z", None)])
+        res, _ = self.h.detect(["a", "b"])
+        self.assertEqual([r.needs_attention for r in res], [True, False])
+
+    def test_reset_in_milliseconds_is_treated_as_missing_and_others_survive(self):
+        self.h.add("[A]", [ok("2026-01-10T08:00:00Z"), rate_limit("2026-01-10T11:50:00Z", NOW * 1000)])
+        self.h.add("[B]", [ok("2026-01-10T08:00:00Z")])
+        res, _ = self.h.detect(["a", "b"])
+        self.assertEqual(res[0].state, ss.RATE_LIMITED)
+        self.assertIsNone(res[0].resets_at)
+        self.assertTrue(any("範囲外" in e for e in res[0].evidence))
+        self.assertEqual(res[1].state, ss.IDLE)
+        doc = json.dumps([r.to_dict() for r in res])  # 出力の変換でも落ちない
+        self.assertIn("rate_limited", doc)
+
+    def test_busy_exception_needs_new_record_or_recent_update(self):
+        recs = [ok("2026-01-10T08:00:00Z"), rate_limit("2026-01-10T08:30:00Z", NOW - 3600)]
+        # 登録の更新が誤りの後でも、古く（stale 超え）、誤りの後の記録も無い → 停止のまま
+        self.h.add("[A]", recs, status="busy", status_ts="2026-01-10T09:00:00Z")
+        # 誤りの後に user の記録がある → 再開済み
+        self.h.add("[B]", recs + [user("2026-01-10T09:00:01Z")], status="busy", status_ts="2026-01-10T09:00:00Z")
+        res, _ = self.h.detect(["a", "b"])
+        self.assertEqual([r.state for r in res], [ss.RATE_LIMITED, ss.RUNNING])
+
+    def test_pid_reuse_detected_by_start_time(self):
+        mine = ss._proc_starttime(os.getpid())
+        if mine is None:
+            self.skipTest("/proc が無い")
+        self.h.add("[A]", [ok("2026-01-10T08:00:00Z")], proc_start=mine)
+        self.h.add("[B]", [ok("2026-01-10T08:00:00Z")], proc_start=str(int(mine) + 1))
+        res, _ = self.h.detect(["a", "b"])
+        self.assertEqual(res[0].state, ss.IDLE)
+        self.assertEqual(res[1].state, ss.UNKNOWN)
+        self.assertIn("プロセスが無い", res[1].reason)
+
+    def test_internal_error_isolated_to_one_role(self):
+        self.h.add("[A]", [ok("2026-01-10T08:00:00Z")])
+        self.h.add("[B]", [ok("2026-01-10T08:00:00Z")])
+        orig = ss.classify
+
+        def boom(role, *a, **k):
+            if role == "a":
+                raise RuntimeError("x")
+            return orig(role, *a, **k)
+        ss.classify = boom
+        try:
+            res, _ = self.h.detect(["a", "b"])
+        finally:
+            ss.classify = orig
+        self.assertEqual((res[0].state, res[0].needs_attention), (ss.UNKNOWN, True))
+        self.assertEqual(res[1].state, ss.IDLE)
+
+
 class TailTests(unittest.TestCase):
     def test_tail_expands_until_ok_assistant(self):
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:
@@ -282,6 +380,13 @@ class CliTests(unittest.TestCase):
         out = os.path.join(self.h.root, "out.json")
         self.run_cli("--output", out)
         self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+
+    def test_missing_expected_role_exit_3(self):
+        self.h.add("[C]", [ok("2026-01-10T08:00:00Z")])
+        self.assertEqual(self.run_cli("--roles", "c,b")[0], 3)
+
+    def test_bad_stale_is_usage_error(self):
+        self.assertEqual(self.run_cli("--stale", "soon")[0], 2)
 
     def test_bad_now_is_usage_error(self):
         buf = io.StringIO()

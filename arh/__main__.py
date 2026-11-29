@@ -5,7 +5,7 @@
 
 sessions：役割のセッションの状態（動作中・待機・利用枠で停止・失敗・不明）を JSON で出す。
 読み取りだけ。--output のファイルは 0600 で作る（識別の情報を含みうるため。リポジトリの外に置く）。
-終了の状態：0 = 対応の要るものが無い、3 = 対応の要るもの（失敗・解除の後の未再開・重複）がある、2 = 使い方の誤り。
+終了の状態：0 = 対応の要るものが無い、3 = 対応の要るもの（失敗・不明・解除の後の未再開・停滞・重複）がある、2 = 使い方の誤り。
 """
 
 from __future__ import annotations
@@ -17,6 +17,14 @@ import sys
 import time
 
 from . import sessionstate
+
+
+def _duration(text: str) -> float | None:
+    import re
+    m = re.fullmatch(r"(\d+)(s|min|h|d)", text)
+    if not m:
+        return None
+    return int(m.group(1)) * {"s": 1, "min": 60, "h": 3600, "d": 86400}[m.group(2)]
 
 
 def _load_map(path: str) -> dict[str, dict[str, str]]:
@@ -44,8 +52,12 @@ def cmd_sessions(a: argparse.Namespace) -> int:
         now = t
     roles = [r.strip().lower() for r in a.roles.split(",")] if a.roles else None
     explicit = _load_map(a.map) if a.map else None
+    stale = _duration(a.stale)
+    if stale is None:
+        print("--stale の形が読めない（例 2h、90min）", file=sys.stderr)
+        return 2
     results, errors = sessionstate.detect(os.path.expanduser(a.claude_home), now, roles,
-                                          explicit=explicit)
+                                          explicit=explicit, stale=stale)
     doc = {
         "checked_at": sessionstate._iso(now),
         "source_format": "claude-code local session registry + transcript (internal, unversioned)",
@@ -72,6 +84,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--include-ids", action="store_true", help="セッションの ID と PID を出す（共有しない出力だけに）")
     s.add_argument("--output", help="出力のファイル（0600 で作る）")
     s.add_argument("--now", help="判定の時刻（試験用。ISO 8601）")
+    s.add_argument("--stale", default="2h", help="停滞を要対応にする経過の時間（既定 2h）")
     s.set_defaults(func=cmd_sessions)
     a = p.parse_args(argv)
     try:

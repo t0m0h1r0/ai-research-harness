@@ -53,6 +53,7 @@ class RegistryEntry:
     status_updated_at: float | None  # 秒
     version: str | None
     source: str
+    proc_start: str | None = None  # /proc/<pid>/stat の 22 番目（開始の時刻）。pid の再利用の判別
 
 
 @dataclass
@@ -66,6 +67,7 @@ class Result:
     last_model: str | None = None
     registry_status: str | None = None
     duplicates: int = 0
+    attention: bool = False
     evidence: list[str] = field(default_factory=list)
     session_id: str | None = None
     pid: int | None = None
@@ -92,12 +94,8 @@ class Result:
 
     @property
     def needs_attention(self) -> bool:
-        """人か復帰の仕組みが対応すべき状態か。"""
-        if self.state == FAILED:
-            return True
-        if self.state == RATE_LIMITED and self.reset_passed:
-            return True  # 解除の時刻を過ぎても再開していない（実例の型）
-        return self.duplicates > 0
+        """人か復帰の仕組みが対応すべき状態か（判定は classify と detect が attention に入れる）。"""
+        return self.attention or self.duplicates > 0
 
 
 # ---------------------------------------------------------------- 時刻
@@ -105,7 +103,18 @@ class Result:
 def _iso(t: float | None) -> str | None:
     if t is None:
         return None
-    return _dt.datetime.fromtimestamp(t, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    try:
+        return _dt.datetime.fromtimestamp(t, _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, ValueError, OSError):
+        return None
+
+
+# 秒の UNIX 時刻として受け入れる範囲（2001〜2286 年）。外れた値（ミリ秒など）は「無い」と扱う。
+_EPOCH_MIN, _EPOCH_MAX = 1e9, 1e10
+
+
+def _plausible_epoch(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and _EPOCH_MIN <= v <= _EPOCH_MAX
 
 
 def parse_ts(s: Any) -> float | None:
@@ -144,11 +153,21 @@ def load_registry(claude_home: str) -> tuple[list[RegistryEntry], list[str]]:
             status_updated_at=su / 1000.0 if isinstance(su, (int, float)) else None,
             version=d.get("version") if isinstance(d.get("version"), str) else None,
             source=base,
+            proc_start=str(d["procStart"]) if isinstance(d.get("procStart"), (str, int)) else None,
         ))
     return entries, errors
 
 
-def pid_alive(pid: int | None) -> bool | None:
+def _proc_starttime(pid: int) -> str | None:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
+            return f.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def pid_alive(pid: int | None, proc_start: str | None = None) -> bool | None:
+    """プロセスが生きているか。proc_start があれば開始の時刻も照合し、pid の再利用を「無い」とする。"""
     if pid is None:
         return None
     try:
@@ -156,10 +175,18 @@ def pid_alive(pid: int | None) -> bool | None:
     except ProcessLookupError:
         return False
     except PermissionError:
-        return True
+        pass
     except OSError:
         return None
+    if proc_start is not None:
+        st = _proc_starttime(pid)
+        if st is not None and st != proc_start:
+            return False  # 同じ pid の別のプロセス
     return True
+
+
+def entry_alive(e: RegistryEntry) -> bool | None:
+    return pid_alive(e.pid, e.proc_start)
 
 
 def transcript_path(claude_home: str, entry: RegistryEntry) -> str | None:
@@ -230,7 +257,8 @@ def _is_rate_limit(r: dict) -> bool:
             or r.get("apiErrorType") in _RATE_LIMIT_API_TYPES)
 
 
-def _resets_at(r: dict) -> float | None:
+def _resets_at(r: dict) -> tuple[float | None, bool]:
+    """(解除の時刻 or None, 範囲外の値があったか)。"""
     cands = []
     p = r.get("apiErrorParams")
     if isinstance(p, dict) and isinstance(p.get("rate_limit_info"), dict):
@@ -238,10 +266,30 @@ def _resets_at(r: dict) -> float | None:
     q = r.get("quotaLimits")
     if isinstance(q, dict):
         cands.append(q.get("resetsAt"))
+    bad = False
     for c in cands:
-        if isinstance(c, (int, float)) and c > 0:
-            return float(c)
-    return None
+        if c is None:
+            continue
+        if _plausible_epoch(c):
+            return float(c), bad
+        bad = True
+    return None, bad
+
+
+def describe_last(records: list[dict]) -> str:
+    """最後の状態の短い説明（プロセスが無い場合の理由に使う）。"""
+    if not records:
+        return "記録なし"
+    last_asst = next((r for r in reversed(records) if r.get("type") == "assistant"), None)
+    last = records[-1]
+    if last_asst is not None and _is_api_error(last_asst):
+        if _is_rate_limit(last_asst):
+            t, _ = _resets_at(last_asst)
+            return f"利用枠の誤り（解除の予定 {_iso(t) or '不明'}）"
+        return f"API の誤り（{last_asst.get('error') or '種類不明'}）"
+    if last.get("type") == "user":
+        return f"応答の途中（最後が user の記録 {last.get('timestamp')}）"
+    return f"正常の応答（{last.get('timestamp')}）"
 
 
 def _last_model(records: list[dict]) -> str | None:
@@ -253,44 +301,58 @@ def _last_model(records: list[dict]) -> str | None:
 
 # ---------------------------------------------------------------- 判定
 
+DEFAULT_STALE = 2 * 3600.0
+
+
 def classify(role: str, entry: RegistryEntry | None, records: list[dict] | None,
-             now: float, alive: bool | None, duplicates: int = 0) -> Result:
+             now: float, alive: bool | None, duplicates: int = 0,
+             stale: float = DEFAULT_STALE) -> Result:
     """規則（上から順に適用。docs/verification/session-state.md に同じ表）。
 
-    1 登録が無い                        → 不明
-    2 プロセスが無い                    → 不明（終了したセッション）
-    3 会話の記録が読めない・空          → 不明
-    4 最後の assistant が利用枠の誤り   → 利用枠で停止（ただし登録が busy で、その更新が誤りより後なら 動作中）
-    5 最後の assistant がほかの API の誤り → 失敗（同上の例外）
-    6 登録が busy                       → 動作中
+    1 登録が無い                        → 不明（要対応）
+    2 プロセスが無い（pid の再利用を含む）→ 不明（要対応）。記録があれば最後の状態を理由に書く
+    3 会話の記録が読めない・空          → 不明（要対応）
+    4 最後の assistant が利用枠の誤り   → 利用枠で停止。解除の後、または解除の時刻が無く stale を超えたら要対応
+                                          （例外：登録が busy で、その更新が誤りより後、かつ誤りの後の記録があるか
+                                           更新から stale 以内 → 動作中）
+    5 最後の assistant がほかの API の誤り → 失敗（要対応。4 と同じ例外）
+    6 登録が busy                       → 動作中（最後の記録から stale を超えたら要対応）
     7 登録が idle で、最後の記録が正常に終わった assistant → 待機
-    8 それ以外（idle なのに最後が user の記録、未知の status など） → 不明
+    8 登録が idle で、最後が user の記録 → 不明（最後の記録から stale を超えたら要対応）
+    9 未知の登録の status               → 不明（要対応）
     """
     res = Result(role=role, state=UNKNOWN, reason="", duplicates=duplicates)
     if entry is None:
-        res.reason = "セッションの登録が無い"
+        res.reason, res.attention = "セッションの登録が無い", True
         return res
     res.session_id, res.pid, res.registry_status = entry.session_id, entry.pid, entry.status
-    res.evidence.append(f"登録 {entry.source}: status={entry.status}")
+    res.last_active = entry.status_updated_at
+    res.evidence.append(f"登録 {entry.source}: status={entry.status} version={entry.version}")
     if alive is False:
-        res.reason = "登録のプロセスが無い"
+        res.attention = True
+        res.reason = "登録のプロセスが無い（異常終了か終了）"
+        if records:
+            res.reason += f"。最後の記録：{describe_last(records)}"
+            res.last_model = _last_model(records)
         return res
     if records is None:
-        res.reason = "会話の記録が見つからない・読めない"
+        res.reason, res.attention = "会話の記録が見つからない・読めない", True
         return res
     if not records:
-        res.reason = "会話の記録に user・assistant が無い"
+        res.reason, res.attention = "会話の記録に user・assistant が無い", True
         return res
     res.last_model = _last_model(records)
+    last = records[-1]
+    last_t = parse_ts(last.get("timestamp"))
+    age = (now - last_t) if last_t is not None else None
 
     last_asst_idx = max((i for i, r in enumerate(records) if r.get("type") == "assistant"), default=None)
-    busy_after = lambda t: (entry.status == "busy" and entry.status_updated_at is not None  # noqa: E731
-                            and t is not None and entry.status_updated_at > t)
-
     if last_asst_idx is not None and _is_api_error(records[last_asst_idx]):
         err = records[last_asst_idx]
         err_t = parse_ts(err.get("timestamp"))
-        if busy_after(err_t):
+        su = entry.status_updated_at
+        if (entry.status == "busy" and su is not None and err_t is not None and su > err_t
+                and (last_asst_idx < len(records) - 1 or now - su <= stale)):
             res.state, res.reason = RUNNING, "誤りの後に、登録が busy に更新されている（再開済み）"
             return res
         if _is_rate_limit(err):
@@ -303,18 +365,23 @@ def classify(role: str, entry: RegistryEntry | None, records: list[dict] | None,
                     first_t = parse_ts(r.get("timestamp")) or first_t
             res.state = RATE_LIMITED
             res.stopped_at = first_t
-            res.resets_at = _resets_at(err)
+            res.resets_at, bad = _resets_at(err)
+            if bad:
+                res.evidence.append("解除の時刻の値が範囲外（無いと扱う）")
             res.reset_passed = None if res.resets_at is None else now >= res.resets_at
             if res.resets_at is None:
-                res.reason = "利用枠の誤りが最後（解除の時刻は記録に無い）"
+                long = first_t is not None and now - first_t > stale
+                res.attention = long
+                res.reason = "利用枠の誤りが最後（解除の時刻は記録に無い" + ("、長く続いている）" if long else "）")
             elif res.reset_passed:
+                res.attention = True
                 res.reason = "利用枠の誤りが最後で、解除の時刻を過ぎても再開していない"
             else:
                 res.reason = "利用枠の誤りが最後で、解除の時刻の前"
             res.evidence.append(f"記録 {err.get('timestamp')}: error={err.get('error')} "
                                 f"apiError={err.get('apiError')} status={err.get('apiErrorStatus')}")
             return res
-        res.state = FAILED
+        res.state, res.attention = FAILED, True
         res.stopped_at = err_t
         res.reason = f"API の誤りが最後（{err.get('error') or err.get('apiErrorType') or '種類不明'}）"
         res.evidence.append(f"記録 {err.get('timestamp')}: error={err.get('error')} "
@@ -323,16 +390,19 @@ def classify(role: str, entry: RegistryEntry | None, records: list[dict] | None,
 
     if entry.status == "busy":
         res.state, res.reason = RUNNING, "登録が busy"
+        if age is not None and age > stale:
+            res.attention = True
+            res.reason += f"（最後の記録から {int(age // 60)} 分、更新が無い）"
         return res
-    last = records[-1]
     if entry.status == "idle" and _is_ok_assistant(last):
         res.state, res.reason = IDLE, "登録が idle で、最後の応答が正常"
         res.evidence.append(f"記録 {last.get('timestamp')}: stop_reason={last['message'].get('stop_reason')}")
         return res
     if entry.status == "idle":
         res.reason = f"登録が idle なのに、最後の記録が {last.get('type')}（応答の無い入力の可能性）"
-    else:
-        res.reason = f"未知の登録の status（{entry.status}）"
+        res.attention = age is None or age > stale
+        return res
+    res.reason, res.attention = f"未知の登録の status（{entry.status}）", True
     return res
 
 
@@ -362,28 +432,38 @@ def assign_roles(entries: Iterable[RegistryEntry], name_pattern: str = DEFAULT_N
 
 def detect(claude_home: str, now: float, roles: list[str] | None = None,
            name_pattern: str = DEFAULT_NAME_PATTERN,
-           explicit: dict[str, dict[str, str]] | None = None) -> tuple[list[Result], list[str]]:
+           explicit: dict[str, dict[str, str]] | None = None,
+           stale: float = DEFAULT_STALE) -> tuple[list[Result], list[str]]:
     entries, errors = load_registry(claude_home)
     by_role = assign_roles(entries, name_pattern, explicit)
     wanted = roles if roles is not None else sorted(by_role)
     results = []
     for role in wanted:
-        cands = by_role.get(role, [])
-        # 同じ役割に複数の生きている登録がある = 二重の稼働のおそれ（R-ORC-9）
-        live = [e for e in cands if pid_alive(e.pid) is not False]
-        pool = live or cands
-        entry = max(pool, key=lambda e: e.status_updated_at or 0.0) if pool else None
-        dup = max(0, len(live) - 1)
-        records = None
-        if entry is not None:
-            tp = transcript_path(claude_home, entry)
-            if tp:
-                try:
-                    records = tail_turn_records(tp)
-                except OSError:
-                    records = None
-        res = classify(role, entry, records, now, pid_alive(entry.pid) if entry else None, dup)
-        if dup:
-            res.evidence.append(f"同じ役割の生きている登録が {dup + 1} 件")
-        results.append(res)
+        try:
+            results.append(_detect_one(claude_home, now, role, by_role.get(role, []), stale))
+        except Exception as e:  # 1 つの役割の想定外の値で、ほかの役割の結果を失わない
+            results.append(Result(role=role, state=UNKNOWN, attention=True,
+                                  reason=f"判定の中の想定外の誤り（{type(e).__name__}）"))
     return results, errors
+
+
+def _detect_one(claude_home: str, now: float, role: str, cands: list[RegistryEntry],
+                stale: float) -> Result:
+    # 同じ役割に複数の生きている登録がある = 二重の稼働のおそれ（R-ORC-9）
+    alive = {id(e): entry_alive(e) for e in cands}
+    live = [e for e in cands if alive[id(e)] is not False]
+    pool = live or cands
+    entry = max(pool, key=lambda e: e.status_updated_at or 0.0) if pool else None
+    dup = max(0, len(live) - 1)
+    records = None
+    if entry is not None:
+        tp = transcript_path(claude_home, entry)
+        if tp:
+            try:
+                records = tail_turn_records(tp)
+            except OSError:
+                records = None
+    res = classify(role, entry, records, now, alive[id(entry)] if entry else None, dup, stale)
+    if dup:
+        res.evidence.append(f"同じ役割の生きている登録が {dup + 1} 件")
+    return res
