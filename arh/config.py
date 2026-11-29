@@ -141,6 +141,11 @@ SCHEMA = {
     "dispatch": (True, {
         "interval": F(str, True, _str(DURATION, "期間")),
         "lease_branch": F(str, False),
+        "anomaly_role": F(str, False),                 # ラベルの不整合を直す役割（R-ORC-12）
+        "retry_max": F(int, False),                    # 失敗の後の再試行の上限（既定 3）
+        "retry_backoff": F(str, False, _str(DURATION, "期間")),   # 再試行の最初の間隔（倍々。既定 10min）
+        "resume_after": F(str, False, _str(DURATION, "期間")),    # 未完了の再開の間隔（既定 2h）
+        "doing_stale": F(str, False, _str(DURATION, "期間")),     # 長い status:doing の注意のしきい値（既定 48h）
     }),
     "resources": (True, {
         "cpu_cores_max": F(int, True),
@@ -275,6 +280,9 @@ def validate(d: dict, public: bool = True) -> list[str]:
                 errors.append(f"roles.{r}.queue[{i}].repo: repositories に無い")
         if role.get("gpu") and d["resources"]["gpus"] < 1:
             errors.append(f"roles.{r}.gpu: resources.gpus が 0")
+    ar = d["dispatch"].get("anomaly_role")
+    if ar is not None and ar not in d["roles"]:
+        errors.append("dispatch.anomaly_role: roles に無い")
     for a, audit in d.get("audits", {}).items():
         if audit["role"] not in d["roles"]:
             errors.append(f"audits.{a}.role: roles に無い")

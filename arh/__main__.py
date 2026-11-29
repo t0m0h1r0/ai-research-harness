@@ -3,6 +3,7 @@
   python3 -m arh config-check <profile.toml> [--local local.toml]
   python3 -m arh doctor [--profile <profile.toml>] [--local …] [--json] [--offline]
   python3 -m arh deploy --profile <profile.toml> [--local …] --prefix <dir> [--dry-run]
+  python3 -m arh queue --profile <profile.toml> [--local …] [--no-sessions] [--state FILE]
   python3 -m arh sessions [--claude-home DIR] [--roles a,b] [--map FILE]
                           [--include-ids] [--output FILE] [--now ISO]
 
@@ -21,7 +22,7 @@ import os
 import sys
 import time
 
-from . import config, deploy, doctor, sessionstate
+from . import config, deploy, doctor, queue, sessionstate
 
 
 def _duration(text: str) -> float | None:
@@ -115,6 +116,37 @@ def cmd_doctor(a: argparse.Namespace) -> int:
             print(f"{c.result:8} {c.name:28} {c.detail}")
         print(f"結果：{'合格の前提を満たす' if summ['ok'] else '満たさない'} {summ['counts']}")
     return 0 if summ["ok"] else 1
+def cmd_queue(a: argparse.Namespace) -> int:
+    cfg = config.load(a.profile, a.local)
+    if a.fixture_dir:
+        def fetch(key, url):
+            path = os.path.join(a.fixture_dir, f"{key}.jsonl")
+            if not os.path.exists(path):
+                return queue.RepoRead(False, error="試験のデータが無い")
+            with open(path, encoding="utf-8") as f:
+                return queue.parse_lines(key, f.read())
+    else:
+        fetch = queue.fetch_gh
+    reads = queue.read_all(cfg, fetch)
+    sessions = None
+    if not a.no_sessions:
+        now = time.time()
+        named = {r: {"session_name": v["session_name"]} for r, v in cfg["roles"].items() if "session_name" in v}
+        results, _ = sessionstate.detect(os.path.expanduser(a.claude_home), now, sorted(cfg["roles"]),
+                                         overrides=named or None)
+        sessions = {r.role: r.to_dict() for r in results}
+    state = None
+    if a.state:
+        try:
+            with open(a.state, encoding="utf-8") as f:
+                state = json.load(f)
+        except (OSError, ValueError):
+            state = {"roles": {r: {"last_run": "invalid"} for r in cfg["roles"]}}  # 読めない記録 = 全て不明
+    now = time.time()
+    doc = {"checked_at": sessionstate._iso(now), "dry_run": True,
+           **queue.judge(cfg, reads, sessions, now=now, state=state)}
+    print(json.dumps(doc, ensure_ascii=False, indent=2))
+    return 0
 
 
 def cmd_deploy(a: argparse.Namespace) -> int:
@@ -174,6 +206,15 @@ def main(argv: list[str] | None = None) -> int:
     dp.add_argument("--offline", action="store_true", help="GitHub への問い合わせをしない（認証の確認は MISSING）")
     dp.add_argument("--claude-home", default="~/.claude")
     dp.set_defaults(func=cmd_deploy)
+    q = sub.add_parser("queue", help="GitHub のキューから、役割ごとに起こすべきかを出す（読み取りだけ・dry-run）")
+    q.add_argument("--profile", required=True)
+    q.add_argument("--local")
+    q.add_argument("--no-sessions", action="store_true",
+                   help="セッションの状態を見ない（試験用。全ての役割が不明 = 起こさない）")
+    q.add_argument("--state", help="前回の実行の記録（JSON。読むだけ。無ければ初回として扱う）")
+    q.add_argument("--claude-home", default="~/.claude")
+    q.add_argument("--fixture-dir", help="GitHub の代わりに <repo のキー>.jsonl を読む（試験用）")
+    q.set_defaults(func=cmd_queue)
     a = p.parse_args(argv)
     try:
         return a.func(a)
