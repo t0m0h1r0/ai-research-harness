@@ -145,9 +145,13 @@ def plan(cfg: dict, prefix: str, profile_path: str, local_path: str | None) -> l
     ]
     with open(profile_path, "rb") as f:
         items.append(Item("file", os.path.join(conf, "profile.toml"), 0o644, f.read(), "プロファイルの写し"))
+    # ローカルの上書きの写しは、指定が無くても空のファイルを置く（unit はいつも --local を渡す。C・E の判定 PR #40）。
+    # 判定・役割の利用者が読むので 0644（秘密は入れない：秘密は <config>/secrets/。E の判定 PR #41）
+    local_bytes = b""
     if local_path:
         with open(local_path, "rb") as f:
-            items.append(Item("file", os.path.join(conf, "local.toml"), 0o640, f.read(), "ローカルの上書きの写し"))
+            local_bytes = f.read()
+    items.append(Item("file", os.path.join(conf, "local.toml"), 0o644, local_bytes, "ローカルの上書きの写し（無ければ空）"))
     items.append(Item("file", os.path.join(conf, "project.json"), 0o644, _json_bytes(cfg), "検証済みの設定"))
     for r in sorted(cfg["roles"]):
         role = cfg["roles"][r]
