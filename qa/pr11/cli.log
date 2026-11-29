@@ -1,0 +1,4 @@
+cli [--claude-home <SCRATCH>/no-such] exit 0 : role a wake None session-unknown
+cli [--claude-home <SCRATCH>/nohome] exit 0 : role a wake None session-unknown
+cli [--claude-home <SCRATCH>/nohome --state <SCRATCH>/badstate.json] exit 0 : role a wake None session-unknown
+cli [--claude-home <SCRATCH>/nohome --state <SCRATCH>/no-state.json] exit 0 : role a wake None session-unknown

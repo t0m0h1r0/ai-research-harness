@@ -1,0 +1,9 @@
+timeout, 5 s ago, 1 failure       wake=False retry-wait
+timeout, 3 failures               wake=False retry-limit
+failed, exactly the backoff       wake=True  retry
+completed, resume_after - 1 s     wake=False none
+completed, resume_after exactly   wake=True  unfinished
+only a status:backlog item        wake=False none
+failed (retry due), queue empty   wake=True  retry
+session state not in the list     wake=True  queue-changed
+two priority labels: anomalies 0 | work priority p0

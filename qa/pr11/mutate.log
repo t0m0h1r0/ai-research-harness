@@ -1,0 +1,35 @@
+SURVIVED  backlog is work
+killed    blocked is work
+killed    epic is work
+killed    priority order reversed
+killed    decision/review order swapped
+killed    two owners not structural
+killed    no owner not structural
+SURVIVED  doing stale threshold wrong
+killed    unread repo ignored
+SURVIVED  unchecked sessions ignored
+killed    unknown session ignored
+killed    duplicate sessions ignored
+killed    running session woken
+killed    unknown reset time wakes
+killed    failed session without record woken
+killed    retry limit off by one
+killed    no exponential backoff
+SURVIVED  unknown time: retry anyway
+SURVIVED  timeout not retried/limited
+killed    limit-lifted before reset
+killed    queue-changed with no work
+killed    unfinished immediately after completion
+killed    unfinished without doing
+killed    same anomalies wake repeatedly
+SURVIVED  no-work reasons not cleared
+killed    broken state = first run
+killed    invalid last_run accepted
+killed    unknown end_reason accepted
+killed    negative failure count accepted
+killed    gh failure = empty queue
+killed    unreadable line skipped
+killed    no pagination
+SURVIVED  kind filter ignored
+killed    signature ignores updates
+SURVIVED  (equivalent for small data: no-op control)
