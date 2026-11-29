@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
+from unittest import mock
 
 from arh import job as jb
 
@@ -31,10 +32,17 @@ class Base(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.st = jb.State(os.path.join(self.tmp.name, "state"))
+        self.state = os.path.join(self.tmp.name, "state")
+        self.st = jb.State(self.state, "a")
+        os.makedirs(os.path.join(self.state, "locks"))
+        with open(os.path.join(self.state, "locks", "gpu"), "w"):     # GPU の鍵のファイルはデプロイが作る
+            pass
         self.cwd = os.path.join(self.tmp.name, "work")
         os.makedirs(self.cwd)
         self.procs = []
+        env = mock.patch.dict(os.environ, {jb.DIRECT_ENV: "1"})      # direct は試験の専用
+        env.start()
+        self.addCleanup(env.stop)
 
     def tearDown(self):
         for p in self.procs:
@@ -42,8 +50,9 @@ class Base(unittest.TestCase):
                 os.killpg(p.pid, signal.SIGKILL)
                 p.wait()
 
-    def run_direct(self, cmd, **kw):
-        res = jb.run_job(self.st, cmd, self.cwd, launcher="direct", **kw)
+    def run_direct(self, cmd, st=None, **kw):
+        kw.setdefault("snapshot", False)
+        res = jb.run_job(st or self.st, cmd, self.cwd, launcher="direct", **kw)
         self.procs.append(res["_proc"])
         return res
 
@@ -69,7 +78,7 @@ class RunTests(Base):
         cmd = [PY, "-c", "import time;time.sleep(30)"]
         first = self.run_direct(cmd, label="dup")
         with self.assertRaises(jb.JobError) as cm:
-            jb.run_job(self.st, cmd, self.cwd, label="dup", launcher="direct")
+            jb.run_job(self.st, cmd, self.cwd, label="dup", launcher="direct", snapshot=False)
         self.assertEqual(cm.exception.code, 3)
         os.killpg(first["_proc"].pid, signal.SIGKILL)       # 異常終了
         first["_proc"].wait()
@@ -98,20 +107,20 @@ class RunTests(Base):
                    GIT_CONFIG_GLOBAL="/dev/null")
         subprocess.run(["git", "-C", self.cwd, "add", "a"], check=True, env=env)
         subprocess.run(["git", "-C", self.cwd, "commit", "-qm", "c"], check=True, env=env)
-        k1, m1 = jb.job_key([PY], self.cwd, [])
+        k1, m1 = jb.job_key([PY], self.cwd, [], jb.Source(self.cwd))
         self.assertTrue(m1["commit"])
         self.assertIs(m1["dirty"], False)
         with open(os.path.join(self.cwd, "a"), "w") as f:
             f.write("y")
-        k2, m2 = jb.job_key([PY], self.cwd, [])
+        k2, m2 = jb.job_key([PY], self.cwd, [], jb.Source(self.cwd))
         self.assertIs(m2["dirty"], True)
         self.assertNotEqual(k1, k2)
 
     def test_bad_label_and_empty_command(self):
         with self.assertRaises(jb.JobError):
-            jb.run_job(self.st, [PY], self.cwd, label="Bad Label", launcher="direct")
+            jb.run_job(self.st, [PY], self.cwd, label="Bad Label", launcher="direct", snapshot=False)
         with self.assertRaises(jb.JobError):
-            jb.run_job(self.st, [], self.cwd, launcher="direct")
+            jb.run_job(self.st, [], self.cwd, launcher="direct", snapshot=False)
 
 
 class GpuTests(Base):
@@ -182,8 +191,9 @@ class SystemdLauncherTests(Base):
         return run
 
     def test_systemd_argv(self):
-        res = jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="calc", cpu_quota="200%", mem="4G",
-                         timeout="6h", launcher="systemd", run=self.fake())
+        with mock.patch.dict(os.environ, {"PATH": "/usr/bin:/bin", "CUDA_VISIBLE_DEVICES": "0"}):
+            res = jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="calc", cpu_quota="200%", mem="4G",
+                             timeout="6h", launcher="systemd", run=self.fake(), snapshot=False)
         sr = next(a for a in self.seen if a[0] == "systemd-run")
         self.assertIn("--user", sr)
         self.assertIn(f"--unit={res['id']}", sr)
@@ -191,24 +201,26 @@ class SystemdLauncherTests(Base):
             self.assertIn(prop, sr)
         for v in jb.THREAD_VARS:
             self.assertIn(f"--setenv={v}=1", sr)
+        self.assertIn("--setenv=PATH=/usr/bin:/bin", sr)           # 呼び出し側の環境を明示で渡す（E の Minor 3）
+        self.assertIn("--setenv=CUDA_VISIBLE_DEVICES=0", sr)
         self.assertTrue(jb.UNIT_RE.match(res["id"]))
         tail = sr[sr.index("--") + 1:]
         self.assertEqual(tail[:2], [PY, "-I"])                   # 中身は -I で起動する
 
     def test_systemd_duplicate_and_unknown(self):
         with self.assertRaises(jb.JobError) as cm:
-            jb.run_job(self.st, [PY], self.cwd, launcher="systemd", run=self.fake(active="active"))
+            jb.run_job(self.st, [PY], self.cwd, launcher="systemd", run=self.fake(active="active"), snapshot=False)
         self.assertEqual(cm.exception.code, 3)
 
         def broken(argv, **k):
             raise FileNotFoundError
         with self.assertRaises(jb.JobError) as cm:
-            jb.run_job(self.st, [PY], self.cwd, launcher="systemd", run=broken)
+            jb.run_job(self.st, [PY], self.cwd, launcher="systemd", run=broken, snapshot=False)
         self.assertEqual(cm.exception.code, 2)                   # 確かめられない = 起動しない
 
     def test_launch_failure_recorded(self):
         with self.assertRaises(jb.JobError):
-            res = jb.run_job(self.st, [PY], self.cwd, label="x", launcher="systemd", run=self.fake(rc=1))
+            res = jb.run_job(self.st, [PY], self.cwd, label="x", launcher="systemd", run=self.fake(rc=1), snapshot=False)
         jid = jb.unit_name("x", jb.job_key([PY], self.cwd, [])[0])
         self.assertEqual(self.rec(jid)["end_reason"], "launch-failed")
 
@@ -232,12 +244,162 @@ class ResumeAndCliTests(Base):
         res["_proc"].wait(timeout=10)
         out = io.StringIO()
         with redirect_stdout(out):
-            self.assertEqual(jb.main(["--state", self.st.d, "status"]), 0)
+            self.assertEqual(jb.main(["--state", self.st.d, "--role", "a", "status"]), 0)
         self.assertEqual(json.loads(out.getvalue())["jobs"][0]["end_reason"], "completed")
         secret = "value-" + "x" * 10
         with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as err:
-            self.assertEqual(jb.main(["--state", self.st.d, "stop", "--pid", secret]), 2)
+            self.assertEqual(jb.main(["--state", self.st.d, "--role", "a", "stop", "--pid", secret]), 2)
         self.assertNotIn(secret, err.getvalue())
+
+
+def git_repo(d):
+    env = dict(os.environ, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@users.noreply.github.com",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@users.noreply.github.com", GIT_CONFIG_GLOBAL="/dev/null")
+    subprocess.run(["git", "init", "-q", d], check=True, env=env)
+    return env
+
+
+def write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        f.write(text)
+
+
+class CReviewTests(Base):
+    """C の判定（PR #32、16:58）。"""
+
+    def test_gpu_lock_is_shared_across_roles(self):
+        b = jb.State(self.state, "b")                    # 役割ごとに記録の場所は違うが、GPU の鍵は 1 つ
+        self.assertNotEqual(b.jobs, self.st.jobs)
+        self.assertEqual(b.gpu_lock(), self.st.gpu_lock())
+        a = self.run_direct([PY, "-c", "import time;time.sleep(30)"], label="gpu-a", gpu=True)
+        self.assertTrue(wait_for(lambda: (self.rec(a["id"]) or {}).get("phase") == "running"))
+        x = self.run_direct([PY, "-c", "pass"], st=b, label="gpu-b", gpu=True, gpu_wait=0)
+        x["_proc"].wait(timeout=10)
+        self.assertEqual(jb.read_json(b.rec(x["id"]))["end_reason"], "gpu-busy")
+
+    def test_gpu_lock_read_only_and_missing(self):
+        flags = []                                       # 役割は書けない鍵のファイル：読み取りの開き方で取る
+        real_open = os.open
+
+        def spy(path, fl, *a):
+            if path == self.st.gpu_lock():
+                flags.append(fl)
+            return real_open(path, fl, *a)
+        with mock.patch.object(jb.os, "open", spy):
+            with jb._flock(self.st.gpu_lock(), wait=0):
+                pass
+        self.assertEqual([f & os.O_ACCMODE for f in flags], [os.O_RDONLY])
+        os.unlink(self.st.gpu_lock())
+        with self.assertRaises(jb.JobError):             # 鍵のファイルが無ければ起動しない（作らない）
+            self.run_direct([PY, "-c", "pass"], label="gpu-none", gpu=True)
+
+    def test_systemd_unreachable_is_unknown(self):
+        def run(argv, **k):                              # バスに接続できない：出力が空・終了 1
+            return subprocess.CompletedProcess(argv, 1, "", "Failed to connect to bus")
+        with self.assertRaises(jb.JobError) as cm:
+            jb.run_job(self.st, [PY], self.cwd, launcher="systemd", run=run, snapshot=False)
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_direct_refuses_limits(self):
+        for kw in ({"timeout": "1s"}, {"mem": "1G"}, {"cpu_quota": "50%"}):
+            with self.assertRaises(jb.JobError):
+                jb.run_job(self.st, [PY], self.cwd, launcher="direct", snapshot=False, **kw)
+
+    def test_submitted_record_counts_as_running(self):
+        def run(argv, **k):
+            if argv[:3] == ["systemctl", "--user", "is-active"]:
+                return subprocess.CompletedProcess(argv, 3, "inactive\n", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        jb.run_job(self.st, [PY], self.cwd, label="x", launcher="systemd", run=run, snapshot=False)
+        with self.assertRaises(jb.JobError) as cm:       # 本体が記録を書く前の 2 回目
+            jb.run_job(self.st, [PY], self.cwd, label="x", launcher="systemd", run=run, snapshot=False)
+        self.assertEqual(cm.exception.code, 3)
+        jid = jb.unit_name("x", jb.job_key([PY], self.cwd, [])[0])
+        rec = self.rec(jid)
+        rec["submitted_at"] = jb.iso(time.time() - jb.SUBMIT_GRACE - 10)   # 起動が失われた古い投入は拒まない
+        jb.write_json(self.st.rec(jid), rec)
+        jb.run_job(self.st, [PY], self.cwd, label="x", launcher="systemd", run=run, snapshot=False)
+
+
+class EReviewTests(Base):
+    """E の判定（PR #32、18:44）。"""
+
+    def test_snapshot_runs_submitted_content(self):
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "s.txt"), "v1\n")
+        subprocess.run(["git", "-C", self.cwd, "add", "s.txt"], check=True, env=env)
+        subprocess.run(["git", "-C", self.cwd, "commit", "-qm", "c"], check=True, env=env)
+        write(os.path.join(self.cwd, "s.txt"), "v2\n")           # 未コミットの変更
+        write(os.path.join(self.cwd, "sub", "u.txt"), "u1\n")    # 未追跡のファイル
+        out = os.path.join(self.tmp.name, "out.txt")
+        cmd = ["sh", "-c", f"sleep 1; cat s.txt sub/u.txt > {out}; echo \"$ARH_JOB_ORIGIN\" >> {out}"]
+        res = jb.run_job(self.st, cmd, self.cwd, label="snap", launcher="direct")
+        self.procs.append(res["_proc"])
+        write(os.path.join(self.cwd, "s.txt"), "v3\n")           # 投入の後に作業の場所を書き換える
+        write(os.path.join(self.cwd, "sub", "u.txt"), "u2\n")
+        res["_proc"].wait(timeout=15)
+        with open(out) as f:
+            lines = f.read().splitlines()
+        self.assertEqual(lines[:2], ["v2", "u1"])                 # 投入の時点の内容が動く
+        self.assertEqual(lines[2], os.path.realpath(self.cwd))    # 元の場所は ARH_JOB_ORIGIN で分かる
+        r = self.rec(res["id"])
+        self.assertEqual((r["end_reason"], r["dirty"], r["snapshot"]["untracked"]), ("completed", True, 1))
+        self.assertNotIn(self.cwd, json.dumps(r))                 # 記録にパスを入れない
+        self.assertIn("exe_sha256", r)
+        self.assertIn("env_sha256", r)
+
+    def test_snapshot_required_and_limited(self):
+        with self.assertRaises(jb.JobError):                     # git でない場所は明示が無ければ拒む
+            jb.run_job(self.st, [PY], self.cwd, launcher="direct")
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "a"), "x")
+        subprocess.run(["git", "-C", self.cwd, "add", "a"], check=True, env=env)
+        subprocess.run(["git", "-C", self.cwd, "commit", "-qm", "c"], check=True, env=env)
+        write(os.path.join(self.cwd, "big.dat"), "y" * 5000)
+        with self.assertRaises(jb.JobError):                     # 写しの大きさの上限（大きいファイルを読む前に止める）
+            jb.Source(self.cwd, max_bytes=1000)
+        with self.assertRaises(jb.JobError):
+            jb.run_job(self.st, [PY], self.cwd, launcher="direct", snapshot_max=1000)
+
+    def test_direct_only_for_tests(self):
+        with mock.patch.dict(os.environ, {jb.DIRECT_ENV: ""}):
+            with self.assertRaises(jb.JobError):
+                jb.run_job(self.st, [PY], self.cwd, launcher="direct", snapshot=False)
+
+    def test_unreadable_record_refuses(self):
+        cmd = [PY, "-c", "pass"]
+        jid = jb.unit_name("bad", jb.job_key(cmd, self.cwd, [])[0])
+        os.makedirs(self.st.jobs, exist_ok=True)
+        with open(self.st.rec(jid), "w") as f:
+            f.write("{")
+        with self.assertRaises(jb.JobError) as cm:
+            jb.run_job(self.st, cmd, self.cwd, label="bad", launcher="direct", snapshot=False)
+        self.assertEqual(cm.exception.code, 2)
+
+    def test_resume_uses_same_snapshot_and_refuses_changed_inputs(self):
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "s.txt"), "v1\n")
+        subprocess.run(["git", "-C", self.cwd, "add", "s.txt"], check=True, env=env)
+        subprocess.run(["git", "-C", self.cwd, "commit", "-qm", "c"], check=True, env=env)
+        inp = os.path.join(self.tmp.name, "in.dat")
+        write(inp, "i1")
+        out = os.path.join(self.tmp.name, "out.txt")
+        cmd = ["sh", "-c", f"cat s.txt >> {out}; exit 4"]
+        res = jb.run_job(self.st, cmd, self.cwd, label="re", launcher="direct", inputs=[inp])
+        self.procs.append(res["_proc"])
+        res["_proc"].wait(timeout=10)
+        write(os.path.join(self.cwd, "s.txt"), "v9\n")           # 作業の場所が変わっても
+        r = jb.resume(self.st, res["id"], launcher="direct")
+        self.procs.append(r["_proc"])
+        r["_proc"].wait(timeout=10)
+        with open(out) as f:
+            self.assertEqual(f.read().splitlines(), ["v1", "v1"])  # 同じ写しで動く
+        self.assertEqual(self.rec(res["id"])["resume_count"], 1)
+        write(inp, "i2")
+        with self.assertRaises(jb.JobError) as cm:               # 入力が変われば再開しない
+            jb.resume(self.st, res["id"], launcher="direct")
+        self.assertEqual(cm.exception.code, 3)
 
 
 if __name__ == "__main__":
