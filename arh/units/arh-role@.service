@@ -7,10 +7,10 @@ Description=arh: role %i (one run)
 Type=exec
 User=@ROLE_USER@
 WorkingDirectory=@ROLE_WORKDIR@
-# 本体の出力（stream-json）を journal に。終わり方とモデルの照合は、その起動の ID で journal から読む
-StandardOutput=journal
+# 本体の出力（stream-json）は判定の側のファイルへ（systemd が管理者の権限で開く。out は 0700 で役割は読めない）。
+# journal は使わない：ExecStopPost の時点で行が届いていない・抑制で欠ける（試験用のホストで確認：#23）
+StandardOutput=append:@STATE@/%i/out/stream.jsonl
 StandardError=journal
-LogRateLimitIntervalSec=0
 ExecStartPre=+@PYTHON@ -I @TOOL@/bin/arh role-record start %i --profile @PROFILE@ --local @LOCAL@ --state @STATE@
 # claude の標準エラーは journal に混ぜない。書き先は systemd が役割の利用者の所有で作る場所（%L = /var/log）。
 # %h は system の unit では管理者のホームになるので使わない（試験用のホストで確認：#23）

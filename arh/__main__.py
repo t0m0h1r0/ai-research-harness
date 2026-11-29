@@ -209,7 +209,7 @@ def cmd_role_run(a: argparse.Namespace) -> int:
 
 def cmd_role_record(a: argparse.Namespace) -> int:
     """記録を書く（デプロイの init と、unit の ExecStartPre=+ の start・ExecStopPost=+ の end）。
-    成功のときは何も出さない（journal のその起動の出力に混ぜないため）。"""
+    成功のときは何も出さない（unit の標準出力は本体の出力のファイルなので、それに混ぜないため）。"""
     cfg = config.load(a.profile, a.local)
     if a.role not in cfg["roles"]:
         print("arh: 未知の役割", file=sys.stderr)
@@ -243,7 +243,7 @@ def cmd_role_record(a: argparse.Namespace) -> int:
     code = -1
     if os.environ.get("EXIT_CODE") == "exited" and os.environ.get("EXIT_STATUS", "").isdigit():
         code = int(os.environ["EXIT_STATUS"])
-    lines = dispatch.journal_lines(inv)
+    lines = dispatch.read_stream(paths, a.role)
     dispatch.record_end(cfg, paths, a.role, inv, lines, code, result == "timeout", time.time(), owner)
     return 0
 
@@ -307,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
     rr.add_argument("--local")
     rr.add_argument("--state")
     rr.add_argument("--config-dir")
-    rr.add_argument("--stderr", help="claude の標準エラーを足すファイル（journal に混ぜない。既定は捨てる）")
+    rr.add_argument("--stderr", help="claude の標準エラーを足すファイル（本体の出力に混ぜない。既定は捨てる）")
     rr.set_defaults(func=cmd_role_run)
     rc = sub.add_parser("role-record", help="前回の実行の記録を書く（init：デプロイ、start・end：unit の管理者の権限の段）")
     rc.add_argument("action", choices=["init", "start", "end"])

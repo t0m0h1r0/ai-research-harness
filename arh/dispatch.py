@@ -10,9 +10,11 @@
 - 判定の全体の排他：<state>/locks/dispatch。役割の排他：<state>/locks/role-<r>（鍵のファイルは判定の利用者の所有の 0644。
   flock は読み取りの開き方で取る）。
 - 役割ごとの場所 <state>/<r>/（判定の利用者の所有の 0755。役割の利用者は読むだけ）：
-  record.json（前回の実行の記録）、hold（保留）、pending（判定が渡す起動の理由）、session（会話の続きの ID。役割の利用者の所有の 0600）。
+  record.json（前回の実行の記録）、hold（保留）、pending（判定が渡す起動の理由）、session（会話の続きの ID。役割の利用者の所有の 0600）、
+  out/stream.jsonl（本体の標準出力。unit の StandardOutput=append: で systemd が管理者の権限で開く。out は 0700、役割は読めない）。
 - 記録を書くのは role-record（unit の管理者の権限の段）だけ。本体（役割の権限）は書かない。終わり方とモデルの照合は、
-  本体の出力を systemd の journal（その起動の ID で絞る）から読んで決める。
+  本体の出力のファイル out/stream.jsonl から読んで決める（journal は遅れ・抑制で行が欠けるので使わない。#23 の実機で確認）。
+  出力が不完全（初期化か結果の行が無い）なら、読めない場合と同じく保留にする。
 - 記録が無い場合は、デプロイの直後の初期の記録（role-record init）を除いて不明（起こさない）。
 - 判定の数と報告：<state>/dispatch/（不明の回数 unknown-<r>、報告 notifications.jsonl）。
 - 稼働の権利（世代の番号。M4）は未実装。設定に dispatch.lease_branch があるときは、`--no-lease`（単一のホストの試験であることの明示）が
@@ -111,6 +113,9 @@ class Paths:
 
     def pending(self, r: str) -> str:
         return os.path.join(self.state, r, "pending")
+
+    def stream(self, r: str) -> str:
+        return os.path.join(self.state, r, "out", "stream.jsonl")
 
     def unknown_count(self, r: str) -> str:
         return os.path.join(self.state, "dispatch", f"unknown-{r}")
@@ -249,7 +254,7 @@ def claude_argv(cfg: dict, r: str, config_dir: str, session_id: str | None, prom
 
 
 def _json_records(lines: list[str], res: dict) -> Iterator[dict]:
-    """1 行 1 つの JSON。journal は長い行（既定 48K を超える）を分けるので、読めない行は続く行とつないで読み直す。
+    """1 行 1 つの JSON。読めない行は続く行とつないで読み直す（長い行を分ける運び方への備え。journal は 48K で分ける）。
     最後まで読めない分は読めない行として数える。"""
     buf = ""
     for line in lines:
@@ -330,6 +335,7 @@ def record_init(paths: Paths, r: str, now: float) -> bool:
     """デプロイの直後の初期の記録。既にあれば何もしない（冪等。False）。"""
     if os.path.lexists(paths.role_record(r)):
         return False
+    os.makedirs(os.path.dirname(paths.stream(r)), mode=0o700, exist_ok=True)
     write_json(paths.role_record(r), {"status": "initial", "at": iso(now)}, mode=0o644)
     return True
 
@@ -355,6 +361,12 @@ def record_start(paths: Paths, r: str, invocation: str, now: float) -> dict[str,
     except FileNotFoundError:
         pass
     prev = rec.get("last_run") if isinstance(rec.get("last_run"), dict) else {}
+    out = os.path.dirname(paths.stream(r))     # 本体の出力のファイルを空にする（前回の出力と混ぜない）
+    os.makedirs(out, mode=0o700, exist_ok=True)
+    os.chmod(out, 0o700)
+    fd = os.open(paths.stream(r), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, 0o600)
+    os.close(fd)
     if rec.get("status") == "running":   # 前回が止まった起動
         prev = {**prev, "consecutive_failures": int(prev.get("consecutive_failures", 0)) + 1,
                 "end_reason": "interrupted"}
@@ -378,7 +390,7 @@ def write_session(paths: Paths, r: str, sid: str, owner: tuple[int, int] | None 
 
 def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str] | None, returncode: int,
                timed_out: bool, now: float, owner: tuple[int, int] | None = None) -> dict[str, Any]:
-    """終わった後（unit の ExecStopPost=+）。本体の出力（journal。読めなければ None）から終わり方とモデルを確かめて、
+    """終わった後（unit の ExecStopPost=+）。本体の出力（out/stream.jsonl。読めなければ None）から終わり方とモデルを確かめて、
     記録を書く。不一致・読めない・起動の経路の道具の残りは保留にする。"""
     kind, rec = read_record(paths, r)
     if kind != "ok" or rec.get("status") != "running" or rec.get("invocation") != invocation:
@@ -390,11 +402,14 @@ def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str
     chk = check_stream(lines or [], cfg["roles"][r]["model"])
     end = end_reason_of(chk, returncode, timed_out)
     if lines is None:
-        problems.append("本体の出力（journal）を読めない")
+        problems.append("本体の出力を読めない")
     elif chk["model_mismatch"]:
         problems.append("設定と違うモデルが使われた")
     elif end == "completed" and not chk["model_seen"]:
         problems.append("正常に終わったのに、実際のモデルを読めない")
+    elif chk["init_model"] is None or (chk["result"] is None and not timed_out):
+        # 出力が欠けている：使われたモデルを確かめられない（読めない場合と同じく保留。#23 の実機で見逃した）
+        problems.append("本体の出力が不完全（初期化か結果の行が無い）：モデルを確かめられない")
     if chk["forbidden"]:
         problems.append("起動の経路を増やす道具が残っている")
     if problems:
@@ -413,16 +428,13 @@ def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str
             "models_seen": sorted(x for x in ({chk["init_model"]} | chk["models"] | chk["usage_models"]) if x)}
 
 
-def journal_lines(invocation: str, run: Callable[..., Any] = subprocess.run) -> list[str] | None:
-    """その起動の本体の出力（journal）。読めなければ None。"""
-    if not invocation or not all(c in "0123456789abcdef" for c in invocation):
-        return None
+def read_stream(paths: Paths, r: str) -> list[str] | None:
+    """本体の出力のファイル（unit の StandardOutput=append:）。読めなければ None。"""
     try:
-        p = run(["journalctl", f"_SYSTEMD_INVOCATION_ID={invocation}", "-o", "cat", "--no-pager"],
-                capture_output=True, text=True, timeout=120)
-    except (OSError, subprocess.SubprocessError):
+        with open(paths.stream(r), encoding="utf-8", errors="replace") as f:
+            return f.read().splitlines()
+    except OSError:
         return None
-    return p.stdout.splitlines() if p.returncode == 0 else None
 
 
 def read_session(paths: Paths, r: str) -> str | None:
@@ -440,8 +452,8 @@ def read_reason(paths: Paths, r: str) -> str:
 
 def role_body(cfg: dict, r: str, paths: Paths, config_dir: str, stderr_path: str | None = None,
               run: Callable[..., Any] = subprocess.run) -> int:
-    """unit の本体（役割の権限）：claude を動かすだけ。出力は標準出力（journal）にそのまま流す。記録は書かない。
-    claude の標準エラーは journal に混ぜない（読めない行になるため。役割の手元のファイルへ）。"""
+    """unit の本体（役割の権限）：claude を動かすだけ。出力は標準出力（unit が out/stream.jsonl に向ける）にそのまま流す。
+    記録は書かない。claude の標準エラーは出力に混ぜない（読めない行になるため。--stderr のファイルへ）。"""
     with try_lock(paths.lock(f"role-{r}")) as got:
         if not got:
             print("arh: 同じ役割が既に起動中（二重の起動を拒否）", file=sys.stderr)
@@ -477,7 +489,9 @@ def role_run(cfg: dict, r: str, paths: Paths, config_dir: str, reason: str, sign
             p = run(argv, capture_output=True, text=True, timeout=timeout)
             out, code = p.stdout, p.returncode
         except subprocess.TimeoutExpired as e:
-            out, code, timed_out = (e.stdout or "") if isinstance(e.stdout, str) else "", -1, True
+            raw = e.stdout or ""
+            out = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+            code, timed_out = -1, True
         except OSError:
             out, code = "", -1
         return record_end(cfg, paths, r, invocation, out.splitlines(), code, timed_out, now())

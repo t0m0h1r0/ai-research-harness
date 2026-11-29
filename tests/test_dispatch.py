@@ -26,12 +26,14 @@ with open(log, "a") as f:
     f.write(json.dumps(sys.argv[1:]) + "\\n")
 mode = os.environ.get("FAKE_MODE", "ok")
 model = os.environ.get("FAKE_MODEL") or sys.argv[sys.argv.index("--model") + 1]
-if mode == "sleep":
-    time.sleep(float(os.environ.get("FAKE_SLEEP", "1")))
 tools = ["Read", "Edit"] + (["ScheduleWakeup"] if mode == "tools" else [])
 mcp = [{{"name": "claude-code-remote"}}] if mode == "mcp" else []
+if mode == "hang":
+    time.sleep(float(os.environ.get("FAKE_SLEEP", "1")))
 print(json.dumps({{"type": "system", "subtype": "init", "model": model, "tools": tools, "mcp_servers": mcp,
-                  "session_id": "fake-session"}}))
+                  "session_id": "fake-session"}}), flush=True)
+if mode == "sleep":
+    time.sleep(float(os.environ.get("FAKE_SLEEP", "1")))
 if mode == "limit":
     print(json.dumps({{"type": "rate_limit_event", "rate_limit_info": {{"status": "rejected", "resetsAt": 1768050000}}}}))
     print(json.dumps({{"type": "result", "is_error": True, "modelUsage": {{}}}}))
@@ -264,7 +266,11 @@ class RoleRunTests(Env):
         os.environ["FAKE_MODE"] = "sleep"
         os.environ["FAKE_SLEEP"] = "3"
         res = dp.role_run(self.c, "a", self.paths, "/cfg", "r", "s", timeout=0.5)
-        self.assertEqual(res["end_reason"], "timeout")
+        self.assertEqual((res["end_reason"], res["problems"]), ("timeout", []))
+        os.environ["FAKE_MODE"] = "hang"                 # 何も出さずに時間切れ：モデルを確かめられない = 保留
+        res = dp.role_run(self.c, "b", self.paths, "/cfg", "r", "s", timeout=0.5)
+        self.assertEqual(res["end_reason"], "failed")
+        self.assertTrue(os.path.exists(self.paths.hold("b")))
 
 
 def systemctl(states, seen=None, start_rc=0):
@@ -385,11 +391,11 @@ class RecordTests(Env):
     def test_end_with_unreadable_journal_holds(self):
         dp.record_start(self.paths, "c", "0123abcd", NOW)
         res = dp.record_end(self.c, self.paths, "c", "0123abcd", None, 0, False, NOW)
-        self.assertIn("本体の出力（journal）を読めない", res["problems"])
+        self.assertIn("本体の出力を読めない", res["problems"])
         self.assertTrue(os.path.exists(self.paths.hold("c")))
         self.assertIsNone(dp.read_session(self.paths, "c"))
 
-    def test_journal_split_long_lines_are_rejoined(self):
+    def test_split_long_lines_are_rejoined(self):
         big = json.dumps({"type": "assistant", "message": {"model": "claude-opus-5-5", "content": "x" * 120000}})
         lines = [json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-5", "tools": []})]
         lines += [big[i:i + 48 * 1024] for i in range(0, len(big), 48 * 1024)]
@@ -399,17 +405,29 @@ class RecordTests(Env):
         self.assertTrue(chk["model_seen"])
         self.assertEqual(dp.check_stream(lines[:-1] + ["{broken"], "claude-opus-5-5")["parse_errors"], 1)
 
-    def test_journal_lines_reads_by_invocation_only(self):
-        seen = []
+    def test_stream_file_is_cleared_at_start_and_private(self):
+        out = os.path.dirname(self.paths.stream("a"))
+        self.assertEqual(oct(os.stat(out).st_mode & 0o777), "0o700")          # init が作る（unit が開く前に要る）
+        with open(self.paths.stream("a"), "w") as f:
+            f.write("前回の出力\n")
+        dp.record_start(self.paths, "a", "0123abcd", NOW)
+        self.assertEqual(dp.read_stream(self.paths, "a"), [])                   # 前回の出力と混ぜない
+        self.assertEqual(oct(os.stat(self.paths.stream("a")).st_mode & 0o777), "0o600")
+        os.unlink(self.paths.stream("a"))
+        self.assertIsNone(dp.read_stream(self.paths, "a"))
 
-        def run(argv, **k):
-            seen.append(argv)
-            return subprocess.CompletedProcess(argv, 0, "a\nb\n", "")
-        self.assertEqual(dp.journal_lines("0123abcd", run), ["a", "b"])
-        self.assertEqual(seen[0][:2], ["journalctl", "_SYSTEMD_INVOCATION_ID=0123abcd"])
-        self.assertIsNone(dp.journal_lines("x; rm", run))                 # 16 進でない ID は読まない
-        self.assertIsNone(dp.journal_lines("", run))
-        self.assertIsNone(dp.journal_lines("ab", lambda a, **k: subprocess.CompletedProcess(a, 1, "", "")))
+    def test_incomplete_output_holds_even_when_failed(self):
+        # #23 の実機：出力が欠けて結果の行が無い起動を、保留にせず失敗に数え、設定と違うモデルを見逃した
+        lines, _ = self.out(model="claude-sonnet-5-5")
+        for r, cut in (("a", lines[:1]), ("b", []), ("c", lines[1:])):        # 結果なし・空・初期化なし
+            dp.record_start(self.paths, r, "0123abcd", NOW)
+            res = dp.record_end(self.c, self.paths, r, "0123abcd", cut, 1, False, NOW)
+            self.assertEqual(res["end_reason"], "failed", r)
+            self.assertTrue(os.path.exists(self.paths.hold(r)), r)
+        dp.record_start(self.paths, "d", "0123abcd", NOW)                    # 時間切れは結果の行が無くてよい
+        lines, _ = self.out(model=self.c["roles"]["d"]["model"])
+        res = dp.record_end(self.c, self.paths, "d", "0123abcd", lines[:2], -1, True, NOW)
+        self.assertEqual((res["end_reason"], res["problems"]), ("timeout", []))
 
     def test_body_runs_claude_only_and_writes_no_record(self):
         before = self.record("a")
@@ -438,16 +456,21 @@ class RecordTests(Env):
         lines, _ = self.out()
         env = {"INVOCATION_ID": "0123abcd", "SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"}
         args = ["--profile", PROFILE, "--state", self.paths.state]
-        with mock.patch.dict(os.environ, env), mock.patch.object(dp, "journal_lines", return_value=lines), \
+        def body():          # unit の本体の代わり：StandardOutput=append: のファイルに出力を書く
+            with open(self.paths.stream("a"), "a") as f:
+                f.write("\n".join(lines) + "\n")
+        with mock.patch.dict(os.environ, env), \
                 mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
             self.assertEqual(m.main(["role-record", "start", "a", *args]), 0)
             self.assertEqual(self.record("a")["status"], "running")
+            body()
             self.assertEqual(m.main(["role-record", "end", "a", *args]), 0)
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(self.record("a")["last_run"]["end_reason"], "completed")
-        with mock.patch.dict(os.environ, {**env, "SERVICE_RESULT": "timeout", "EXIT_CODE": "killed"}), \
-                mock.patch.object(dp, "journal_lines", return_value=lines[:1]):
+        with mock.patch.dict(os.environ, {**env, "SERVICE_RESULT": "timeout", "EXIT_CODE": "killed"}):
             m.main(["role-record", "start", "a", *args])
+            with open(self.paths.stream("a"), "a") as f:
+                f.write(lines[0] + "\n")
             m.main(["role-record", "end", "a", *args])
         self.assertEqual(self.record("a")["last_run"]["end_reason"], "timeout")
 
@@ -463,8 +486,8 @@ class UnitTemplateTests(unittest.TestCase):
         self.assertIn("role-run", get("ExecStart")[0])
         for l in get("ExecStartPre") + get("ExecStart") + get("ExecStopPost"):
             self.assertIn(" -I ", l)
-        self.assertEqual(get("StandardOutput"), ["journal"])
-        self.assertEqual(get("LogRateLimitIntervalSec"), ["0"])
+        # 本体の出力は判定の側のファイル（journal は遅れ・抑制で欠ける：#23 の実機）
+        self.assertEqual(get("StandardOutput"), ["append:@STATE@/%i/out/stream.jsonl"])
         self.assertEqual(get("User"), ["@ROLE_USER@"])
         # system の unit の %h は管理者のホーム（#23 の実機で確認）。役割の書き先は LogsDirectory= の下
         self.assertFalse(any("%h" in l for l in lines))
