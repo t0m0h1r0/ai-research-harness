@@ -1,0 +1,3 @@
+dispatch unit runs as arh-orch and passes --local: True
+profile.toml  mode 0o644 uid 0 gid 0 | readable by an unprivileged user: True
+local.toml    mode 0o640 uid 0 gid 0 | readable by an unprivileged user: False
