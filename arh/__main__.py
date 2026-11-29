@@ -219,6 +219,13 @@ def cmd_role_record(a: argparse.Namespace) -> int:
     if a.action == "init":
         dispatch.record_init(paths, a.role, time.time())
         return 0
+    if a.action == "clear-busy":   # 運用者の戻し方（75 が続いて不明になった役割。鍵を持つ物が無いことを確かめてから）
+        try:
+            dispatch.record_clear_busy(paths, a.role)
+        except dispatch.RecordError as e:
+            print(f"arh: {e}", file=sys.stderr)
+            return 1
+        return 0
     if not inv:
         print("arh: 起動の ID（INVOCATION_ID）が無い", file=sys.stderr)
         return 2
@@ -310,7 +317,7 @@ def main(argv: list[str] | None = None) -> int:
     rr.add_argument("--stderr", help="claude の標準エラーを足すファイル（本体の出力に混ぜない。既定は捨てる）")
     rr.set_defaults(func=cmd_role_run)
     rc = sub.add_parser("role-record", help="前回の実行の記録を書く（init：デプロイ、start・end：unit の管理者の権限の段）")
-    rc.add_argument("action", choices=["init", "start", "end"])
+    rc.add_argument("action", choices=["init", "start", "end", "clear-busy"])
     rc.add_argument("role")
     rc.add_argument("--profile", required=True)
     rc.add_argument("--local")

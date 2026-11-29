@@ -66,6 +66,12 @@ def reads(*items, ok=True):
             "harness": q.RepoRead(True, [])}
 
 
+def make_locks(paths, roles):
+    os.makedirs(paths.lock(""), exist_ok=True)
+    for name in ["dispatch", "gpu"] + [f"role-{r}" for r in roles]:
+        open(paths.lock(name), "a").close()
+
+
 class Env(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -88,6 +94,7 @@ class Env(unittest.TestCase):
             f.write(b"/sbin/init\0")
         for r in self.c["roles"]:          # デプロイの直後の初期の記録
             dp.record_init(self.paths, r, NOW)
+        make_locks(self.paths, self.c["roles"])   # 鍵のファイルはデプロイが作る（判定は作らない）
 
     def calls(self):
         if not os.path.exists(self.log):
@@ -157,6 +164,8 @@ class DispatchTests(Env):
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.record("a")["status"], "initial")
         self.assertFalse(os.path.exists(self.paths.notifications()))
+        os.unlink(self.paths.lock("dispatch"))
+        self.run_dispatch(reads(it(1, "owner:a", "status:ready")), dry_run=True)
         self.assertFalse(os.path.exists(self.paths.lock("dispatch")))   # 判定の鍵のファイルも作らない（#23 の段 11）
         before = sorted(os.path.join(d, f) for d, _, fs in os.walk(self.paths.state) for f in fs)
         self.run_dispatch(reads(it(1, "owner:a", "status:ready")), dry_run=True)
@@ -191,10 +200,15 @@ class RoleRunTests(Env):
             out["first"] = dp.role_run(self.c, "a", self.paths, "/cfg", "r", "s")
         t = threading.Thread(target=first)
         t.start()
-        for _ in range(50):
+        held = False
+        for _ in range(200):                    # 負荷の高い計算機でも 1 つ目が鍵を取るまで待つ（最大 10 秒）
             if dp.lock_held(self.paths.lock("role-a")):
+                held = True
                 break
             threading.Event().wait(0.05)
+        if not held:
+            t.join()
+        self.assertTrue(held, f"1 つ目が鍵を取らなかった：{out.get('first')}")
         second = dp.role_run(self.c, "a", self.paths, "/cfg", "r", "s")
         t.join()
         self.assertFalse(second["started"])
@@ -344,12 +358,14 @@ class CReviewTests(Env):
         dp.record_start(self.paths, "a", "0123abcd", NOW)
         res = dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
         self.assertFalse(res["started"])
-        self.assertEqual(self.record("a"), before)
+        strip = lambda d: {k: v for k, v in d.items() if k not in ("busy_count", "busy_at")}   # 75 の回数と時刻は数える
+        self.assertEqual(strip(self.record("a")), before)
         self.assertFalse(os.path.exists(self.paths.hold("a")))
-        for _ in range(4):                                       # 何度あっても失敗の回数を使わない
+        for _ in range(4):                                       # 何度あっても失敗の回数を使わない・保留にしない
             dp.record_start(self.paths, "a", "0123abcd", NOW)
             dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
-        self.assertEqual(self.record("a"), before)
+        self.assertEqual(strip(self.record("a")), before)
+        self.assertFalse(os.path.exists(self.paths.hold("a")))
         dp.record_start(self.paths, "a", "0123abcd", NOW)        # 75 でも出力があれば通常の扱い（保留）
         res = dp.record_end(self.c, self.paths, "a", "0123abcd", ["x"], dp.LOCK_BUSY, False, NOW)
         self.assertTrue(res["started"])
@@ -577,6 +593,109 @@ class RemainderTests(Env):
                 dp.write_json(target, {"status": "x"})
         with open(victim) as f:
             self.assertEqual(f.read(), "大事な中身\n")
+class LockProbeTests(Env):
+    """C・E の判定（PR #39）：/proc/locks に出ない保持も検出する（一瞬取って確かめる）。本体は鍵を待つ。"""
+
+    def test_shell_fd_lock_is_seen_as_held(self):
+        import shutil
+        if not shutil.which("flock"):
+            self.skipTest("flock の命令が無い")
+        p = self.paths.lock("role-a")
+        sh = subprocess.Popen(["bash", "-c", f"exec 9<{p}; flock -n 9 || exit 3; echo held; sleep 30"],
+                              stdout=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: (sh.kill(), sh.wait()))
+        self.assertEqual(sh.stdout.readline().strip(), "held")
+        self.assertTrue(dp.lock_held(p))                       # シェルの記述子に残った保持も見える
+        rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")))
+        self.assertEqual(next(j for j in rep["judge"] if j["role"] == "a")["reason_kind"], "running")
+        self.assertEqual(self.calls(), [])
+
+    def test_body_waits_briefly_for_the_probe(self):
+        p = self.paths.lock("role-a")
+        done = threading.Event()
+
+        def probe():                                            # 判定が確かめるために鍵を短く持つ
+            with dp.try_lock(p) as got:
+                self.assertTrue(got)
+                done.set()
+                threading.Event().wait(0.3)
+        t = threading.Thread(target=probe)
+        t.start()
+        done.wait(5)
+        rc = dp.role_body(self.c, "a", self.paths, "/cfg")      # 本体は待って取る（75 にならない）
+        t.join()
+        self.assertEqual(rc, 0)
+
+    def test_busy_unknown_recovers_after_time_or_clear(self):
+        for _ in range(dp.BUSY_REPORT_AFTER):                  # 一時の衝突で 75 が 3 回続いた
+            dp.record_start(self.paths, "a", "0123abcd", NOW)
+            dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
+        rd = reads(it(1, "owner:a", "status:ready"))
+        rep = self.run_dispatch(rd, now=NOW + 60)
+        self.assertEqual(next(j for j in rep["judge"] if j["role"] == "a")["reason_kind"], "session-unknown")
+        rep = self.run_dispatch(rd, now=NOW + dp.BUSY_RETRY_AFTER + 60)   # 鍵が空いたまま時間がたてば起こす
+        self.assertEqual([x["role"] for x in rep["launched"]], ["a"])
+        self.assertNotIn("busy_count", self.record("a"))       # 通常の終わりで数え直す
+        for _ in range(dp.BUSY_REPORT_AFTER):
+            dp.record_start(self.paths, "a", "0123abcd", NOW)
+            dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
+        with dp.try_lock(self.paths.lock("role-a")) as got:   # 鍵が使われている間は、時間がたっても動作中
+            self.assertTrue(got)
+            st, sess = dp.build_state(self.paths, ["a"], now=NOW + dp.BUSY_RETRY_AFTER + 60)
+            self.assertEqual(sess["a"]["state"], "running")
+        from arh import __main__ as m                          # 運用者の戻し方
+        args = ["--profile", PROFILE, "--state", self.paths.state]
+        self.assertEqual(m.main(["role-record", "clear-busy", "a", *args]), 0)
+        self.assertNotIn("busy_count", self.record("a"))
+        st, sess = dp.build_state(self.paths, ["a"], now=NOW + 60)
+        self.assertEqual(sess["a"]["state"], "idle")
+
+    def test_repeated_busy_exits_become_unknown(self):
+        before = self.record("a")
+        for k in range(dp.BUSY_REPORT_AFTER):
+            dp.record_start(self.paths, "a", "0123abcd", NOW)
+            dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
+            self.assertEqual(self.record("a")["busy_count"], k + 1)
+        self.assertEqual({k: v for k, v in self.record("a").items() if k not in ("busy_count", "busy_at")}, before)
+        st, sess = dp.build_state(self.paths, ["a"], now=NOW)
+        self.assertEqual(sess["a"], {"state": "unknown"})       # 見えない保持がある：起こさない（3 周で報告）
+        dp.record_start(self.paths, "a", "0123abcd", NOW)        # 通常の終わりで数え直す
+        lines = [json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-5", "tools": [],
+                             "mcp_servers": []}),
+                 json.dumps({"type": "assistant", "message": {"model": "claude-opus-5-5"}}),
+                 json.dumps({"type": "result", "is_error": False, "modelUsage": {"claude-opus-5-5": {}}})]
+        dp.record_end(self.c, self.paths, "a", "0123abcd", lines, 0, False, NOW)
+        self.assertNotIn("busy_count", self.record("a"))
+
+
+class LockFileTests(Env):
+    """#37：判定・本体は鍵のファイルを作らない。無ければ止めて報告の形にする。"""
+
+    def test_missing_dispatch_lock_refuses(self):
+        os.unlink(self.paths.lock("dispatch"))
+        rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")))
+        self.assertIn("判定の鍵のファイルが無い", rep["refused"])
+        self.assertFalse(os.path.exists(self.paths.lock("dispatch")))       # 作らない
+        rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")), dry_run=True)
+        self.assertNotIn("refused", rep)                                     # dry-run は判定だけ出す
+
+    def test_missing_role_lock_is_unknown_and_reported(self):
+        os.unlink(self.paths.lock("role-a"))
+        for _ in range(3):
+            rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")))
+        self.assertEqual(rep["launched"], [])
+        self.assertEqual(next(j for j in rep["judge"] if j["role"] == "a")["reason_kind"], "session-unknown")
+        self.assertTrue(any(n["role"] == "a" and "不明が 3 回" in n["problem"] for n in rep["notifications"]))
+        self.assertFalse(os.path.exists(self.paths.lock("role-a")))
+        seen = []                                   # systemd の起動でも unit を起こさない（unit は止まっている）
+        rep = dp.dispatch(self.c, self.paths, "/cfg", reads(it(1, "owner:a", "status:ready")), NOW,
+                          launcher="systemd", no_lease=True, run=systemctl({"a": "inactive"}, seen),
+                          proc_root=self.fake_proc)
+        self.assertEqual(rep["launched"], [])
+        self.assertFalse(any(x[1] == "start" for x in seen))
+        self.assertEqual(dp.role_body(self.c, "a", self.paths, "/cfg"), 2)
+        self.assertFalse(dp.role_run(self.c, "a", self.paths, "/cfg", "r", "s")["started"])
+        self.assertEqual(self.calls(), [])
 
 
 class SystemdLauncherTests(Env):
