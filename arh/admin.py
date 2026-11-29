@@ -257,7 +257,12 @@ def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr
     except OSError:
         bad.append(f"解釈系 {exe}：無い")
     bad += [f"解釈系の上の階層 {x}" for x in _parents_real(exe, uid)]
-    for d in _interp_dirs(exe):   # 標準ライブラリと site-packages（.pth は root の実行に入る。E の判定 PR #43 の Minor 1）
+    dirs = _interp_dirs(exe)
+    if not dirs:   # 版を割り出せない解釈系は、標準ライブラリと site-packages を確かめられない：使わない（E の判定 PR #44 の Minor 2）
+        bad.append(f"解釈系 {exe}：版の番号を割り出せない（python3.N の実体を指定する）")
+    else:
+        bad += _stdlib_bad(dirs[0], uid)
+    for d in dirs:   # 標準ライブラリと site-packages（.pth は root の実行に入る。E の判定 PR #43 の Minor 1）
         try:
             ds = os.lstat(d)
         except OSError:
@@ -283,6 +288,34 @@ def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr
 def real_python(python: str) -> str:
     """unit に書く解釈系：実体の絶対パス。"""
     return os.path.realpath(python)
+
+
+def _stdlib_bad(top: str, uid: int) -> list[str]:
+    """標準ライブラリの木（site-packages・dist-packages の下を除く）の全ての物が root の所有で書けないこと。
+    リンク（Debian の sitecustomize.py → /etc/… など）は、リンク先とその場所を確かめる（E の判定 PR #44 の Minor 2）。"""
+    bad = []
+    if not os.path.isdir(top):
+        return [f"解釈系の標準ライブラリ {top}：無い"]
+    for d, dirs, files in os.walk(top, followlinks=False):
+        dirs[:] = [x for x in dirs if x not in ("site-packages", "dist-packages")]
+        for n in [""] + dirs + files:
+            p = os.path.join(d, n) if n else d
+            try:
+                s_ = os.lstat(p)
+                if stat.S_ISLNK(s_.st_mode):
+                    t = os.path.realpath(p)
+                    s_ = os.stat(t)
+                    ps = os.stat(os.path.dirname(t))
+                    if ps.st_uid != uid or ps.st_mode & 0o022:
+                        bad.append(f"解釈系の標準ライブラリの {os.path.relpath(p, top)}：リンク先の場所が書ける")
+            except OSError:
+                bad.append(f"解釈系の標準ライブラリの {os.path.relpath(p, top)}：確かめられない")
+                continue
+            if s_.st_uid != uid or s_.st_mode & 0o022:
+                bad.append(f"解釈系の標準ライブラリの {os.path.relpath(p, top)}：root の所有でない、または書ける")
+            if len(bad) >= 5:
+                return bad + ["解釈系の標準ライブラリ：ほかにもある（最初の 5 件だけ）"]
+    return bad
 
 
 def _interp_dirs(exe: str) -> list[str]:

@@ -265,7 +265,8 @@ class AdminTests(unittest.TestCase):
 
     def test_python_link_chain_is_resolved_to_the_real_path(self):
         # C・E の判定（PR #40 の軽微・Minor 1）：root の場所のリンク → 書ける場所のリンク → 実体
-        real = self.py_at(os.path.join(self.tmp.name, "rootbin"))
+        real = self.py_at(os.path.join(self.tmp.name, "rootpy", "bin"), "python3.13")   # 版の番号のある実体
+        os.makedirs(os.path.join(self.tmp.name, "rootpy", "lib", "python3.13"))         # その標準ライブラリ
         w = os.path.join(self.tmp.name, "w")
         os.makedirs(w)
         os.chmod(w, 0o777)
@@ -335,6 +336,40 @@ class AdminTests(unittest.TestCase):
         rep, st = self.trust(os.path.join(v, "bin", "python3"))
         self.assertEqual(st["status"], "failed")
         self.assertTrue(any("仮想環境の python" in x for x in st["problems"]))
+
+    def test_python_without_version_refused(self):
+        real = self.py_at(os.path.join(self.tmp.name, "nover", "bin"), "python3")   # 版の番号の無い実体
+        rep, st = self.trust(real)
+        self.assertEqual(st["status"], "failed")
+        self.assertTrue(any("版の番号" in x for x in st["problems"]))
+
+    def test_python_stdlib_file_writable_refused(self):
+        prefix = os.path.join(self.tmp.name, "py313")
+        real = self.py_at(os.path.join(prefix, "bin"), "python3.13")
+        lib = os.path.join(prefix, "lib", "python3.13")
+        os.makedirs(lib)
+        with open(os.path.join(lib, "os.py"), "w") as f:
+            f.write("# stdlib\n")
+        os.chmod(os.path.join(lib, "os.py"), 0o666)                    # 標準ライブラリのファイルを誰でも書ける
+        rep, st = self.trust(real)
+        self.assertTrue(any("標準ライブラリの os.py" in x for x in st["problems"]))
+        os.chmod(os.path.join(lib, "os.py"), 0o644)
+        w = os.path.join(self.tmp.name, "wdir")
+        os.makedirs(w)
+        os.chmod(w, 0o777)
+        with open(os.path.join(w, "sc.py"), "w") as f:
+            f.write("")
+        os.symlink(os.path.join(w, "sc.py"), os.path.join(lib, "sitecustomize.py"))   # 書ける場所へのリンク
+        rep, st = self.trust(real)
+        self.assertTrue(any("リンク先の場所が書ける" in x for x in st["problems"]))
+
+    def test_writable_parent_of_deploy_root_refused(self):
+        self.admin()
+        parent = self.p(os.path.dirname(self.c["deploy"]["root"]))
+        os.chmod(parent, 0o777)
+        rep = self.admin()
+        st = next(s for s in rep["stages"] if s["stage"] == "ownership")
+        self.assertEqual(st["status"], "failed")
 
     def test_uid0_alias_refused(self):
         self.sys.users["arh-b"] = User("arh-b", 0)
