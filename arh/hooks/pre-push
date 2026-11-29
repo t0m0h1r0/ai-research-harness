@@ -11,10 +11,13 @@ ARH_LEAKCHECK="${ARH_LEAKCHECK:-$ARH_TOOL/arh/leakcheck.py}"
 fail() { printf '{"mode": "pre-push", "error": "%s"}\n' "$1" >&2; exit 2; }
 [ -r "$ARH_LEAKCHECK" ] || fail "漏えいの検査の道具が見つからない（検査できない）"
 [ -r "$ARH_TOOL_LOCAL/leak-local.toml" ] || fail "禁止の値の一覧が無い（検査できない）"
-if [ -r "$ARH_TOOL_LOCAL/pin" ]; then
-  pin=$(cat "$ARH_TOOL_LOCAL/pin")
-  head=$(git -C "$ARH_TOOL" rev-parse HEAD 2>/dev/null) || fail "道具の版を確かめられない"
-  [ "$head" = "$pin" ] || fail "道具の版が固定のコミットと違う"
-  [ -z "$(git -C "$ARH_TOOL" status --porcelain 2>/dev/null)" ] || fail "道具に変更がある（固定の版のままでない）"
-fi
+[ -r "$ARH_TOOL_LOCAL/pin" ] || fail "道具の固定のコミット（pin）が無い（検査できない）"
+# 道具の照合は、git がフックに渡す環境の変数（push する側のリポジトリを指す）を外して行う（linked worktree でも正しく読む）
+tgit() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_COMMON_DIR -u GIT_OBJECT_DIRECTORY \
+             -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_PREFIX git -C "$ARH_TOOL" "$@"; }
+pin=$(cat "$ARH_TOOL_LOCAL/pin")
+head=$(tgit rev-parse HEAD 2>/dev/null) || fail "道具の版を確かめられない"
+[ -n "$pin" ] && [ "$head" = "$pin" ] || fail "道具の版が固定のコミットと違う"
+st=$(tgit status --porcelain 2>/dev/null) || fail "道具の状態を確かめられない"
+[ -z "$st" ] || fail "道具に変更がある（固定の版のままでない）"
 exec python3 -I "$ARH_LEAKCHECK" --local "$ARH_TOOL_LOCAL/leak-local.toml" --repo "$(git rev-parse --show-toplevel)" pre-push
