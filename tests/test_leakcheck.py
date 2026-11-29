@@ -764,6 +764,40 @@ class HookPinTests(unittest.TestCase):
         shutil.rmtree(os.path.join(self.tool_repo.dir, ".git"))       # 道具が git でない = 状態を確かめられない
         self.assertEqual(self.hook().returncode, 2)
 
+    def test_tool_status_failure_alone_stops(self):
+        """E の判定（PR #29 の Minor 3）：版は読めるが git status だけが失敗する（index の破損）場合も止める。"""
+        with open(os.path.join(self.tool_repo.dir, ".git", "index"), "wb") as f:
+            f.write(b"DIRC broken index")
+        self.assertEqual(self.tool_repo.git("rev-parse", "HEAD").strip(), self.pin)   # 版の照合は通る
+        r = subprocess.run(["git", "-C", self.tool_repo.dir, "status", "--porcelain"], capture_output=True)
+        self.assertNotEqual(r.returncode, 0)                                      # status だけが失敗する
+        p = self.hook()
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("状態を確かめられない", p.stderr)
+
+    def _adoption_line(self):
+        doc = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(lk.__file__))),
+                           "docs", "adoption-current-host.md")
+        with open(doc, encoding="utf-8") as f:
+            text = f.read()
+        sec = text[text.index("## 3."):text.index("## 4.")]
+        line = sec.split("```sh\n", 1)[1].split("\n```", 1)[0]
+        return line.replace("/opt/arh-tool/", self.tool_repo.dir + "/")
+
+    def test_adoption_line_refuses_core_hooks_path(self):
+        """E の判定（PR #29 の Minor 1）：core.hooksPath があるクローンには入れずに止める（文書の 1 行そのものを流す）。"""
+        line = self._adoption_line()
+        env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null")
+        self.target.git("config", "core.hooksPath", os.path.join(self.tmp.name, "elsewhere"))
+        p = subprocess.run(["sh", "-c", line], cwd=self.target.dir, capture_output=True, text=True, env=env)
+        self.assertIn("core.hooksPath", p.stdout)
+        hook = os.path.join(self.target.dir, ".git", "hooks", "pre-push")
+        self.assertFalse(os.path.exists(hook))
+        self.target.git("config", "--unset", "core.hooksPath")
+        p = subprocess.run(["sh", "-c", line], cwd=self.target.dir, capture_output=True, text=True, env=env)
+        self.assertIn("入れた", p.stdout)
+        self.assertTrue(os.access(hook, os.X_OK))
+
     def test_real_push_from_linked_worktree(self):
         """E の判定（PR #29）：linked worktree からの清潔な push が通り、汚れた push は止まる。"""
         import shutil
