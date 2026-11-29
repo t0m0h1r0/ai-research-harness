@@ -541,6 +541,13 @@ class Review2Tests(Base):
                 with self.assertRaises(jb.JobError):
                     jb.run_job(self.st, cmd, self.cwd, label=f"w{k}", launcher="direct")
         self.assertEqual(jb.interpreters(["env", "A=1", "python3", "x"], self.cwd), ["python3"])
+        self.assertEqual(jb.interpreters(["env", "-S", f"A=1 {py} c.py"], self.cwd), [py])          # env -S の中も
+        venv = os.path.dirname(os.path.dirname(py))
+        for k, cmd in enumerate((["sh", "-c", "echo hi"], ["env", "-S", "sh -c true"], ["make"])):
+            # 有効化した仮想環境は、コマンドの形によらず確かめる（C の判定 PR #42 の後退の再現）
+            with self.subTest(cmd=cmd), mock.patch.dict(os.environ, {"VIRTUAL_ENV": venv}):
+                with self.assertRaises(jb.JobError):
+                    jb.run_job(self.st, cmd, self.cwd, label=f"v{k}", launcher="direct")
         self.assertEqual(jb.interpreters(["sh", "-c", "echo hi"], self.cwd), [])
 
     def test_fresh_refused_midway_restores_previous(self):

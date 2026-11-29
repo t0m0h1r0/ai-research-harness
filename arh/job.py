@@ -315,8 +315,18 @@ def interpreters(argv: list[str], cwd: str) -> list[str]:
         if base == "env":
             i = 1
             while i < len(rest) and (rest[i].startswith("-") or "=" in rest[i]):
-                i += 2 if rest[i] in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string") else 1
-            rest = rest[i:]
+                if rest[i] in ("-S", "--split-string") and i + 1 < len(rest):
+                    # 文字列を語に分けて、その中を続けて調べる（C の判定 PR #42）
+                    try:
+                        words = shlex.split(rest[i + 1])
+                    except ValueError:
+                        words = rest[i + 1].split()
+                    rest = ["env"] + words + rest[i + 2:]     # 変数の代入などを、続けて env として読む
+                    i = None
+                    break
+                i += 2 if rest[i] in ("-u", "--unset", "-C", "--chdir") else 1
+            if i is not None:
+                rest = rest[i:]
             continue
         if base in SHELLS and "-c" in rest[1:]:
             i = rest.index("-c")
@@ -512,7 +522,10 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
     # 解釈系（argv[0]）は環境であってソースでない：相対のパスは作業の場所から解いて調べる（C の軽微。cwd="/" で黙って空にならない）
     a0 = argv[0]
     abs0 = os.path.abspath(os.path.join(cwd, a0)) if ("/" in a0 and not os.path.isabs(a0)) else a0
-    live = sum(src.editable_installs(env, [c]) for c in interpreters(argv, cwd)) if src else 0
+    # 有効化した仮想環境（VIRTUAL_ENV）は、コマンドの形（sh -c・env -S など）によらず毎回確かめる（C の判定 PR #42：後退の直し）。
+    # 加えて、コマンドの中から見つけた解釈系の候補を 1 つずつ確かめる
+    live = (src.editable_installs(env, None) + sum(src.editable_installs(env, [c]) for c in interpreters(argv, cwd))
+            if src else 0)
     if live and not allow_live_source:
         raise JobError("仮想環境の editable install が作業のツリーを指している（写しでなく作業のツリーのコードが動く）。"
                        "そのまま動かすなら --allow-live-source を明示（記録に残る）")
