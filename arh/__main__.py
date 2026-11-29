@@ -1,5 +1,6 @@
 """arh：ai-research-harness の操作の入口（標準ライブラリだけ）。
 
+  python3 -m arh config-check <profile.toml> [--local local.toml]
   python3 -m arh sessions [--claude-home DIR] [--roles a,b] [--map FILE]
                           [--include-ids] [--output FILE] [--now ISO]
 
@@ -18,7 +19,7 @@ import os
 import sys
 import time
 
-from . import sessionstate
+from . import config, sessionstate
 
 
 def _duration(text: str) -> float | None:
@@ -54,12 +55,18 @@ def cmd_sessions(a: argparse.Namespace) -> int:
         now = t
     roles = [r.strip().lower() for r in a.roles.split(",")] if a.roles else None
     explicit = _load_map(a.map) if a.map else None
+    named = None
     stale = _duration(a.stale)
     if stale is None:
         print("--stale の形が読めない（例 2h、90min）", file=sys.stderr)
         return 2
+    if a.profile:
+        cfg = config.load(a.profile, a.local)
+        roles = roles or sorted(cfg["roles"])
+        named = {r: {"session_name": v["session_name"]} for r, v in cfg["roles"].items() if "session_name" in v}
     results, errors = sessionstate.detect(os.path.expanduser(a.claude_home), now, roles,
-                                          explicit=explicit, stale=stale)
+                                          explicit=explicit, stale=stale,
+                                          overrides=named if explicit is None else None)
     problems = list(errors)
     if not results:
         problems.append("役割が 1 つも見つからない（--roles か --map で期待する役割を指定する）")
@@ -83,21 +90,43 @@ def cmd_sessions(a: argparse.Namespace) -> int:
     return 3 if doc["needs_attention"] else 0
 
 
+def cmd_config_check(a: argparse.Namespace) -> int:
+    try:
+        d = config.load(a.profile, a.local)
+    except config.ConfigError as e:
+        for line in e.errors:
+            print(f"誤り: {line}", file=sys.stderr)
+        return 1
+    for k in config.unpinned(d):
+        print(f"未固定: {k}")
+    print(f"正しい: 役割 {', '.join(sorted(d['roles']))}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="arh")
     sub = p.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("sessions", help="役割のセッションの状態（読み取りだけ）")
     s.add_argument("--claude-home", default="~/.claude")
     s.add_argument("--roles", help="対象の役割（例 a,c,e）。省略時は見つかった全て")
+    s.add_argument("--profile", help="設定のプロファイル（役割の一覧と session_name を読む）")
+    s.add_argument("--local", help="プロファイルに重ねるローカルの上書き")
     s.add_argument("--map", help="役割とセッションの対応の TOML（[roles.<r>] session_name か session_id）")
     s.add_argument("--include-ids", action="store_true", help="セッションの ID と PID を出す（共有しない出力だけに）")
     s.add_argument("--output", help="出力のファイル（0600 で作る）")
     s.add_argument("--now", help="判定の時刻（試験用。ISO 8601）")
     s.add_argument("--stale", default="2h", help="停滞を要対応にする経過の時間（既定 2h）")
     s.set_defaults(func=cmd_sessions)
+    c = sub.add_parser("config-check", help="設定（プロファイル＋ローカルの上書き）の検証")
+    c.add_argument("profile")
+    c.add_argument("--local", help="ローカルの上書き（リポジトリの外）")
+    c.set_defaults(func=cmd_config_check)
     a = p.parse_args(argv)
     try:
         return a.func(a)
+    except config.ConfigError as e:
+        print("arh: 設定の誤り\n" + str(e), file=sys.stderr)
+        return 2
     except (OSError, ValueError) as e:
         print(f"arh: {e}", file=sys.stderr)
         return 2

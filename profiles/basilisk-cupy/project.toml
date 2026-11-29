@@ -1,0 +1,182 @@
+# basilisk-cupy のプロファイル（#6。形式は arh/config.py の SCHEMA、説明は docs/config.md）
+# public：一般化した値だけ。ホストの実際の値は、リポジトリの外のローカルの上書き（local.toml）に書く。
+# 役割の責務の文章は持たない。正本は研究のリポジトリの docs/operations.md（R-CFG-6）。
+# 役割のモデルの構成は、正本の 2 節「モデルの構成」と一致させる（検査は今後の arh doctor）。
+
+schema_version = 1
+
+[project]
+name = "basilisk-cupy"
+rules_repo = "research"
+rules_path = "docs/operations.md"
+dashboard_issue = 145
+
+[repositories.research]
+url = "https://github.com/t0m0h1r0/basilisk-cupy.git"
+default_branch = "main"
+clone = true
+
+[repositories.harness]
+url = "https://github.com/t0m0h1r0/ai-research-harness.git"
+default_branch = "main"
+clone = false
+
+[deploy]
+root = "/srv/arh/basilisk-cupy"        # 役割の作業の場所の親（<root>/<workdir>）
+state = "/var/lib/arh/basilisk-cupy"
+config = "/etc/arh/basilisk-cupy"
+
+[dispatch]
+interval = "5min"
+lease_branch = "arh-lease"             # 稼働の権利（二重の稼働の防止。M4）
+
+[resources]
+cpu_cores_max = 32                     # ホストに合わせてローカルで上書きする
+gpus = 1
+gpu_exclusive_for_perf = true
+
+[dependencies]
+python = "3.13"
+claude_code = "unpinned"               # 固定する版は M1 で決める
+reference_solver = { source = "unrecorded", rev = "unpinned" }  # 参照用の C 版のソルバー（取得元が未記録）
+
+# 実行の環境。監修・品質保証は、実装の役割の環境を借りない（R-SEC-3）。
+[runtimes.impl]
+kind = "venv"
+extras = ["gpu", "dev"]
+[runtimes.audit]
+kind = "venv"
+extras = ["gpu", "dev"]
+[runtimes.qa]
+kind = "venv"
+extras = ["gpu", "dev"]
+[runtimes.design]
+kind = "venv"
+extras = ["dev"]
+[runtimes.none]
+kind = "none"
+
+[secrets.claude]
+kind = "claude-oauth-token"
+file = "claude.env"
+[secrets.github]
+kind = "github-token"
+file = "github-<role>.env"
+
+# 戦略監査（B）の時点。起動の判定の材料にする（R-ORC-3）
+[audits.strategic]
+role = "b"
+triggers = ["phase_transition", "adoption", "candidate_limit", "p0_stalled", "daily_dashboard"]
+
+# ---- 役割 ----
+# queue：起こす条件のキュー（どれか 1 つに当たれば仕事がある）。状態による除外（blocked・backlog・epic）は判定の道具の規則（#5）。
+[roles.a]
+title = "A 推進"
+model = "claude-opus-5-5"
+effort = "high"                        # 現行は指定なし（既定）。確定は運用者
+fallback = "none"
+workdir = "a"
+memory = "per-role"
+runtime = "impl"
+write = ["basilisk_cupy/", "cases/", "tests/", "docs/notes/", "README.md"]
+queue = [{ repo = "research", labels_all = ["owner:a"] }]
+wake = ["queue", "job_done", "resume_after_limit", "manual"]
+priority = 2
+gpu = true
+
+[roles.b]
+title = "B 研究総監督"
+model = "claude-fable-5-2"
+effort = "medium"
+fallback = "none"
+workdir = "b"
+memory = "per-role"
+runtime = "none"
+write = ["docs/operations.md", "docs/notes/111_new_policy_r0_r4.md"]
+queue = [
+  { repo = "research", labels_all = ["owner:b", "status:decision"] },
+  { repo = "harness", labels_all = ["owner:b", "status:decision"] },
+]
+wake = ["queue", "manual"]             # heartbeat なし（仕事の有無の確認だけで起こさない）
+priority = 1
+
+[roles.c]
+title = "C 技術監修"
+model = "claude-sonnet-5-5"
+effort = "medium"
+fallback = "none"
+workdir = "c"
+memory = "per-role"
+runtime = "audit"
+write = []                             # main に入れない。audit/ のブランチだけ
+gpu = true                             # 独立の再現・ビット一致・性能の確認で GPU のジョブを投入する
+queue = [
+  { repo = "research", labels_all = ["owner:c"] },
+  { repo = "research", labels_all = ["needs:c"] },
+  { repo = "harness", labels_all = ["owner:c"] },
+  { repo = "harness", labels_all = ["needs:c"] },
+]
+wake = ["queue", "job_done", "resume_after_limit", "manual"]
+priority = 1
+
+[roles.d]
+title = "D 設計"
+model = "claude-fable-5-2"
+effort = "high"
+fallback = "none"
+workdir = "d"
+memory = "per-role"
+runtime = "design"
+write = ["design/"]
+queue = [{ repo = "research", labels_all = ["owner:d"] }]
+wake = ["queue", "manual"]             # heartbeat なし
+priority = 2
+
+[roles.e]
+title = "E 品質保証"
+model = "claude-sonnet-5-5"
+effort = "medium"
+fallback = "none"
+workdir = "e"
+memory = "per-role"
+runtime = "qa"
+write = []                             # qa/ のブランチだけ
+gpu = true                             # 性能の測定の基盤の確認などで GPU のジョブを投入する
+queue = [
+  { repo = "research", labels_all = ["owner:e"] },
+  { repo = "research", labels_all = ["needs:e"] },
+  { repo = "harness", labels_all = ["owner:e"] },
+  { repo = "harness", labels_all = ["needs:e"] },
+]
+wake = ["queue", "job_done", "resume_after_limit", "manual"]
+priority = 1
+
+[roles.f]
+title = "F 研究執行"
+model = "claude-opus-5-5"
+effort = "high"
+fallback = "none"
+workdir = "f"
+memory = "per-role"
+runtime = "none"
+write = ["tools/ops/"]
+queue = [
+  { repo = "research", labels_all = ["owner:f"] },
+  { repo = "harness", labels_all = ["owner:f"] },
+]
+wake = ["queue", "resume_after_limit", "manual", "heartbeat"]
+heartbeat = "1h"                       # 規約の 6 節の定期の確認
+priority = 1
+
+[roles.g]
+title = "G 基盤開発"
+model = "claude-opus-5-5"
+effort = "high"
+fallback = "none"
+workdir = "g"
+memory = "per-role"
+runtime = "none"
+write = []                             # 基盤のリポジトリだけに書く
+queue = [{ repo = "harness", labels_all = ["owner:g"] }]
+wake = ["queue", "resume_after_limit", "manual"]
+priority = 3
