@@ -1,0 +1,11 @@
+== 1. the command line as shipped (no Sys.run given), --dry-run, temp root
+   -                  exit 0
+   ['--enable-timer'] exit 0
+   ['--disable-timer'] exit 0
+== 2. the same through run_admin, applying, with fake users and no run given (subprocess.run replaced by a recorder)
+   completed
+== 3. local override: read by the unit users (deploy under umask 077)
+   local.toml mode 644 | load as another user: exit 0 ['loaded']
+== 4. is-enabled with a temp root and --dry-run asks which machine?
+   commands in a dry run: [['systemctl', 'is-enabled', 'arh-dispatch.timer']]
+--- exit 0; real commands reached: 0
