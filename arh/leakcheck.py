@@ -130,15 +130,38 @@ def load_binary_allow(local: str | None) -> set[str]:
 BINARY_ALLOW: set[str] = set()
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 PNG_IMAGE_CHUNKS = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"bKGD", b"pHYs",
-                    b"sBIT", b"tIME", b"hIST", b"sPLT"}
+                    b"sBIT", b"tIME", b"hIST"}   # sPLT は名前の欄（自由な文字列）を持つので含めない（C の軽微）
+PNG_TEXT_MAX = 1 << 20   # 文字の塊の展開の上限（E の Minor 2）
 PNG_TEXT_CHUNKS = {b"tEXt", b"zTXt", b"iTXt"}
 
 
-def png_texts(data: bytes) -> list[str] | None:
-    """PNG の文字列の塊の中身の一覧。PNG でない・壊れている・知らない塊がある → None（検査できない）。"""
+def _after_zlib(b: bytes) -> bytes:
+    """zlib の圧縮データの終わりの後ろのバイト（展開の結果は捨てる）。壊れていれば全体を返す（生のまま検査）。"""
+    d = zlib.decompressobj()
+    try:
+        d.decompress(b, 1 << 20)
+        while d.unconsumed_tail:
+            d.decompress(d.unconsumed_tail, 1 << 20)
+    except zlib.error:
+        return b
+    return d.unused_data if d.eof else b
+
+
+def _inflate(b: bytes) -> bytes:
+    d = zlib.decompressobj()
+    out = d.decompress(b, PNG_TEXT_MAX)
+    if d.unconsumed_tail or not d.eof:
+        raise ValueError("展開の上限を超えた・壊れている")
+    return out
+
+
+def png_texts(data: bytes) -> tuple[list[str], bytes] | None:
+    """PNG の (文字列の塊の中身の一覧, 生のまま検査するバイト)。PNG でない・壊れている・知らない塊がある → None。
+    生のまま検査するバイト = 画素の圧縮データ（IDAT）以外の塊の中身と、圧縮データの終わりの後ろに付いたバイト
+    （圧縮データそのものは、偶然に規則の形になる並びがあるので検査しない）。"""
     if not data.startswith(PNG_SIG):
         return None
-    pos, texts = len(PNG_SIG), []
+    pos, texts, raw, idat = len(PNG_SIG), [], [], []
     try:
         while pos < len(data):
             n = int.from_bytes(data[pos:pos + 4], "big")
@@ -148,8 +171,14 @@ def png_texts(data: bytes) -> list[str] | None:
                 return None
             pos += 12 + n
             if kind in PNG_IMAGE_CHUNKS:
-                if kind == b"IEND":
-                    return texts if pos == len(data) else None
+                if kind == b"IDAT":
+                    idat.append(body)
+                elif kind == b"IEND":
+                    if pos != len(data):
+                        return None
+                    return texts, b"".join(raw) + _after_zlib(b"".join(idat))
+                else:
+                    raw.append(body)
                 continue
             if kind not in PNG_TEXT_CHUNKS:
                 return None
@@ -157,13 +186,13 @@ def png_texts(data: bytes) -> list[str] | None:
             if kind == b"tEXt":
                 text = rest
             elif kind == b"zTXt":
-                text = zlib.decompress(rest[1:], bufsize=1 << 16)
+                text = _inflate(rest[1:])
             else:  # iTXt：圧縮の旗、方式、言語\0、訳した鍵\0、本文
                 flag = rest[0]
                 lang_rest = rest[2:].split(b"\0", 2)
                 if len(lang_rest) != 3:
                     return None
-                text = zlib.decompress(lang_rest[2]) if flag else lang_rest[2]
+                text = _inflate(lang_rest[2]) if flag else lang_rest[2]
             texts.append(key.decode("latin-1") + "\n" + text.decode("utf-8", "replace"))
     except (zlib.error, IndexError, ValueError):
         return None
@@ -173,12 +202,16 @@ def png_texts(data: bytes) -> list[str] | None:
 def scan_binary(data: bytes, rules: list[Rule], where: str) -> list[Finding]:
     if hashlib.sha256(data).hexdigest() in BINARY_ALLOW:
         return []
-    texts = png_texts(data)
-    if texts is None:
+    parsed = png_texts(data)
+    if parsed is None:
         return [Finding(where, BINARY_RULE)]
+    texts, raw = parsed
     out = []
     for i, t in enumerate(texts, start=1):
         out += [Finding(f"{where}:png-text-{i}", f.rule) for f in scan_text(t, rules, "x")]
+    # 文字の塊以外の塊・圧縮データの後ろに生のまま入れた値にも規則を当てる（E の Minor 1）
+    raw_rules = sorted({f.rule for f in scan_text(raw.decode("latin-1"), rules, "x")})
+    out += [Finding(f"{where}:png-raw", r) for r in raw_rules]
     return out
 
 
@@ -284,6 +317,65 @@ def identity_findings(c: str, field: str, name: str, email: str, rules: list[Rul
     return out
 
 
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
+
+
+def _is_binary(data: bytes) -> bool:
+    """中身で決める（検査される側の .gitattributes・差分の表示に依らない）。"""
+    return b"\0" in data[:8192] or data.startswith(PNG_SIG)
+
+
+def _changed_blobs(c: str, cwd: str) -> dict[str, tuple[str, list[str | None]]]:
+    """コミット c で変わったファイル：{パス: (新しい blob, [親ごとの古い blob（無ければ None）])}。
+    `git diff-tree -r --no-renames -z <親> <c>` の生の出力（属性・textconv に依らない）を、親ごとに取る。
+    根のコミットは空の木と比べる。マージは全ての親と比べ、どれかの親と同じ中身のファイルは除く
+    （そのファイルはその親の側のコミットで検査される）。"""
+    parents = _git(["rev-list", "--parents", "-n", "1", c], cwd).split()[1:] or [EMPTY_TREE]
+    per_parent: list[dict[str, tuple[str, str | None]]] = []
+    for par in parents:
+        raw = _git_bytes(["diff-tree", "-r", "--no-renames", "-z", par, c], cwd).split(b"\0")
+        seen: dict[str, tuple[str, str | None]] = {}
+        k = 0
+        while k + 1 < len(raw):
+            meta, path = raw[k], raw[k + 1]
+            k += 2
+            if not meta.startswith(b":"):
+                continue
+            parts = meta[1:].decode().split()
+            if len(parts) < 5:
+                raise CheckError("差分の一覧の形が違う")
+            _, new_mode, old_sha, new_sha, status = parts[:5]
+            if status.startswith("D") or set(new_sha) == {"0"} or new_mode == "160000":
+                continue  # 削除（中身は公開されない）・サブモジュール
+            seen[path.decode("utf-8", "replace")] = (new_sha, None if set(old_sha) == {"0"} else old_sha)
+        per_parent.append(seen)
+    if len(parents) == 1:
+        return {p: (n, [o]) for p, (n, o) in per_parent[0].items()}
+    out: dict[str, tuple[str, list[str | None]]] = {}
+    for path in set().union(*per_parent):
+        new_sha = next(seen[path][0] for seen in per_parent if path in seen)
+        olds = [seen[path][1] if path in seen else new_sha for seen in per_parent]
+        if all(path in seen for seen in per_parent):  # 全ての親と違う = このマージで新しく入った中身
+            out[path] = (new_sha, olds)
+    return out
+
+
+def _added_lines(new: bytes, olds: list[bytes | None]) -> list[tuple[int, str]]:
+    """新しい中身の行のうち、どの親の中身にも無い行（行の番号つき）。差分は自前で取る（属性に依らない）。"""
+    import difflib
+    nl = new.decode("utf-8", "replace").splitlines()
+    added: set[int] | None = None
+    for old in olds:
+        ol = [] if old is None else old.decode("utf-8", "replace").splitlines()
+        sm = difflib.SequenceMatcher(None, ol, nl, autojunk=False)
+        cur = set()
+        for tag, _, _, j1, j2 in sm.get_opcodes():
+            if tag in ("insert", "replace"):
+                cur.update(range(j1, j2))
+        added = cur if added is None else added & cur
+    return [(j + 1, nl[j]) for j in sorted(added or ())]
+
+
 def scan_commits(commits: list[str], rules: list[Rule], cwd: str) -> list[Finding]:
     out = []
     namer = Namer(rules)
@@ -298,42 +390,18 @@ def scan_commits(commits: list[str], rules: list[Rule], cwd: str) -> list[Findin
         out += identity_findings(short, "committer", cn, ce, rules)
         out += [Finding(f"commit {short}:message:{f.where.rsplit(':', 1)[1]}", f.rule)
                 for f in scan_text(body, rules, "m")]
-        diff = _git(["-c", "core.quotePath=false", "show", "--format=", "--unified=0", "--no-color",
-                     "--no-ext-diff", "--no-textconv", "--no-renames", c], cwd)
-        cur = "?"
-        ln = 0
-        in_header = False
-        for line in diff.splitlines():
-            if line.startswith("diff --git "):
-                in_header, cur = True, "?"
+        for path, (new_sha, old_shas) in sorted(_changed_blobs(c, cwd).items()):
+            shown = namer.show(path, f"commit {short}:")
+            new = _git_bytes(["cat-file", "blob", new_sha], cwd)
+            if _is_binary(new):
+                out += scan_binary(new, rules, f"commit {short}:{shown}")
                 continue
-            if in_header:
-                if line.startswith("+++ "):
-                    raw = line[6:] if line.startswith("+++ b/") else line[4:]
-                    if raw != "/dev/null":
-                        cur = namer.show(raw, f"commit {short}:")
-                    continue
-                m = re.match(r"^Binary files (?:a/)?(.+?) and (?:b/)?(.+) differ$", line)
-                if m:
-                    if m.group(2) == "/dev/null":
-                        continue  # 二進のファイルの削除：中身は公開されない
-                    target = m.group(2)
-                    blob = _git_bytes(["cat-file", "blob", f"{c}:{target}"], cwd)
-                    out += scan_binary(blob, rules, f"commit {short}:{namer.show(target, f'commit {short}:')}")
-                    continue
-                if line.startswith("@@"):
-                    in_header = False
-                else:
-                    continue
-            m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", line)
-            if m:
-                ln = int(m.group(1))
-                continue
-            if line.startswith("+"):
+            olds = [None if o is None else _git_bytes(["cat-file", "blob", o], cwd) for o in old_shas]
+            olds = [None if (o is not None and _is_binary(o)) else o for o in olds]
+            for ln, line in _added_lines(new, olds):
                 for r in rules:
-                    if r.hits(line[1:]):
-                        out.append(Finding(f"commit {short}:{cur}:{ln}", r.name))
-                ln += 1
+                    if r.hits(line):
+                        out.append(Finding(f"commit {short}:{shown}:{ln}", r.name))
     return out + namer.found
 
 

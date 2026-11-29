@@ -559,6 +559,90 @@ class BinaryPolicyTests(unittest.TestCase):
         self.assertEqual(lk.scan_files([p], rules()), [])
 
 
+class ReviewCasesC0c2b4bTests(BinaryPolicyTests):
+    """C・E の判定（PR #18、c0c2b4b）：差分の表示・属性に頼らない、マージのコミット、PNG の生のバイト。"""
+
+    ENV = {"GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+           "GIT_AUTHOR_EMAIL": J(["1+t", AT, "users.noreply.github.com"]),
+           "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])}
+
+    def push_range(self, rng):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = lk.main(["--repo", self.r.dir, "--local", self.local, "push", "--range", rng])
+        return code, out.getvalue() + err.getvalue()
+
+    def test_gitattributes_cannot_turn_off_binary_check(self):
+        import zlib
+        with open(os.path.join(self.r.dir, ".gitattributes"), "w") as f:
+            f.write("*.png diff\n*.txt -diff\n")
+        self.r.git("add", ".gitattributes")
+        self.r.git("commit", "-q", "-m", "attrs", env=self.ENV)
+        self.add_bin("fig.png", png((b"zTXt", b"Comment\0\0" + zlib.compress(SYN["github-token"].encode()))))
+        self.assertEqual(self.push()[0], 1)
+        self.r.commit("note.txt", SYN["anthropic-key"] + "\n")     # -diff の属性でもテキストとして検査する
+        code, out = self.push()
+        self.assertIn("anthropic-key", out)
+
+    def test_merge_commit_only_content_is_checked(self):
+        self.r.git("checkout", "-q", "-b", "side")
+        self.r.commit("side.txt", "clean side\n")
+        self.r.git("checkout", "-q", "main")
+        self.r.commit("main.txt", "clean main\n")
+        self.r.git("merge", "-q", "--no-ff", "--no-commit", "side", env=self.ENV)
+        with open(os.path.join(self.r.dir, "merge-only.bin"), "wb") as f:
+            f.write(b"\0\1" + SYN["github-token"].encode())
+        with open(os.path.join(self.r.dir, "merge-only.txt"), "w") as f:
+            f.write("x " + SYN["trigger-id"] + "\n")
+        self.r.git("add", "merge-only.bin", "merge-only.txt")
+        self.r.git("commit", "-q", "-m", "merge", env=self.ENV)
+        code, out = self.push_range("HEAD~1..HEAD")   # HEAD~1..HEAD はマージのコミットだけ
+        self.assertEqual(code, 1)
+        found = {(f["where"].split(":", 1)[1], f["rule"]) for f in json.loads(out)["findings"]}
+        self.assertIn(("merge-only.bin", "binary-not-checked"), found)
+        self.assertIn(("merge-only.txt:1", "trigger-id"), found)
+        self.assertNotIn(SYN["trigger-id"], out)
+
+    def test_merge_does_not_rescan_branch_content(self):
+        self.r.git("checkout", "-q", "-b", "side")
+        self.r.commit("side.txt", SYN["session-id"] + "\n")     # 枝のコミットで検出される
+        self.r.git("checkout", "-q", "main")
+        self.r.commit("main.txt", "m\n")
+        self.r.git("merge", "-q", "--no-ff", "-m", "merge", "side", env=self.ENV)
+        merge = self.r.git("rev-parse", "--short=7", "HEAD").strip()
+        code, out = self.push_range("HEAD~1..HEAD")   # 枝のコミットとマージのコミット
+        where = [f["where"] for f in json.loads(out)["findings"]]
+        self.assertTrue(any(w.endswith("side.txt:1") for w in where))          # 枝のコミットで検出される
+        self.assertFalse(any(w.startswith(f"commit {merge}:") for w in where))  # マージでは重ねて数えない
+
+    def test_png_raw_bytes_and_splt(self):
+        tok = SYN["github-token"].encode()
+        import struct
+        import zlib
+        for data in (png((b"tIME", tok)), png((b"sPLT", b"name-" + tok + b"\0\x08"))):
+            self.add_bin("fig.png", data)
+            code, out = self.push()
+            self.assertEqual(code, 1)
+            self.assertNotIn(SYN["github-token"], out)
+        # IDAT の圧縮データの後ろ
+        idat = zlib.compress(b"\0\0") + tok
+        body = b"\x89PNG\r\n\x1a\n"
+
+        def ch(kind, b):
+            return struct.pack(">I", len(b)) + kind + b + struct.pack(">I", zlib.crc32(kind + b) & 0xffffffff)
+        data = body + ch(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 0, 0, 0, 0)) + ch(b"IDAT", idat) + ch(b"IEND", b"")
+        self.add_bin("fig3.png", data)
+        code, out = self.push()
+        self.assertIn("png-raw", out)
+
+    def test_ztxt_inflate_limit(self):
+        import zlib
+        bomb = zlib.compress(b"a" * (lk.PNG_TEXT_MAX + 10))
+        self.add_bin("fig.png", png((b"zTXt", b"Comment\0\0" + bomb)))
+        code, out = self.push()
+        self.assertIn("binary-not-checked", out)
+
+
 class TextAndFileTests(unittest.TestCase):
     def test_text_from_stdin(self):
         with mock.patch("sys.stdin", io.StringIO("body\n" + SYN["session-id"] + "\n")), \
