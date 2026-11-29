@@ -466,6 +466,11 @@ class UnitTemplateTests(unittest.TestCase):
         self.assertEqual(get("StandardOutput"), ["journal"])
         self.assertEqual(get("LogRateLimitIntervalSec"), ["0"])
         self.assertEqual(get("User"), ["@ROLE_USER@"])
+        # system の unit の %h は管理者のホーム（#23 の実機で確認）。役割の書き先は LogsDirectory= の下
+        self.assertFalse(any("%h" in l for l in lines))
+        self.assertEqual(get("LogsDirectory"), ["arh-role-%i"])
+        self.assertEqual(get("LogsDirectoryMode"), ["0700"])
+        self.assertIn("--stderr %L/arh-role-%i/", get("ExecStart")[0])
 
 
 class RcDetectionTests(unittest.TestCase):

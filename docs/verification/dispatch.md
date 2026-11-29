@@ -14,7 +14,7 @@
 | 役割の排他・判定の排他 | `<state>/locks/role-<r>`・`dispatch` | — | flock は**読み取りの開き方**で取る（役割の利用者は鍵のファイルを書けない） |
 | 不明の回数・報告 | `<state>/dispatch/unknown-<r>`・`notifications.jsonl` | 判定 | 判定・運用者 |
 
-**本体の `role-run`（役割の権限）は記録を書かない。** claude を動かし、出力を標準出力（journal）にそのまま流すだけ。claude の標準エラーは journal に混ぜない（`--stderr` の役割の手元のファイルへ。既定は捨てる）。
+**本体の `role-run`（役割の権限）は記録を書かない。** claude を動かし、出力を標準出力（journal）にそのまま流すだけ。claude の標準エラーは journal に混ぜない（`--stderr` のファイルへ。unit では systemd が役割の利用者の所有で作る `LogsDirectory=`（`/var/log/arh-role-<r>`、0700）の下。既定は捨てる）。
 
 ## 流れ
 1. **起動を拒む条件**（R-SAFE-1、R-DEP-8）：既存の Remote Control のサーバが動いている（本番の研究の環境の可能性）、プロセスの一覧を読めない（**doctor の `count_rc_servers` が -1**。検出は doctor の `is_rc_server` と同じもの）、設定に稼働の権利（`dispatch.lease_branch`）があるのに `--no-lease`（単一のホストの試験であることの明示）が無い（世代の番号の検査は M4 で未実装）、ほかの判定が動いている。`--dry-run` は判定だけを出し、何も書かず起動しない。
@@ -53,7 +53,7 @@
 今のホスト（2026-11-29、G）：dry-run で全ての役割の判定を出した（起動・書き込みなし。設計 0.5 の前の版で）。dry-run でない実行は「既存の Remote Control のサーバ」で拒否された。
 
 ## 限界・未実装・未確認
-- **実機の systemd で未確認**（試験用のホスト #23 で確かめる。V-11 に足す）：`+` の段が管理者の権限で動き、本体が `User=` の権限で動くこと。`ExecStopPost` に `INVOCATION_ID`・`SERVICE_RESULT`・`EXIT_CODE`・`EXIT_STATUS` が渡ること。本体の標準出力が `_SYSTEMD_INVOCATION_ID` で journal から読めること（`ExecStopPost` の時点で全ての行が書き終わっていること）。`LogRateLimitIntervalSec=0` で行が落ちないこと。`%h` が役割の利用者のホームになること。
+- **実機の systemd で未確認**（試験用のホスト #23 で確かめる。V-11 に足す）：`+` の段が管理者の権限で動き、本体が `User=` の権限で動くこと。`ExecStopPost` に `INVOCATION_ID`・`SERVICE_RESULT`・`EXIT_CODE`・`EXIT_STATUS` が渡ること。本体の標準出力が `_SYSTEMD_INVOCATION_ID` で journal から読めること（`ExecStopPost` の時点で全ての行が書き終わっていること）。`LogRateLimitIntervalSec=0` で行が落ちないこと。**`%h` は system の unit では管理者のホームになる（2026-11-29、試験用のホストで確認。雛形の誤りだった）→ `LogsDirectory=` と `%L` に替えた**。
 - 既知の抜け道（設計 4 節）：本体と、モデルが動かす Bash は同じ利用者なので、Bash から本体の標準出力に偽の行を書けば journal の出力を偽れる。
 - unit の雛形の `@…@` を埋めて置く処理と、`<state>/<r>`・`<state>/locks` の所有（判定の利用者）・初期の記録の作成は、デプロイの管理者の段で（未実装）。
 - 稼働の権利（世代の番号）の検査（M4）。報告の GitHub への投稿。polkit（V-11）・利用者の分離（#20）。
