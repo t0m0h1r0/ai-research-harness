@@ -19,10 +19,12 @@ null（不明のため起こさない）の 3 つ。null も起こさない。
 
 役割の判定（上から順。最初に当たったもの）
   W1 役割のキューのリポジトリのどれかを読めない → null（unread）
-  W2 セッションの状態を確かめていない・不明 → null（session-unknown）
+  W2 セッションの状態を確かめていない・不明 → null（session-unknown）。同じ役割の生きた登録が複数 → null（session-duplicate。F に知らせる）
+     セッションの最後のターンが失敗（failed）で、前回の実行の記録が失敗でない → null（session-failed）
   W3 セッションが動作中 → false（running）。利用枠の解除の前 → false（rate-limited）
   W4 前回の実行の記録が壊れている → null（state-invalid）
   W5 前回の失敗が続き、再試行の上限に達した → false（retry-limit）。F に知らせる
+     前回が失敗で、再試行の間隔の前 → false（retry-wait）。**ほかのどの理由でも起こさない**（失敗した実行自身がキューを変えても）
   W6 起こす理由（どれか 1 つ。優先の順）：
        retry         前回が失敗で、上限の前、再試行の間隔（倍々）を過ぎた
        limit-lifted  前回が利用枠で止まり、解除の時刻を過ぎた
@@ -47,7 +49,7 @@ from typing import Any, Callable
 STATUS_RANK = {"status:doing": 1, "status:decision": 2, "status:review": 3, "status:ready": 4}
 PRIORITY_RANK = {"priority:p0": 0, "priority:p1": 1, "priority:p2": 2}
 END_REASONS = {"completed", "interrupted", "rate_limited", "failed", "timeout"}
-DEFAULTS = {"retry_max": 3, "retry_backoff": "10min", "resume_after": "2h"}
+DEFAULTS = {"retry_max": 3, "retry_backoff": "10min", "resume_after": "2h", "doing_stale": "48h"}
 STATUS_WAIT = {"status:blocked", "status:backlog"}
 EPIC = "type:epic"
 DEFAULT_DOING_STALE_H = 48.0  # 長時間の status:doing（p0 が 48 時間進まない場合の上申の規約に合わせる）
@@ -212,6 +214,8 @@ def judge(cfg: dict, reads: dict[str, RepoRead], sessions: dict[str, dict] | Non
     """sessions=None はセッションの状態を確かめていない（全ての役割が null）。state は前回の実行の記録
     （{"roles": {役割: {"last_run": {...}}}}）。None は記録なし（初回）。"""
     disp = cfg.get("dispatch", {})
+    if "doing_stale" in disp:
+        doing_stale_h = _duration(disp["doing_stale"]) / 3600
     retry_max = int(disp.get("retry_max", DEFAULTS["retry_max"]))
     backoff = _duration(disp.get("retry_backoff", DEFAULTS["retry_backoff"]))
     resume_after = _duration(disp.get("resume_after", DEFAULTS["resume_after"]))
@@ -226,7 +230,9 @@ def judge(cfg: dict, reads: dict[str, RepoRead], sessions: dict[str, dict] | Non
                     anomalies[(it.repo, it.number)] = found
     structural = {k for k, v in anomalies.items() if any(kind == STRUCTURAL for kind, _ in v)}
     notifications: list[dict] = []
-    roles_state = (state or {}).get("roles", {}) if isinstance(state, dict) else {}
+    # 状態の記録の形：指定があるのに全体・roles の形が違えば、全ての役割を不明にする（初回と扱わない）
+    state_broken = state is not None and (not isinstance(state, dict) or not isinstance(state.get("roles", {}), dict))
+    roles_state = state.get("roles", {}) if (isinstance(state, dict) and not state_broken) else {}
 
     out_roles = []
     for role_key in sorted(cfg["roles"]):
@@ -273,7 +279,8 @@ def judge(cfg: dict, reads: dict[str, RepoRead], sessions: dict[str, dict] | Non
         s = sessions.get(role_key) if sessions is not None else None
         entry["session_state"] = (s or {}).get("state") if sessions is not None else "not-checked"
         entry["last_active"] = (s or {}).get("last_active")
-        rs = roles_state.get(role_key) if isinstance(roles_state, dict) else None
+        rs = roles_state.get(role_key)
+        role_state_broken = state_broken or (rs is not None and not isinstance(rs, dict))
         last = rs.get("last_run") if isinstance(rs, dict) else None
 
         def decide(wake, kind, reason):
@@ -286,12 +293,17 @@ def judge(cfg: dict, reads: dict[str, RepoRead], sessions: dict[str, dict] | Non
             decide(None, "session-unknown", "セッションの状態を確かめていない")
         elif not s or s.get("state") == "unknown":
             decide(None, "session-unknown", "セッションの状態が不明")
+        elif s.get("duplicates", 0):
+            decide(None, "session-duplicate", "同じ役割の生きたセッションが複数（二重の稼働のおそれ）")
+            notifications.append({"role": role_key, "problem": "セッションの重複"})
         elif s.get("state") == "running":
             decide(False, "running", "セッションが動作中（同じ会話に同時に指示しない）")
         elif s.get("state") == "rate_limited" and s.get("reset_passed") is not True:
             decide(False, "rate-limited", "利用枠で停止中（解除の前、または解除の時刻が不明）")
-        elif last is not None and not _valid_last(last):
-            decide(None, "state-invalid", "前回の実行の記録の形が違う")
+        elif role_state_broken or (last is not None and not _valid_last(last)):
+            decide(None, "state-invalid", "前回の実行の記録の形が違う・読めない")
+        elif s.get("state") == "failed" and not (last and last["end_reason"] in ("failed", "timeout")):
+            decide(None, "session-failed", "セッションの最後のターンが失敗。再試行の記録が無いので起こさない")
         else:
             ended = _parse_ts(last["ended_at"]) if last else None
             end_reason = last["end_reason"] if last else None
@@ -304,8 +316,11 @@ def judge(cfg: dict, reads: dict[str, RepoRead], sessions: dict[str, dict] | Non
                     out_roles.append(entry)
                     continue
                 wait = backoff * (2 ** max(0, failures - 1))
-                if now is not None and ended is not None and now - ended >= wait:
-                    reasons.append(("retry", f"前回が {end_reason}（{failures} 回目）。間隔 {int(wait // 60)} 分を過ぎた"))
+                if now is None or ended is None or now - ended < wait:
+                    decide(False, "retry-wait", f"前回が {end_reason}（{failures} 回目）。再試行の間隔 {int(wait // 60)} 分の前")
+                    out_roles.append(entry)
+                    continue
+                reasons.append(("retry", f"前回が {end_reason}（{failures} 回目）。間隔 {int(wait // 60)} 分を過ぎた"))
             if last and end_reason == "rate_limited":
                 ra = _parse_ts(str(last.get("resets_at") or ""))
                 if ra is not None and now is not None and now >= ra:

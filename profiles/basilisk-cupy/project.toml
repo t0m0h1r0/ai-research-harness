@@ -33,6 +33,7 @@ anomaly_role = "f"                     # ラベルの不整合（担当なし・
 retry_max = 3                          # 失敗の後の再試行の上限（達したら起こさず F に知らせる）
 retry_backoff = "10min"                # 再試行の最初の間隔（倍々）
 resume_after = "2h"                    # 変化が無くても status:doing の仕事を再開する間隔
+doing_stale = "48h"                    # status:doing のまま更新が無い場合の注意（p0 の 48 時間の上申の規約に合わせる）
 
 [resources]
 cpu_cores_max = 32                     # ホストに合わせてローカルで上書きする

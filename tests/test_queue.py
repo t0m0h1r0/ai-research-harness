@@ -220,6 +220,45 @@ class PreviousRunTests(unittest.TestCase):
         self.assertEqual(doc["notifications"], [{"role": "a", "problem": "再試行の上限", "notify": "f"}])
 
 
+class ReviewCases4542225Tests(unittest.TestCase):
+    """C の判定（PR #11、4542225）の表。"""
+
+    def setUp(self):
+        self.r = reads([it("research", 1, "owner:a", "status:ready")])
+
+    def test_retry_wait_blocks_even_if_queue_changed(self):
+        st = {"roles": {"a": last("other-signature", end="failed", ended="2026-01-10T11:59:55Z",
+                                  consecutive_failures=1)}}
+        doc = J(self.r, state=st)
+        self.assertEqual((role(doc, "a")["wake"], role(doc, "a")["reason_kind"]), (False, "retry-wait"))
+
+    def test_duplicate_session_is_unknown_and_reported(self):
+        doc = J(self.r, sessions={"a": {"state": "idle", "duplicates": 1}})
+        self.assertEqual((role(doc, "a")["wake"], role(doc, "a")["reason_kind"]), (None, "session-duplicate"))
+        self.assertEqual(doc["notifications"][0]["problem"], "セッションの重複")
+
+    def test_failed_session_needs_retry_record(self):
+        doc = J(self.r, sessions={"a": {"state": "failed"}})
+        self.assertEqual((role(doc, "a")["wake"], role(doc, "a")["reason_kind"]), (None, "session-failed"))
+        sig = role(J(self.r), "a")["signature"]
+        st = {"roles": {"a": last(sig, end="failed", ended="2026-01-10T11:00:00Z", consecutive_failures=1)}}
+        doc = J(self.r, sessions={"a": {"state": "failed"}}, state=st)
+        self.assertEqual((role(doc, "a")["wake"], role(doc, "a")["reason_kind"]), (True, "retry"))
+
+    def test_malformed_state_structures(self):
+        for bad in ({"roles": []}, {"roles": {"a": "text"}}, ["list"], "text"):
+            doc = J(self.r, state=bad)
+            self.assertEqual(role(doc, "a")["reason_kind"], "state-invalid", bad)
+            self.assertIsNone(role(doc, "a")["wake"])
+
+    def test_doing_stale_from_config(self):
+        c = cfg()
+        c["dispatch"]["doing_stale"] = "1h"
+        doc = q.judge(c, reads([it("research", 4, "owner:a", "status:doing", updated="2026-01-10T10:00:00Z")]),
+                      IDLE, now=NOW)
+        self.assertEqual(doc["anomalies"][0]["kind"], "stale")
+
+
 class SignatureTests(unittest.TestCase):
     def test_signature_changes_with_labels_or_update(self):
         a = q.signature([it("r", 1, "status:ready")])
@@ -283,6 +322,29 @@ class CliTests(unittest.TestCase):
         self.assertTrue(doc["dry_run"])
         self.assertIsNone(role(doc, "d")["wake"])           # セッションを確かめていない = 起こさない
         self.assertEqual(role(doc, "d")["work"][0]["number"], 1)
+
+    def test_missing_state_file_is_unknown(self):
+        with tempfile.TemporaryDirectory() as d:
+            for k in ("research", "harness"):
+                with open(os.path.join(d, f"{k}.jsonl"), "w") as f:
+                    f.write(json.dumps({"number": 1, "labels": ["owner:a", "status:ready"],
+                                        "updated_at": "2026-01-10T00:00:00Z", "pr": False}) + "\n" if k == "research" else "")
+            from tests.test_sessionstate import Home, ok
+            h = Home()
+            self.addCleanup(h.tmp.cleanup)
+            for r in "ABCDEFG":
+                h.add(f"[{r}]", [ok("2026-01-10T08:00:00Z")])
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                main(["queue", "--profile", PROFILE, "--fixture-dir", d, "--claude-home", h.root,
+                      "--state", os.path.join(d, "missing.json")])
+            doc = json.loads(buf.getvalue())
+            self.assertEqual(role(doc, "a")["reason_kind"], "state-invalid")   # 指定のファイルが無い = 初回と扱わない
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                main(["queue", "--profile", PROFILE, "--fixture-dir", d, "--claude-home", h.root])
+            doc = json.loads(buf.getvalue())
+            self.assertEqual((role(doc, "a")["wake"], role(doc, "a")["reason_kind"]), (True, "queue-changed"))
 
     def test_unreadable_state_file_is_unknown(self):
         with tempfile.TemporaryDirectory() as d:

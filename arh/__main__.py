@@ -121,7 +121,7 @@ def cmd_queue(a: argparse.Namespace) -> int:
         now = time.time()
         named = {r: {"session_name": v["session_name"]} for r, v in cfg["roles"].items() if "session_name" in v}
         results, _ = sessionstate.detect(os.path.expanduser(a.claude_home), now, sorted(cfg["roles"]),
-                                         explicit=named or None)
+                                         overrides=named or None)
         sessions = {r.role: r.to_dict() for r in results}
     state = None
     if a.state:

@@ -144,6 +144,7 @@ SCHEMA = {
         "retry_max": F(int, False),                    # 失敗の後の再試行の上限（既定 3）
         "retry_backoff": F(str, False, _str(DURATION, "期間")),   # 再試行の最初の間隔（倍々。既定 10min）
         "resume_after": F(str, False, _str(DURATION, "期間")),    # 未完了の再開の間隔（既定 2h）
+        "doing_stale": F(str, False, _str(DURATION, "期間")),     # 長い status:doing の注意のしきい値（既定 48h）
     }),
     "resources": (True, {
         "cpu_cores_max": F(int, True),
