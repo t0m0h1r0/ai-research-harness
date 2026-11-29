@@ -1,0 +1,11 @@
+== files mode (exit 0 = passed as clean)
+clean PNG                                                  exit 0
+token in a tEXt chunk (control)                            exit 1
+token in a PLTE chunk (raw bytes)                          exit 0
+token raw in IDAT after the end of the zlib stream         exit 0
+token raw in a tIME chunk                                  exit 0
+token appended after IEND                                  exit 1
+== a binary that enters only through a merge commit (push)
+unknown binary with a token, added in the merge commit     exit 0
+   git show of the merge: ['diff --cc x.bin', 'index 0000000,0000000..beb1b12', 'new file mode 100644', 'Binary files differ']
+same file added in an ordinary commit (control)            exit 1
