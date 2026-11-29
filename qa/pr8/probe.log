@@ -1,0 +1,12 @@
+--- misses: exit status 0 although nothing could be checked
+1. empty / wrong --claude-home      -> exit 0 []
+2. nonexistent --claude-home        -> exit 0 []
+3. one registry unreadable           -> exit 0 [('a', 'idle', False)] errors: 1
+4. registry without pid (format)     -> exit 0 [('a', 'idle', False)]
+5. busy 9 days, records without time -> exit 0 [('a', 'running', False)]
+6. stopped role whose name lacks [X  -> exit 0 []
+--- identifiers in the DEFAULT output
+7. PID in default output (registry file name <pid>.json): True | ['登録 1904993.json: status=idle version=0.0.0']
+8. free text of a record's error field copied to output: True
+--- --output
+9. existing 0644 output file stays: 0o644
