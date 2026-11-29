@@ -512,6 +512,73 @@ class SymlinkTests(Env):
         self.assertFalse(os.path.exists(self.paths.lock_since("b")))     # 放したら数え直す
 
 
+class RemainderTests(Env):
+    """PR #30 の残り（C の軽微、E の Minor 3 件。#26）。"""
+
+    def test_long_lock_reported_once_then_every_12_hours(self):
+        rd = reads(it(1, "owner:a", "status:ready"))
+        n = lambda rep: sum("鍵が" in x["problem"] for x in rep["notifications"])
+        with dp.try_lock(self.paths.lock("role-b")) as got:
+            self.assertTrue(got)
+            self.run_dispatch(rd)
+            t0 = NOW + dp.LOCK_REPORT_AFTER + 60
+            counts = [n(self.run_dispatch(rd, now=t0 + 300 * k)) for k in range(6)]   # 5 分ごとの 6 周
+            self.assertEqual(counts, [1, 0, 0, 0, 0, 0])
+            self.assertEqual(n(self.run_dispatch(rd, now=t0 + dp.LOCK_REPORT_AFTER)), 1)  # 12 時間後にまた 1 回
+
+    def test_far_future_reset_time_is_not_used(self):
+        far = NOW + 200 * 365 * 86400
+        lines = [json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-5", "tools": [],
+                             "mcp_servers": []}),
+                 json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": 9.9e9}}),
+                 json.dumps({"type": "result", "is_error": True, "modelUsage": {}})]
+        dp.record_start(self.paths, "a", "0123abcd", NOW)
+        dp.record_end(self.c, self.paths, "a", "0123abcd", lines, 1, False, NOW)
+        self.assertIsNone(self.record("a")["last_run"]["resets_at"])       # 7 日より先は使わない
+        rec = self.record("a")                                              # 古い記録の遠い時刻も判定で使わない
+        rec["last_run"]["resets_at"] = dp.iso(far)
+        dp.write_json(self.paths.role_record("a"), rec)
+        st, sess = dp.build_state(self.paths, ["a"], now=NOW + dp.RATE_LIMIT_FALLBACK + 60)
+        self.assertEqual(sess["a"], {"state": "rate_limited", "reset_passed": True})
+
+    def test_infinite_counts_do_not_stop_other_roles(self):
+        dp.write_json(self.paths.role_record("b"), {"status": "running", "started_at": "2026-01-10T11:00:00Z",
+                                                    "last_run": {"consecutive_failures": float("inf")}})
+        st, sess = dp.build_state(self.paths, sorted(self.c["roles"]), now=NOW)
+        self.assertEqual(sess["b"], {"state": "unknown"})
+        self.assertEqual(sess["a"], {"state": "idle"})
+        dp.write_json(self.paths.role_record("c"), {"status": "running", "invocation": "0123abcd",
+                                                    "last_run": {"consecutive_failures": float("inf")}})
+        res = dp.record_end(self.c, self.paths, "c", "0123abcd", [], 1, False, NOW)
+        self.assertIn("前回の記録の回数を読めない", res["problems"])
+
+    def test_pending_fifo_with_data_is_not_read(self):
+        os.makedirs(os.path.dirname(self.paths.pending("a")), exist_ok=True)
+        os.mkfifo(self.paths.pending("a"))
+        w = os.open(self.paths.pending("a"), os.O_RDWR | os.O_NONBLOCK)     # 先にデータを入れておく
+        self.addCleanup(os.close, w)
+        os.write(w, b'{"reason": "fifo", "signature": "s"}')
+        self.assertEqual(dp.record_start(self.paths, "a", "0123abcd", NOW)["reason"], "manual")
+
+    def test_oversized_pending_with_valid_prefix_is_not_read(self):
+        os.makedirs(os.path.dirname(self.paths.pending("a")), exist_ok=True)
+        with open(self.paths.pending("a"), "w") as f:            # 先頭は読める JSON、後ろは空白で埋めて大きく
+            f.write('{"reason": "big", "signature": "s"}' + " " * (dp.PENDING_MAX + 100))
+        self.assertEqual(dp.record_start(self.paths, "a", "0123abcd", NOW)["reason"], "manual")
+
+    def test_temp_name_symlink_is_not_followed(self):
+        victim = os.path.join(self.tmp.name, "victim.txt")
+        with open(victim, "w") as f:
+            f.write("大事な中身\n")
+        target = self.paths.role_record("a")
+        with mock.patch.object(dp.os, "urandom", return_value=bytes(4)):
+            os.symlink(victim, f"{target}.tmp-{os.getpid()}-{bytes(4).hex()}")
+            with self.assertRaises(OSError):
+                dp.write_json(target, {"status": "x"})
+        with open(victim) as f:
+            self.assertEqual(f.read(), "大事な中身\n")
+
+
 class SystemdLauncherTests(Env):
     def test_systemd_launcher_uses_unit_and_pending(self):
         seen = []
