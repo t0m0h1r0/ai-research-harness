@@ -1,0 +1,25 @@
+== configuration
+control: valid                                                 exit 0 | checks reported 24 | in output: -
+local override with an unknown table                           exit 1 | checks reported 14 | in output: -
+local override with an e-mail as an unknown key                exit 1 | checks reported 14 | in output: -
+local override with an e-mail as a key of [project]            exit 1 | checks reported 14 | in output: -
+local override that is not valid TOML                          exit 1 | checks reported 14 | in output: -
+local override that does not exist                             exit 1 | checks reported 14 | in output: -
+== external tools
+gh auth status prints non-UTF-8 bytes                          exit 0 | checks reported 24 | in output: -
+claude auth status: exit 1 but loggedIn true                   exit 1 | checks reported 24 | in output: -
+      FAIL     claude:auth                  認証の確認の失敗（終了の状態 1）
+== existing environment (R-DEP-8)
+registry pid = 10**30                                          exit 1 | checks reported 24 | in output: -
+      UNKNOWN  existing-environment         検査の中の想定外の誤り（OverflowError）
+registry pid = 0                                               exit 0 | checks reported 24 | in output: -
+      WARN     existing-environment         Remote Control のサーバ 0 個、生きているセッション 1 個（登録 1 個）。既存の環境
+registry pid = -1                                              exit 0 | checks reported 24 | in output: -
+      WARN     existing-environment         Remote Control のサーバ 0 個、生きているセッション 1 個（登録 1 個）。既存の環境
+control: one live session                                      WARN
+same, sessions/ can not be listed                              PASS existing-environment 動いている Claude Code の環境は無い（登録 0 個）
+same, sessions/ can not be accessed (stat denied)              UNKNOWN existing-environment セッションの登録の場所を確かめられない（権限が無い）
+== other leak paths: values from a local override that reach a detail
+e-mail as a role's runtime name                                exit 1 | checks reported 14 | in output: -
+home path as deploy.root                                       exit 1 | checks reported 14 | in output: -
+wrong type value that is a path                                exit 1 | checks reported 14 | in output: -
