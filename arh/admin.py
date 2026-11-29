@@ -200,8 +200,14 @@ def stage_ownership(cfg: dict, sysx: Sys, dry: bool, plan: Plan) -> None:
 # ---------------------------------------------------------------- trust（root が動かす・読む物）
 
 def _tree_bad(top: str, label: str, root_uid: int) -> list[str]:
-    """top の木の全体（リンクはたどらない）が root の所有で、群・ほかの利用者が書けないこと。"""
+    """top の木の全体が root の所有で、群・ほかの利用者が書けないこと。**リンクはたどらずに拒む**（リンクを経ると、
+    書ける場所の物を root が動かす・読む。C・E の判定 PR #40）。道具・設定の木にリンクは要らない。"""
     bad = []
+    try:
+        if stat.S_ISLNK(os.lstat(top).st_mode):
+            return [f"{label}の場所がリンク（たどらない）"]
+    except OSError:
+        return [f"{label}の場所が無い"]
     for d, dirs, files in os.walk(top, followlinks=False):
         for n in [""] + dirs + files:
             p = os.path.join(d, n) if n else d
@@ -210,7 +216,8 @@ def _tree_bad(top: str, label: str, root_uid: int) -> list[str]:
             except OSError:
                 continue
             if stat.S_ISLNK(s.st_mode):
-                continue        # リンクそのものの権限は意味が無い。リンク先は木の外なら下の解釈系と同じく別に確かめる
+                bad.append(f"{label}の {os.path.relpath(p, top)}：リンクがある（たどらない）")
+                continue
             if s.st_uid != root_uid or s.st_mode & 0o022:
                 bad.append(f"{label}の {os.path.relpath(p, top)}：root の所有でない、または群・ほかの利用者が書ける")
                 if len(bad) >= 5:
@@ -225,15 +232,20 @@ def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr
     C・E の判定 PR #40）。読むだけなので dry-run でも同じ。"""
     uid = sysx.root_ids()[0]
     bad = []
+    if os.path.realpath(tool) != os.path.abspath(tool):
+        bad.append("道具の場所がリンクを経る（たどらない）")
     bad += _tree_bad(tool, "道具", uid) + [f"道具の上の階層 {x}" for x in _parents_real(tool, uid)]
+    # 解釈系はリンク（/usr/bin/python3 → python3.x）が普通：リンク自身とその場所、実体とその場所の両方を確かめる
+    link = os.path.abspath(python)
     exe = os.path.realpath(python)
-    try:
-        s = os.stat(exe)
-        if s.st_uid != uid or s.st_mode & 0o022:
-            bad.append(f"解釈系 {python}：root の所有でない、または書ける")
-    except OSError:
-        bad.append(f"解釈系 {python}：無い")
-    bad += [f"解釈系の上の階層 {x}" for x in _parents_real(exe, uid)]
+    for p_ in {link, exe}:
+        try:
+            st_ = os.lstat(p_)
+            if st_.st_uid != uid or (not stat.S_ISLNK(st_.st_mode) and st_.st_mode & 0o022):
+                bad.append(f"解釈系 {p_}：root の所有でない、または書ける")
+        except OSError:
+            bad.append(f"解釈系 {p_}：無い")
+        bad += [f"解釈系の上の階層 {x}" for x in _parents_real(p_, uid)]
     conf = cfg["deploy"]["config"]
     bad += _tree_bad(sysx.path(conf), "設定", uid) + _parents_safe(sysx, conf + "/x")
     if bad:

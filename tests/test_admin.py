@@ -56,15 +56,17 @@ class FakeSys(ad.Sys):
 
 
 _net = None
+_refuse = None
 
 
 def setUpModule():
     """root の権限で動く道具の試験は、既定が偽物（F の条件、PR #40）：試験の全体で本物の命令を「呼ばれたら失敗」に
     差し替える。どの試験が偽物を渡し忘れても、守りが壊れても、本物の useradd などに届かない。"""
-    global _net
+    global _net, _refuse
 
     def refuse(argv, **k):
         raise AssertionError(f"本物の命令に届いた：{argv[:1]}")
+    _refuse = refuse
     _net = mock.patch.object(ad.subprocess, "run", refuse)
     _net.start()
 
@@ -80,9 +82,10 @@ def cfg():
 
 class NetTests(unittest.TestCase):
     def test_default_runner_never_reaches_real_commands(self):
-        real = ad.Sys(root="/")                                  # 既定の命令（指定なし）でも、試験の中では本物に届かない
+        # 網そのものを確かめる。網が壊れても害が無いよう、破壊的な命令は使わない（E の判定 PR #40 の M1）
+        self.assertIs(ad.subprocess.run, _refuse)                 # 差し替わっている（呼ばずに確かめる）
         with self.assertRaises(AssertionError):
-            real.call(["useradd", "should-not-run"])
+            ad.Sys(root="/").call(["true"])                       # 既定の命令（指定なし）でも網で止まる
 
 
 @unittest.skipUnless(os.geteuid() == 0, "所有の付け替えは root の試験だけ")
@@ -219,6 +222,30 @@ class AdminTests(unittest.TestCase):
         rep = ad.run_admin(self.c, sysx=self.sys, require_root=False, tool=tool)
         st = next(x for x in rep["stages"] if x["stage"] == "trust")
         self.assertEqual(st["status"], "failed")
+
+    def test_trust_refuses_symlinks(self):
+        import shutil
+        tool = os.path.join(self.tmp.name, "tool")
+        shutil.copytree(ad.TOOL, tool, ignore=shutil.ignore_patterns(".git", "__pycache__", "tests"))
+        outside = os.path.join(self.tmp.name, "outside")
+        os.makedirs(outside)
+        os.chmod(outside, 0o777)                                           # 書ける場所
+        os.symlink(outside, os.path.join(tool, "arh", "extra"))            # 道具の木の中のリンク
+        rep = ad.run_admin(self.c, sysx=self.sys, require_root=False, tool=tool)
+        st = next(x for x in rep["stages"] if x["stage"] == "trust")
+        self.assertTrue(any("リンクがある" in x for x in st["problems"]))
+        os.unlink(os.path.join(tool, "arh", "extra"))
+        link = os.path.join(self.tmp.name, "tool-link")                    # 道具の場所そのものがリンク
+        os.symlink(tool, link)
+        rep = ad.run_admin(self.c, sysx=self.sys, require_root=False, tool=link)
+        st = next(x for x in rep["stages"] if x["stage"] == "trust")
+        self.assertTrue(any("リンク" in x for x in st["problems"]))
+        conf = self.p(self.c["deploy"]["config"])                          # 設定の木の中のリンク
+        os.symlink(outside, os.path.join(conf, "roles", "a", "extra"))
+        rep = ad.run_admin(self.c, sysx=self.sys, require_root=False, tool=tool)
+        st = next(x for x in rep["stages"] if x["stage"] == "trust")
+        self.assertTrue(any("設定の roles/a/extra：リンク" in x for x in st["problems"]))
+        self.assertFalse(os.path.exists(self.p("/etc/systemd/system/arh-role@.service")))
 
     def test_uid0_alias_refused(self):
         self.sys.users["arh-b"] = User("arh-b", 0)
