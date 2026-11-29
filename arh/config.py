@@ -1,0 +1,311 @@
+"""宣言的な設定（TOML）の読み込みと検証。#6、R-CFG-1〜5
+
+- 形式は TOML（標準ライブラリ tomllib。追加の依存なし。R-CFG-2）。
+- プロファイル（public。一般化した値）に、ホストのローカルの上書き（リポジトリの外。.gitignore）を重ねる。
+- 未知の項目・必須の欠け・型の誤り・モデルの別名・代替のモデル・秘密らしい値は誤り（R-CFG-3、5）。
+- 役割の責務の文章は持たない（規約の正本を参照する。R-CFG-6）。ここにあるのは機械が読む値だけ。
+"""
+
+from __future__ import annotations
+
+import re
+import tomllib
+from dataclasses import dataclass
+from typing import Any
+
+SCHEMA_VERSION = 1
+
+# 完全なモデルの ID（例 claude-opus-5-5、claude-sonnet-5-5-20261001）。別名は不可。
+MODEL_ID = re.compile(r"^claude-[a-z]+-\d+(-\d+)*$")
+MODEL_ALIASES = {"opus", "sonnet", "haiku", "fable", "default", "best", "opusplan"}
+EFFORTS = {"low", "medium", "high", "xhigh", "max"}
+DURATION = re.compile(r"^\d+(s|min|h|d)$")
+ROLE_KEY = re.compile(r"^[a-z]$")
+LABEL = re.compile(r"^[A-Za-z0-9:._/-]+$")
+WAKE_EVENTS = {"queue", "job_done", "resume_after_limit", "heartbeat", "manual"}
+AUDIT_TRIGGERS = {"phase_transition", "adoption", "candidate_limit", "p0_stalled", "daily_dashboard"}
+QUEUE_KINDS = {"issue", "pr"}
+
+# 公開してはならない値の型（R-SEC-7）。設定のどの文字列にも現れてはならない。
+LEAK_PATTERNS = [
+    (re.compile(r"(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}"), "GitHub のトークン"),
+    (re.compile(r"github_pat_[A-Za-z0-9_]{20,}"), "GitHub のトークン"),
+    (re.compile(r"sk-ant-[A-Za-z0-9_-]{10,}"), "Anthropic の鍵"),
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "秘密鍵"),
+    (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "メールアドレス"),
+    (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "IP アドレス"),
+    (re.compile(r"\bsession_[0-9A-Za-z]{16,}\b"), "セッションの ID"),
+    (re.compile(r"\btrig_[0-9A-Za-z]{16,}\b"), "定期の起動の ID"),
+    (re.compile(r"\benv_[0-9A-Za-z]{16,}\b"), "環境の ID"),
+    (re.compile(r"^/(root|home/[^/]+)(/|$)"), "利用者のホームの絶対パス"),
+]
+
+
+class ConfigError(ValueError):
+    def __init__(self, errors: list[str]):
+        super().__init__("\n".join(errors))
+        self.errors = errors
+
+
+# ---------------------------------------------------------------- 小さいスキーマ
+
+@dataclass(frozen=True)
+class F:
+    """項目の定義。type は Python の型か、検査の関数。"""
+    type: Any
+    required: bool = False
+    check: Any = None  # (値) -> 誤りの文 か None
+
+
+def _str(pattern: re.Pattern | None = None, what: str = ""):
+    def c(v):
+        if pattern is not None and not pattern.search(v):
+            return f"形が違う（{what}）: {v!r}"
+        return None
+    return c
+
+
+def _enum(values: set[str]):
+    return lambda v: None if v in values else f"{sorted(values)} のどれか: {v!r}"
+
+
+def _model(v: str):
+    if v.lower() in MODEL_ALIASES or "[" in v:
+        return f"別名・修飾つきのモデルは使えない（完全な ID を書く）: {v!r}"
+    if not MODEL_ID.match(v):
+        return f"完全なモデルの ID の形でない: {v!r}"
+    return None
+
+
+def _list_of(item_type, check=None):
+    def c(v):
+        for i, x in enumerate(v):
+            if not isinstance(x, item_type):
+                return f"[{i}] の型が {item_type.__name__} でない"
+            if check:
+                e = check(x)
+                if e:
+                    return f"[{i}] {e}"
+        return None
+    return c
+
+
+QUEUE_RULE = {
+    "repo": F(str, True),
+    "kind": F(list, False, _list_of(str, _enum(QUEUE_KINDS))),
+    "labels_all": F(list, True, _list_of(str, _str(LABEL, "ラベル"))),
+}
+
+ROLE = {
+    "title": F(str, True),
+    "model": F(str, True, _model),
+    "effort": F(str, True, _enum(EFFORTS)),
+    "fallback": F(str, True, _enum({"none"})),        # 代替のモデルは使わない（R-ORC-7）
+    "workdir": F(str, True),
+    "memory": F(str, True, _enum({"per-role"})),       # 記憶は役割ごと（R-SEC-2）
+    "runtime": F(str, True),                           # 使う実行の環境の名前（[runtimes] のキー）
+    "write": F(list, True, _list_of(str)),
+    "queue": F(list, True),                            # QUEUE_RULE の一覧
+    "wake": F(list, True, _list_of(str, _enum(WAKE_EVENTS))),
+    "heartbeat": F(str, False, _str(DURATION, "期間 例 1h")),
+    "priority": F(int, True),
+    "gpu": F(bool, False),
+    "session_name": F(str, False),                     # 現行の環境のセッションの名前（ローカルの上書きで。#4 の対応づけ）
+}
+
+RUNTIME = {
+    "kind": F(str, True, _enum({"venv", "none"})),
+    "requirements": F(str, False),                     # 版を固定した依存の一覧（研究のリポジトリの中のパス）
+    "extras": F(list, False, _list_of(str)),
+}
+
+SCHEMA = {
+    "schema_version": F(int, True),
+    "project": (True, {
+        "name": F(str, True, _str(re.compile(r"^[a-z0-9][a-z0-9-]*$"), "小文字・数字・-")),
+        "rules_repo": F(str, True),                    # 規約の正本のあるリポジトリ（repositories のキー）
+        "rules_path": F(str, True),
+        "dashboard_issue": F(int, False),
+    }),
+    "repositories": (True, "map", {
+        "url": F(str, True, _str(re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+(\.git)?$"), "https の GitHub の URL")),
+        "default_branch": F(str, True),
+        "clone": F(bool, False),                       # 役割の作業の場所に取得するか
+    }),
+    "deploy": (True, {
+        "root": F(str, True),
+        "state": F(str, True),
+        "config": F(str, True),
+    }),
+    "dispatch": (True, {
+        "interval": F(str, True, _str(DURATION, "期間")),
+        "lease_branch": F(str, False),
+    }),
+    "resources": (True, {
+        "cpu_cores_max": F(int, True),
+        "memory_max": F(str, False, _str(re.compile(r"^\d+[KMGT]$"), "例 48G")),
+        "gpus": F(int, True),
+        "gpu_exclusive_for_perf": F(bool, True),
+    }),
+    "dependencies": (True, {
+        "python": F(str, True, _str(re.compile(r"^3\.\d+$"), "例 3.13")),
+        "claude_code": F(str, True),                   # 版。"unpinned" は検査で「未固定」
+        "reference_solver": F(dict, False),
+    }),
+    "runtimes": (True, "map", RUNTIME),
+    "secrets": (False, "map", {
+        "kind": F(str, True, _enum({"claude-oauth-token", "github-token", "ssh-key"})),
+        "file": F(str, True, _str(re.compile(r"^[A-Za-z0-9._<>-]+$"), "ファイルの名前だけ")),
+    }),
+    "audits": (False, "map", {
+        "role": F(str, True),
+        "triggers": F(list, True, _list_of(str, _enum(AUDIT_TRIGGERS))),
+    }),
+    "roles": (True, "map", ROLE),
+}
+
+
+def _check_fields(path: str, d: Any, fields: dict[str, F], errors: list[str]) -> None:
+    if not isinstance(d, dict):
+        errors.append(f"{path}: 表（table）でない")
+        return
+    for k in d:
+        if k not in fields:
+            errors.append(f"{path}.{k}: 未知の項目")
+    for k, f in fields.items():
+        if k not in d:
+            if f.required:
+                errors.append(f"{path}.{k}: 必須の項目が無い")
+            continue
+        v = d[k]
+        if f.type is int and isinstance(v, bool) or not isinstance(v, f.type):
+            errors.append(f"{path}.{k}: 型が {f.type.__name__} でない")
+            continue
+        if f.check:
+            e = f.check(v)
+            if e:
+                errors.append(f"{path}.{k}: {e}")
+
+
+def _walk_strings(v: Any, path: str):
+    if isinstance(v, str):
+        yield path, v
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield from _walk_strings(k, f"{path}.<key>")
+            yield from _walk_strings(x, f"{path}.{k}")
+    elif isinstance(v, list):
+        for i, x in enumerate(v):
+            yield from _walk_strings(x, f"{path}[{i}]")
+
+
+def leak_findings(d: Any, allow_home_paths: bool = False) -> list[str]:
+    out = []
+    for path, s in _walk_strings(d, "$"):
+        for rx, what in LEAK_PATTERNS:
+            if allow_home_paths and what.startswith("利用者のホーム"):
+                continue
+            if rx.search(s):
+                out.append(f"{path}: {what}らしい値")
+    return out
+
+
+def validate(d: dict, public: bool = True) -> list[str]:
+    """誤りの一覧を返す（空なら正しい）。public=True はリポジトリに置く設定（漏えいの検査を厳しくする）。"""
+    errors: list[str] = []
+    for k in d:
+        if k not in SCHEMA:
+            errors.append(f"{k}: 未知の項目")
+    for k, spec in SCHEMA.items():
+        if isinstance(spec, F):
+            _check_fields("$", {k: d[k]} if k in d else {}, {k: spec}, errors)
+            continue
+        required, *rest = spec
+        if k not in d:
+            if required:
+                errors.append(f"{k}: 必須の表が無い")
+            continue
+        if rest[0] == "map":
+            if not isinstance(d[k], dict) or not d[k]:
+                errors.append(f"{k}: 1 つ以上の項目の表が要る")
+                continue
+            for name, sub in d[k].items():
+                _check_fields(f"{k}.{name}", sub, rest[1], errors)
+        else:
+            _check_fields(k, d[k], rest[0], errors)
+    if errors:
+        return errors  # 形が違う場合、相互の参照の検査はしない
+
+    if d["schema_version"] != SCHEMA_VERSION:
+        errors.append(f"schema_version: {SCHEMA_VERSION} だけを読める")
+    repos = d["repositories"]
+    if d["project"]["rules_repo"] not in repos:
+        errors.append("project.rules_repo: repositories に無い")
+    for r in d["roles"]:
+        if not ROLE_KEY.match(r):
+            errors.append(f"roles.{r}: 役割のキーは英小文字 1 字")
+    for r, role in d["roles"].items():
+        if role["runtime"] not in d["runtimes"]:
+            errors.append(f"roles.{r}.runtime: runtimes に無い")
+        if "heartbeat" in role["wake"] and "heartbeat" not in role:
+            errors.append(f"roles.{r}: wake に heartbeat があるのに heartbeat の期間が無い")
+        if "heartbeat" in role and "heartbeat" not in role["wake"]:
+            errors.append(f"roles.{r}.heartbeat: wake に heartbeat が無い")
+        if not role["queue"]:
+            errors.append(f"roles.{r}.queue: 空（起動の条件が無い）")
+        for i, q in enumerate(role["queue"]):
+            _check_fields(f"roles.{r}.queue[{i}]", q, QUEUE_RULE, errors)
+            if isinstance(q, dict) and q.get("repo") not in repos:
+                errors.append(f"roles.{r}.queue[{i}].repo: repositories に無い")
+        if role.get("gpu") and d["resources"]["gpus"] < 1:
+            errors.append(f"roles.{r}.gpu: resources.gpus が 0")
+    for a, audit in d.get("audits", {}).items():
+        if audit["role"] not in d["roles"]:
+            errors.append(f"audits.{a}.role: roles に無い")
+    errors += leak_findings(d, allow_home_paths=not public)
+    return errors
+
+
+def merge(base: dict, over: dict) -> dict:
+    """ローカルの上書きを重ねる（表は再帰で、それ以外は置き換え）。"""
+    out = dict(base)
+    for k, v in over.items():
+        if isinstance(v, dict) and isinstance(out.get(k), dict):
+            out[k] = merge(out[k], v)
+        else:
+            out[k] = v
+    return out
+
+
+def load(profile_path: str, local_path: str | None = None) -> dict:
+    """プロファイル（public の検査）と、任意のローカルの上書きを読んで、検証済みの設定を返す。"""
+    with open(profile_path, "rb") as f:
+        prof = tomllib.load(f)
+    errs = validate(prof, public=True)
+    if errs:
+        raise ConfigError([f"{profile_path}: {e}" for e in errs])
+    if local_path is None:
+        return prof
+    with open(local_path, "rb") as f:
+        local = tomllib.load(f)
+    if "secrets" in local and any(isinstance(v, dict) and "value" in v for v in local["secrets"].values()):
+        raise ConfigError([f"{local_path}: secrets に値を書かない（置き場所の名前だけ）"])
+    merged = merge(prof, local)
+    errs = validate(merged, public=False)
+    if errs:
+        raise ConfigError([f"{local_path} を重ねた設定: {e}" for e in errs])
+    return merged
+
+
+def unpinned(d: dict) -> list[str]:
+    """版を固定していない依存（R-DEP-5 の「未固定」の表示）。"""
+    out = []
+    if d["dependencies"]["claude_code"] in ("", "unpinned", "latest"):
+        out.append("dependencies.claude_code")
+    rs = d["dependencies"].get("reference_solver")
+    if rs is not None and (not isinstance(rs, dict) or not rs.get("rev") or rs.get("rev") == "unpinned"):
+        out.append("dependencies.reference_solver")
+    for name, rt in d["runtimes"].items():
+        if rt["kind"] == "venv" and not rt.get("requirements"):
+            out.append(f"runtimes.{name}.requirements")
+    return out
