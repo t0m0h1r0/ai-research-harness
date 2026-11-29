@@ -151,6 +151,8 @@ SCHEMA = {
         "python": F(str, True, _str(re.compile(r"^3\.\d+$"), "例 3.13")),
         "claude_code": F(str, True),                   # 版。"unpinned" は検査で「未固定」
         "reference_solver": F(dict, False),
+        "pin_exceptions": F(dict, False, lambda v: None if all(isinstance(x, str) and x.strip() for x in v.values())
+                            else "値は理由の文（空でない文字列）"),   # 未固定を許す項目と理由（R-DEP-5）
     }),
     "runtimes": (True, "map", RUNTIME),
     "secrets": (False, "map", {

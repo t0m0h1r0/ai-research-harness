@@ -8,7 +8,7 @@
 
 sessions：役割のセッションの状態（動作中・待機・利用枠で停止・失敗・不明）を JSON で出す。
 読み取りだけ。--output のファイルは 0600 で作る（識別の情報を含みうるため。リポジトリの外に置く）。
-終了の状態：0 = 対応の要るものが無い、3 = 対応の要るもの（失敗・不明・解除の後の未再開・停滞・重複、
+終了の状態（sessions）：0 = 対応の要るものが無い、3 = 対応の要るもの（失敗・不明・解除の後の未再開・停滞・重複、
 または検出器が確かめられなかった：役割が 0 件・登録の誤り・登録の場所が無い）がある、2 = 使い方の誤り。
 誤りの文（arh: …）は内部のパスを含みうる。共有しない出力として扱う。
 """
@@ -118,10 +118,12 @@ def cmd_doctor(a: argparse.Namespace) -> int:
 
 
 def cmd_deploy(a: argparse.Namespace) -> int:
+    """終了の状態：0 = 全ての段と動作の確認が済み、研究を開始できる／3 = 展開は済んだが、未実装の段か
+    PASS でない確認があるので研究を開始しない／1 = 段の失敗（衝突など）／2 = 使い方の誤り。"""
     try:
         rep = deploy.deploy(a.profile, a.local, os.path.abspath(a.prefix), dry_run=a.dry_run,
-                            claude_home=a.claude_home, run_doctor=not a.skip_doctor)
-        code = 0
+                            claude_home=a.claude_home, run_doctor=not a.skip_doctor, network=not a.offline)
+        code = 0 if rep["ready_to_start"] else 3
     except deploy.DeployError as e:
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": e.step, "problems": e.problems}
         code = 1
@@ -160,6 +162,7 @@ def main(argv: list[str] | None = None) -> int:
     dp.add_argument("--prefix", required=True, help="展開先の親（試験用の一時のディレクトリ）")
     dp.add_argument("--dry-run", action="store_true", help="検査と計画だけ（何も書かない）")
     dp.add_argument("--skip-doctor", action="store_true", help="前提の検査を省く（試験用）")
+    dp.add_argument("--offline", action="store_true", help="GitHub への問い合わせをしない（認証の確認は MISSING）")
     dp.add_argument("--claude-home", default="~/.claude")
     dp.set_defaults(func=cmd_deploy)
     a = p.parse_args(argv)

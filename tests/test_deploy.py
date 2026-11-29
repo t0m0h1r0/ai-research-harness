@@ -197,6 +197,134 @@ class DeployTests(Base):
         self.assertNotIn(self.tmp.name, json.dumps(rep, ensure_ascii=False))
 
 
+class ReviewCasesTests(Base):
+    """C の判定（PR #16、38cfb11）。"""
+
+    def test_sigkill_between_dir_mkdir_and_chmod_then_rerun(self):
+        import signal
+        import subprocess
+        import sys
+        code = (
+            "import os, signal, sys\n"
+            f"sys.path.insert(0, {os.path.dirname(HERE)!r})\n"
+            "from arh import deploy as dp\n"
+            "real = os.chmod\n"
+            "def chmod(p, m, *a, **k):\n"
+            "    if str(p).endswith(tuple(f'.arh-tmp-{os.getpid()}' for _ in [0])) and m == 0o775:\n"
+            "        os.kill(os.getpid(), signal.SIGKILL)\n"
+            "    return real(p, m, *a, **k)\n"
+            "os.chmod = chmod\n"
+            f"dp.deploy({PROFILE!r}, None, {self.prefix!r}, claude_home={self.home!r}, home='/nonexistent-h', run_doctor=False)\n"
+        )
+        p = subprocess.run([sys.executable, "-c", code], capture_output=True, timeout=60)
+        self.assertEqual(p.returncode, -signal.SIGKILL)
+        self.assertTrue(any(".arh-tmp-" in x for x in tree(self.prefix)))    # 一時の名前のディレクトリが残る
+        self.assertFalse(os.path.exists(os.path.join(self.prefix, "var/lib/arh/basilisk-cupy/locks")))
+        rep = self.run_deploy()
+        self.assertTrue(all(s["ok"] for s in rep["steps"]))
+        self.assertFalse(any(".arh-tmp-" in x for x in tree(self.prefix)))
+        st = os.stat(os.path.join(self.prefix, "var/lib/arh/basilisk-cupy/locks"))
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o775)
+
+    def test_intermediate_symlink_is_conflict_and_nothing_written_outside(self):
+        outside = os.path.join(self.tmp.name, "outside")
+        os.makedirs(outside)
+        os.makedirs(self.prefix)
+        os.symlink(outside, os.path.join(self.prefix, "srv"))
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_deploy()
+        self.assertEqual(cm.exception.step, "inspect")
+        self.assertTrue(any("シンボリックリンク" in p for p in cm.exception.problems))
+        self.assertEqual(os.listdir(outside), [])
+
+    def test_unreadable_registry_stops_at_prefix(self):
+        wd = os.path.join(self.tmp.name, "live-work")
+        os.makedirs(wd)
+        with open(os.path.join(self.home, "sessions", "1.json"), "w") as f:
+            json.dump({"sessionId": "x", "cwd": wd, "status": "idle"}, f)    # pid が無い
+        with self.assertRaises(dp.DeployError) as cm:
+            dp.deploy(PROFILE, None, os.path.join(wd, "p"), claude_home=self.home, run_doctor=False)
+        self.assertEqual(cm.exception.step, "prefix")
+        with open(os.path.join(self.home, "sessions", "1.json"), "w") as f:
+            f.write("{")
+        self.assertTrue(dp.check_prefix(os.path.join(self.tmp.name, "elsewhere"), self.home))
+
+    def test_dir_appearing_after_inspect(self):
+        made = {}
+
+        def racer(it):
+            if it.kind == "dir" and not made:
+                made["p"] = it.path
+                os.mkdir(it.path)
+            dp._create(it)
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_deploy(create_fn=racer)
+        self.assertEqual(cm.exception.step, "apply")
+
+
+class SingleEntryTests(Base):
+    """R-DEP-10：全ての段を報告し、未実装を黙って飛ばさない。R-DEP-6・9：全て PASS でなければ開始しない。"""
+
+    def test_all_stages_reported_and_not_implemented_listed(self):
+        rep = self.run_deploy()
+        self.assertEqual([x["stage"] for x in rep["stages"]],
+                         ["preflight", "dependencies", "os-users", "repositories", "layout", "auth",
+                          "scheduling", "verification", "start"])
+        self.assertEqual(rep["not_implemented"], ["dependencies", "os-users", "repositories", "scheduling", "start"])
+        self.assertEqual({x["stage"]: x["status"] for x in rep["stages"]}["layout"], "done")
+        self.assertFalse(rep["research_started"])
+        self.assertFalse(rep["ready_to_start"])
+
+    def test_verification_items_and_states(self):
+        rep = self.run_deploy()   # 前提の確認を省いた
+        v = {x["item"]: x["result"] for x in rep["verification"]}
+        self.assertEqual(set(v), {"a-versions", "b-auth", "c-separation", "d-models", "e-research-tests",
+                                  "f-reproduction"})
+        self.assertTrue(all(r == "NOT RUN" for r in v.values()))
+        self.assertIn("研究を開始しない", rep["decision"])
+
+    def fake_checks(self, auth=dr.PASS, github=True, version=dr.PASS):
+        cs = [dr.Check("claude:version", version, "x"), dr.Check("claude:auth", auth, "x")]
+        if github:
+            cs.append(dr.Check("github:auth", dr.PASS, "x"))
+        return lambda *a, **k: cs
+
+    def test_versions_fail_when_unpinned_and_pass_with_exceptions(self):
+        rep = self.run_deploy(run_doctor=True, doctor_fn=self.fake_checks())
+        v = {x["item"]: x for x in rep["verification"]}
+        self.assertEqual(v["a-versions"]["result"], "FAIL")       # プロファイルは未固定
+        self.assertEqual(v["b-auth"]["result"], "PASS")
+        local = os.path.join(self.tmp.name, "local.toml")
+        with open(local, "w") as f:
+            f.write('[dependencies]\nclaude_code = "9.9.9"\n'
+                    '[dependencies.pin_exceptions]\n'
+                    '"dependencies.reference_solver" = "取得元が未記録"\n')
+            for r in ("impl", "audit", "qa", "design"):
+                f.write(f'[runtimes.{r}]\nrequirements = "requirements.lock"\n')
+        rep = dp.deploy(PROFILE, local, self.prefix + "-2", claude_home=self.home, home=self.tmp.name + "/h",
+                        run_doctor=True, doctor_fn=self.fake_checks())   # 設定が違うので別の展開先
+        v = {x["item"]: x for x in rep["verification"]}
+        self.assertEqual(v["a-versions"]["result"], "PASS")
+        self.assertIn("例外 1 件", v["a-versions"]["detail"])
+        self.assertFalse(rep["ready_to_start"])                   # ほかの項目が NOT RUN
+
+    def test_auth_missing_when_offline(self):
+        rep = self.run_deploy(run_doctor=True, doctor_fn=self.fake_checks(github=False))
+        v = {x["item"]: x["result"] for x in rep["verification"]}
+        self.assertEqual(v["b-auth"], "MISSING")
+        with self.assertRaises(dp.DeployError) as cm:       # 認証の FAIL は前提の確認の段で止まる
+            self.run_deploy(run_doctor=True, doctor_fn=self.fake_checks(auth=dr.FAIL))
+        self.assertEqual(cm.exception.step, "preflight")
+
+    def test_bad_pin_exception_reason_rejected(self):
+        local = os.path.join(self.tmp.name, "local.toml")
+        with open(local, "w") as f:
+            f.write('[dependencies.pin_exceptions]\n"dependencies.reference_solver" = ""\n')
+        from arh import config
+        with self.assertRaises(config.ConfigError):
+            config.load(PROFILE, local)
+
+
 class PrefixTests(Base):
     def test_rejects_unsafe_prefixes(self):
         self.assertTrue(dp.check_prefix("relative/path", self.home))
@@ -229,7 +357,8 @@ class CliTests(Base):
         with redirect_stdout(out):
             code = main(["deploy", "--profile", PROFILE, "--prefix", self.prefix, "--skip-doctor",
                          "--claude-home", self.home])
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 3)   # 展開は済んだが、未実装の段と PASS でない確認があるので研究を開始しない
+        self.assertFalse(json.loads(out.getvalue())["research_started"])
         os.chmod(os.path.join(self.prefix, "srv/arh/basilisk-cupy", "a"), 0o777)
         out = io.StringIO()
         with redirect_stdout(out):
