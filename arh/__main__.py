@@ -22,7 +22,7 @@ import os
 import sys
 import time
 
-from . import config, deploy, doctor, queue, sessionstate
+from . import config, deploy, dispatch, doctor, queue, sessionstate
 
 
 def _duration(text: str) -> float | None:
@@ -172,6 +172,46 @@ def cmd_deploy(a: argparse.Namespace) -> int:
     return code
 
 
+def _fixture_fetch(d):
+    def fetch(key, url):
+        path = os.path.join(d, f"{key}.jsonl")
+        if not os.path.exists(path):
+            return queue.RepoRead(False, error="試験のデータが無い")
+        with open(path, encoding="utf-8") as f:
+            return queue.parse_lines(key, f.read())
+    return fetch
+
+
+def cmd_dispatch(a: argparse.Namespace) -> int:
+    cfg = config.load(a.profile, a.local)
+    paths = dispatch.Paths(a.state or cfg["deploy"]["state"])
+    reads = queue.read_all(cfg, _fixture_fetch(a.fixture_dir) if a.fixture_dir else queue.fetch_gh)
+    rep = dispatch.dispatch(cfg, paths, a.config_dir or cfg["deploy"]["config"], reads, time.time(),
+                            launcher=a.launcher, dry_run=a.dry_run, no_lease=a.no_lease)
+    print(json.dumps(rep, ensure_ascii=False, indent=2))
+    return 0 if "refused" not in rep else 3
+
+
+def cmd_role_run(a: argparse.Namespace) -> int:
+    cfg = config.load(a.profile, a.local)
+    if a.role not in cfg["roles"]:
+        print("arh: 未知の役割", file=sys.stderr)
+        return 2
+    paths = dispatch.Paths(a.state or cfg["deploy"]["state"])
+    pend = os.path.join(paths.state, "roles", f"{a.role}.pending")
+    reason, sig = "manual", ""
+    try:
+        with open(pend, encoding="utf-8") as f:
+            d = json.load(f)
+        reason, sig = str(d.get("reason", reason)), str(d.get("signature", ""))
+        os.unlink(pend)
+    except (OSError, ValueError):
+        pass
+    rep = dispatch.role_run(cfg, a.role, paths, a.config_dir or cfg["deploy"]["config"], reason, sig)
+    print(json.dumps(rep, ensure_ascii=False, indent=2))
+    return 0 if rep.get("end_reason") == "completed" else 3
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="arh")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -215,6 +255,23 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--claude-home", default="~/.claude")
     q.add_argument("--fixture-dir", help="GitHub の代わりに <repo のキー>.jsonl を読む（試験用）")
     q.set_defaults(func=cmd_queue)
+    dsp = sub.add_parser("dispatch", help="起動の判定の本体：仕事のある役割だけを 1 つずつ起動する")
+    dsp.add_argument("--profile", required=True)
+    dsp.add_argument("--local")
+    dsp.add_argument("--state", help="状態の場所（既定は設定の deploy.state）")
+    dsp.add_argument("--config-dir", help="設定の場所（既定は設定の deploy.config）")
+    dsp.add_argument("--launcher", choices=["inline", "systemd"], default="systemd")
+    dsp.add_argument("--dry-run", action="store_true")
+    dsp.add_argument("--no-lease", action="store_true", help="稼働の権利の検査（未実装）を省く。単一のホストの試験だけ")
+    dsp.add_argument("--fixture-dir", help="GitHub の代わりに <repo のキー>.jsonl を読む（試験用）")
+    dsp.set_defaults(func=cmd_dispatch)
+    rr = sub.add_parser("role-run", help="1 役割の 1 回の起動（systemd の unit の中身）")
+    rr.add_argument("role")
+    rr.add_argument("--profile", required=True)
+    rr.add_argument("--local")
+    rr.add_argument("--state")
+    rr.add_argument("--config-dir")
+    rr.set_defaults(func=cmd_role_run)
     a = p.parse_args(argv)
     try:
         return a.func(a)
