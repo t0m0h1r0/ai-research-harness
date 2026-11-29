@@ -1,0 +1,8 @@
+== 1. a compressed binary without a NUL byte (a small PDF with a FlateDecode stream)
+push exit 0 | files exit 0 (0 = passed as clean)
+control (same + one NUL): push exit 1
+== 2. two file names that differ only in non-UTF-8 bytes
+token in one of them: push exit 0
+control (that file alone): push exit 1
+== 3. time to check a modification of a large indented JSON (every 10th number changed)
+  20004 lines (0.2 MB): exit TIMEOUT,  600.0 s (git show of the same commit: 0.01 s)

@@ -1,0 +1,21 @@
+=== pr18c/probe.py
+== files mode (exit 0 = passed as clean)
+clean PNG                                                  exit 0
+token in a tEXt chunk (control)                            exit 1
+token in a PLTE chunk (raw bytes)                          exit 1
+token raw in IDAT after the end of the zlib stream         exit 1
+token raw in a tIME chunk                                  exit 1
+token appended after IEND                                  exit 1
+== a binary that enters only through a merge commit (push)
+unknown binary with a token, added in the merge commit     exit 1
+   git show of the merge: ['diff --cc x.bin', 'index 0000000,0000000..beb1b12', 'new file mode 100644', 'Binary files differ']
+same file added in an ordinary commit (control)            exit 1
+=== pr18b/hook_push.py
+clean commit                                                     push ACCEPTED | value printed: False
+token (after '_'), repository carries its own arh/ package       push rejected | value printed: False
+token on a branch that is not checked out                        push rejected | value printed: False
+token in an annotated tag's message                              push rejected | value printed: False
+local forbidden value                                            push rejected | value printed: False
+no local forbidden list                                          push rejected | value printed: False
+tool not found                                                   push rejected | value printed: False
+the same clean commit with the list back                         push ACCEPTED | value printed: False

@@ -1,0 +1,7 @@
+modifications of text files >= 2000 lines: 18 | over 10 s: 3
+  0548269  115203 lines > 60 s docs/figures/mac_momentum.json
+  15ccb6a   77895 lines  15.5 s docs/figures/mac_layered.json
+  2b9721f   73943 lines  10.9 s docs/figures/r0_eval_r0_quick.json
+  628d687   58541 lines   9.4 s docs/figures/mac_layered.json
+  2b9721f   61895 lines   8.1 s docs/figures/r0_eval_basilisk_quick.json
+  2b9721f   63006 lines   8.0 s docs/figures/r0_eval_conserving-base_quick.json

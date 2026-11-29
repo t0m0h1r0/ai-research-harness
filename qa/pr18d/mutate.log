@@ -1,0 +1,16 @@
+killed   merge: first parent only
+killed   root commit not read
+SURVIVED merge: branch contents counted again
+killed   merge: nothing inspected
+SURVIVED merge: lines of any parent counted
+SURVIVED replaced lines not read
+SURVIVED PNG not treated as binary by signature
+SURVIVED binary old blob diffed as text
+SURVIVED submodule not skipped
+killed   PNG raw bytes not scanned
+killed   bytes after the zlib stream ignored
+killed   other chunks' raw bytes ignored
+SURVIVED sPLT allowed again
+TIMEOUT  inflate limit not enforced
+killed   file name not checked
+SURVIVED (control: no-op, must survive)
