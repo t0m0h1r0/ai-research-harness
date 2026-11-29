@@ -70,6 +70,7 @@ with Env() as env:
     with mock.patch("os.stat", stat):
         rc, t = cli(env); print("%-62s %s" % ("same, sessions/ can not be accessed (stat denied)", " ".join(next(l for l in t.splitlines() if "existing-environment" in l).split())[:90]))
 print("== other leak paths: values from a local override that reach a detail")
-for label, add in (("e-mail as a role's runtime name", '[roles.a]\nruntime = "%s"\n' % EMAIL), ("home path as deploy.root", '[deploy]\nroot = "/ho" + "me/%s/x"\n' % "someone"),
-                   ("wrong type value that is a path", '[resources]\ngpus = "/ho" + "me/someone/x"\n')):
-    case(label, setup=lambda e, add=add: append(e, add), markers=[("e-mail", EMAIL), ("home path", "/ho" + "me/someone"), ("local path", lambda e: e.local)])
+HOME_X = "/ho" + "me/someone/x"   # synthetic, assembled at run time
+for label, add in (("e-mail as a role's runtime name", '[roles.a]\nruntime = "%s"\n' % EMAIL), ("home path as deploy.root", '[deploy]\nroot = "%s"\n' % HOME_X),
+                   ("wrong type value that is a path", '[resources]\ngpus = "%s"\n' % HOME_X)):
+    case(label, setup=lambda e, add=add: append(e, add), markers=[("e-mail", EMAIL), ("home path", HOME_X), ("local path", lambda e: e.local)])

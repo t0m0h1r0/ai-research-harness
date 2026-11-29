@@ -23,3 +23,4 @@ same, sessions/ can not be accessed (stat denied)              UNKNOWN existing-
 e-mail as a role's runtime name                                exit 1 | checks reported 14 | in output: -
 home path as deploy.root                                       exit 1 | checks reported 14 | in output: -
 wrong type value that is a path                                exit 1 | checks reported 14 | in output: -
+(note) The last two cases of probe.log duplicated a TOML table, so they exercised only a parse error; see leak_values.py.

@@ -1,0 +1,5 @@
+e-mail as a role's runtime name            exit 1 | FAIL config 誤り         | value in output: False | local path in output: False
+home path as deploy.root                   exit 0 | PASS config 正しい（役割     | value in output: False | local path in output: False
+a path where gpus wants a number           exit 1 | FAIL config 誤り         | value in output: False | local path in output: False
+home path as a role's work directory       exit 0 | PASS config 正しい（役割     | value in output: False | local path in output: False
+e-mail as the pinned Claude Code version   exit 1 | FAIL config 誤り         | value in output: False | local path in output: False
