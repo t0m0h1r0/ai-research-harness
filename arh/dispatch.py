@@ -47,8 +47,8 @@ LOCK_REPORT_AFTER = 12 * 3600   # 役割の鍵がこれより長く使われ続�
 PENDING_MAX = 4096          # 判定が渡す起動の理由の大きさの上限
 LOCK_BUSY = 75              # 本体が役割の鍵を取れなかった（attach などが使用中）。記録・保留を変えない
 RATE_LIMIT_MAX = 3          # 利用枠で続けて終わった回数の上限（超えたら保留。時計のずれ・枠の違いで起こし続けない）
-RATE_LIMIT_FALLBACK = 5 * 3600
-RATE_LIMIT_WINDOW_MAX = 7 * 86400   # 利用枠の最長の窓（7 日）。これより先の解除の時刻は使わない（E の判定 PR #30 の Minor 1）   # 利用枠の解除の時刻が出力に無いとき、終わりの時刻からこの時間を解除とみなす（5 時間の窓）
+RATE_LIMIT_FALLBACK = 5 * 3600   # 利用枠の解除の時刻が出力に無いとき、終わりの時刻からこの時間を解除とみなす（5 時間の窓）
+RATE_LIMIT_WINDOW_MAX = 7 * 86400   # 利用枠の最長の窓（7 日）。これより先の解除の時刻は使わない（E の判定 PR #30 の Minor 1）
 ACTIVE_STATES = ("active", "activating", "deactivating", "reloading", "refreshing")
 INACTIVE_STATES = ("inactive", "failed")
 
