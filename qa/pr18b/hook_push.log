@@ -1,0 +1,8 @@
+clean commit                                                     push ACCEPTED | value printed: False
+token (after '_'), repository carries its own arh/ package       push rejected | value printed: False
+token on a branch that is not checked out                        push rejected | value printed: False
+token in an annotated tag's message                              push rejected | value printed: False
+local forbidden value                                            push rejected | value printed: False
+no local forbidden list                                          push rejected | value printed: False
+tool not found                                                   push rejected | value printed: False
+the same clean commit with the list back                         push ACCEPTED | value printed: False

@@ -1,0 +1,8 @@
+killed   word boundary back (token)
+killed   word boundary back (session id)
+killed   forbidden value boundary back
+killed   argparse echo back (top)
+killed   push without local list passes
+SURVIVED hook without -I
+killed   tool missing passes
+SURVIVED textconv allowed
