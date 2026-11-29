@@ -42,6 +42,8 @@ FORBIDDEN_TOOLS = ("CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger"
 FORBIDDEN_TOOL_PREFIXES = ("mcp__claude-code-remote__",)
 DENY_SKILLS = ("Skill(loop)", "Skill(schedule)")
 UNKNOWN_REPORT_AFTER = 3     # 不明が続いたら報告する回数（R-ORC-5）
+LOCK_BUSY = 75              # 本体が役割の鍵を取れなかった（attach などが使用中）。記録・保留を変えない
+RATE_LIMIT_FALLBACK = 5 * 3600   # 利用枠の解除の時刻が出力に無いとき、終わりの時刻からこの時間を解除とみなす（5 時間の窓）
 ACTIVE_STATES = ("active", "activating", "deactivating", "reloading", "refreshing")
 INACTIVE_STATES = ("inactive", "failed")
 
@@ -177,15 +179,20 @@ def effective_last_run(rec: dict, active: bool) -> dict | str:
 
 
 def build_state(paths: Paths, roles: list[str],
-                active: Callable[[str], bool | None] | None = None) -> tuple[dict, dict[str, dict]]:
-    """(queue.judge に渡す state, 役割ごとのセッションの状態)。材料は役割の unit の状態と記録だけ
+                active: Callable[[str], bool | None] | None = None,
+                now: float | None = None) -> tuple[dict, dict[str, dict]]:
+    """(queue.judge に渡す state, 役割ごとのセッションの状態)。材料は役割の鍵・unit の状態・記録だけ
     （役割の ~/.claude は読まない。設計 0.5 の E の M2）。"""
     active = active or lock_activity(paths)
+    now = time.time() if now is None else now
     st: dict[str, Any] = {"roles": {}}
     sessions: dict[str, dict] = {}
     for r in roles:
         if os.path.lexists(paths.hold(r)):
             sessions[r] = {"state": "unknown"}      # 保留（モデルの不一致など）：運用者が確かめるまで起こさない
+            continue
+        if lock_held(paths.lock(f"role-{r}")):
+            sessions[r] = {"state": "running"}      # 役割の鍵が使われている（attach など。C の判定 PR #30）
             continue
         act = active(r)
         if act is None:
@@ -202,6 +209,10 @@ def build_state(paths: Paths, roles: list[str],
             st["roles"][r] = "invalid"
             sessions[r] = {"state": "idle"}
             continue
+        if not os.path.isdir(os.path.dirname(paths.stream(r))):
+            # 出力の場所が無いと unit は開始の段より前に失敗し、記録が変わらないので、周期ごとに起こし直してしまう
+            sessions[r] = {"state": "unknown"}
+            continue
         if rec.get("status") == "initial":
             sessions[r] = {"state": "idle"}         # デプロイの直後：前回の実行なし
             continue
@@ -212,8 +223,16 @@ def build_state(paths: Paths, roles: list[str],
             continue
         if lr.get("end_reason") in ("failed", "timeout", "interrupted"):
             sessions[r] = {"state": "failed"}
+        elif lr.get("end_reason") == "rate_limited":
+            # 解除の時刻までは起こさない（R-REC-2。C の判定 PR #30）。時刻が無ければ終わりの時刻 + 5 時間とみなす
+            ra = _queue._parse_ts(str(lr.get("resets_at") or ""))
+            if ra is None:
+                ended = _queue._parse_ts(str(lr.get("ended_at") or ""))
+                ra = None if ended is None else ended + RATE_LIMIT_FALLBACK
+                lr["resets_at"] = None if ra is None else iso(ra)
+            sessions[r] = {"state": "rate_limited", "reset_passed": None if ra is None else now >= ra}
         else:
-            sessions[r] = {"state": "idle"}         # 利用枠の解除の時刻の判断は judge の limit-lifted に任せる
+            sessions[r] = {"state": "idle"}
         if lr.get("end_reason") == "interrupted":
             lr["end_reason"] = "failed"     # 判定の規則では失敗として数える
         entry = {"last_run": lr}
@@ -370,9 +389,10 @@ def record_start(paths: Paths, r: str, invocation: str, now: float) -> dict[str,
     if rec.get("status") == "running":   # 前回が止まった起動
         prev = {**prev, "consecutive_failures": int(prev.get("consecutive_failures", 0)) + 1,
                 "end_reason": "interrupted"}
+    before = {k: v for k, v in rec.items() if k != "before"}   # 本体が鍵を取れなかったとき（75）に戻す
     new = {"status": "running", "started_at": iso(now), "reason": reason, "signature": sig,
            "invocation": invocation, "last_run": prev or None,
-           "anomaly_signature": rec.get("anomaly_signature")}
+           "anomaly_signature": rec.get("anomaly_signature"), "before": before}
     write_json(paths.role_record(r), new, mode=0o644)
     return new
 
@@ -397,6 +417,10 @@ def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str
         # この起動の開始の記録が無い = ExecStartPre が拒んで本体は動いていない（systemd は開始の失敗の後も
         # ExecStopPost を動かす。役割の利用者は記録を書けない）。記録・保留・失敗の回数を変えない
         return {"role": r, "started": False, "reason": "この起動の開始の記録が無い（起動しなかった）。記録は変えない"}
+    if returncode == LOCK_BUSY and not lines and isinstance(rec.get("before"), dict):
+        # 本体が役割の鍵を取れなかった（attach などが使用中）：何も動いていない。開始の前の記録に戻す
+        write_json(paths.role_record(r), rec["before"], mode=0o644)
+        return {"role": r, "started": False, "reason": "役割の鍵が使用中（記録を開始の前に戻した）"}
     prev = rec.get("last_run") if isinstance(rec.get("last_run"), dict) else {}
     problems = []
     chk = check_stream(lines or [], cfg["roles"][r]["model"])
@@ -457,7 +481,7 @@ def role_body(cfg: dict, r: str, paths: Paths, config_dir: str, stderr_path: str
     with try_lock(paths.lock(f"role-{r}")) as got:
         if not got:
             print("arh: 同じ役割が既に起動中（二重の起動を拒否）", file=sys.stderr)
-            return 75
+            return LOCK_BUSY
         argv = claude_argv(cfg, r, config_dir, read_session(paths, r), role_prompt(cfg, r, read_reason(paths, r)))
         err = open(stderr_path, "a") if stderr_path else subprocess.DEVNULL
         try:
@@ -520,7 +544,7 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
             return rep
         roles = sorted(cfg["roles"])
         state, sessions = build_state(paths, roles,
-                                      unit_activity(run) if launcher == "systemd" else lock_activity(paths))
+                                      unit_activity(run) if launcher == "systemd" else lock_activity(paths), now=now)
         doc = _queue.judge(cfg, reads, sessions, now=now, state=state)
         rep["judge"] = [{k: e[k] for k in ("role", "wake", "reason_kind", "reason")} for e in doc["roles"]]
         notes = list(doc["notifications"])

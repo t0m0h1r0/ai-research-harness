@@ -38,6 +38,10 @@ if mode == "limit":
     print(json.dumps({{"type": "rate_limit_event", "rate_limit_info": {{"status": "rejected", "resetsAt": 1768050000}}}}))
     print(json.dumps({{"type": "result", "is_error": True, "modelUsage": {{}}}}))
     sys.exit(1)
+if mode == "limit-noreset":
+    print(json.dumps({{"type": "rate_limit_event", "rate_limit_info": {{"status": "rejected"}}}}))
+    print(json.dumps({{"type": "result", "is_error": True, "modelUsage": {{}}}}))
+    sys.exit(1)
 if mode == "fail":
     print(json.dumps({{"type": "result", "is_error": True, "modelUsage": {{}}}}))
     sys.exit(1)
@@ -285,6 +289,74 @@ def systemctl(states, seen=None, start_rc=0):
             return subprocess.CompletedProcess(argv, 0, v + "\n", "")
         return subprocess.CompletedProcess(argv, start_rc, "", "")
     return run
+
+
+class CReviewTests(Env):
+    """C の判定（PR #30 の 16:42・16:57・17:32）の再現。"""
+
+    def item_at(self, t):
+        return q.Item("research", 1, "issue", frozenset({"owner:a", "status:ready"}), dp.iso(t))
+
+    def test_rate_limit_not_relaunched_for_six_cycles_before_reset(self):
+        for mode, reset in (("limit", 1768050000), ("limit-noreset", NOW + dp.RATE_LIMIT_FALLBACK)):
+            with self.subTest(mode=mode):
+                for r in self.c["roles"]:
+                    os.unlink(self.paths.role_record(r))
+                    dp.record_init(self.paths, r, NOW)
+                if os.path.exists(self.log):
+                    os.unlink(self.log)
+                os.environ["FAKE_MODE"] = mode
+                self.run_dispatch(reads(self.item_at(NOW - 60)))
+                self.assertEqual(self.record("a")["last_run"]["end_reason"], "rate_limited")
+                os.environ["FAKE_MODE"] = "ok"
+                for k in range(1, 7):                       # 5 分ごと、Issue の更新の時刻が毎回変わる
+                    t = NOW + 300 * k
+                    rep = self.run_dispatch(reads(self.item_at(t - 30)), now=t)
+                    a = next(j for j in rep["judge"] if j["role"] == "a")
+                    self.assertEqual((a["wake"], a["reason_kind"]), (False, "rate-limited"), k)
+                self.assertEqual(len(self.calls()), 1)      # 解除の前の 6 周で起動は 0 回
+                rep = self.run_dispatch(reads(self.item_at(NOW - 60)), now=reset + 60)   # キューは利用枠の時と同じ
+                a = next(j for j in rep["judge"] if j["role"] == "a")
+                self.assertEqual((a["wake"], a["reason_kind"]), (True, "limit-lifted"))   # 解除の後に 1 回起こす
+                self.assertEqual([x["role"] for x in rep["launched"]], ["a"])
+
+    def test_held_role_lock_is_running_for_both_launchers(self):
+        rd = reads(it(1, "owner:a", "status:ready"))
+        with dp.try_lock(self.paths.lock("role-a")) as got:      # attach などが役割の鍵を持つ
+            self.assertTrue(got)
+            seen = []
+            rep = dp.dispatch(self.c, self.paths, "/cfg", rd, NOW, launcher="systemd", no_lease=True,
+                              run=systemctl({"a": "inactive"}, seen), proc_root=self.fake_proc)
+            self.assertEqual(rep["launched"], [])
+            self.assertEqual(next(j for j in rep["judge"] if j["role"] == "a")["reason_kind"], "running")
+            self.assertFalse(any(x[1] == "start" for x in seen))
+            rep = self.run_dispatch(rd)
+            self.assertEqual(rep["launched"], [])
+        self.assertEqual(self.calls(), [])
+
+    def test_busy_body_leaves_record_and_hold_unchanged(self):
+        # 判定と鍵の取得の間に attach が入った場合：本体は 75 で終わり、出力は空
+        before = self.record("a")
+        dp.record_start(self.paths, "a", "0123abcd", NOW)
+        res = dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
+        self.assertFalse(res["started"])
+        self.assertEqual(self.record("a"), before)
+        self.assertFalse(os.path.exists(self.paths.hold("a")))
+        for _ in range(4):                                       # 何度あっても失敗の回数を使わない
+            dp.record_start(self.paths, "a", "0123abcd", NOW)
+            dp.record_end(self.c, self.paths, "a", "0123abcd", [], dp.LOCK_BUSY, False, NOW)
+        self.assertEqual(self.record("a"), before)
+        dp.record_start(self.paths, "a", "0123abcd", NOW)        # 75 でも出力があれば通常の扱い（保留）
+        res = dp.record_end(self.c, self.paths, "a", "0123abcd", ["x"], dp.LOCK_BUSY, False, NOW)
+        self.assertTrue(res["started"])
+        self.assertTrue(os.path.exists(self.paths.hold("a")))
+
+    def test_missing_out_dir_is_unknown(self):
+        import shutil
+        shutil.rmtree(os.path.dirname(self.paths.stream("a")))
+        rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")))
+        self.assertEqual(rep["launched"], [])
+        self.assertEqual(next(j for j in rep["judge"] if j["role"] == "a")["reason_kind"], "session-unknown")
 
 
 class SystemdLauncherTests(Env):
