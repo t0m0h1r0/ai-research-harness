@@ -55,9 +55,34 @@ class FakeSys(ad.Sys):
         return os.getuid(), os.getgid()
 
 
+_net = None
+
+
+def setUpModule():
+    """root の権限で動く道具の試験は、既定が偽物（F の条件、PR #40）：試験の全体で本物の命令を「呼ばれたら失敗」に
+    差し替える。どの試験が偽物を渡し忘れても、守りが壊れても、本物の useradd などに届かない。"""
+    global _net
+
+    def refuse(argv, **k):
+        raise AssertionError(f"本物の命令に届いた：{argv[:1]}")
+    _net = mock.patch.object(ad.subprocess, "run", refuse)
+    _net.start()
+
+
+def tearDownModule():
+    _net.stop()
+
+
 def cfg():
     with open(PROFILE, "rb") as f:
         return tomllib.load(f)
+
+
+class NetTests(unittest.TestCase):
+    def test_default_runner_never_reaches_real_commands(self):
+        real = ad.Sys(root="/")                                  # 既定の命令（指定なし）でも、試験の中では本物に届かない
+        with self.assertRaises(AssertionError):
+            real.call(["useradd", "should-not-run"])
 
 
 @unittest.skipUnless(os.geteuid() == 0, "所有の付け替えは root の試験だけ")

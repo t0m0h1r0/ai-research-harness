@@ -3,7 +3,7 @@
 - 対象：`arh/admin.py`、`python3 -I <道具>/bin/arh deploy-admin --profile <profile> [--local …] [--dry-run] [--root DIR]`
 - 設計：`docs/architecture.md` の 8.1 節（誰が書き、誰が読むか。設計 0.6）。`--prefix` の展開（layout の段。`arh deploy`）の後に行う。
 - **root で動かす**（それ以外は拒む）。`--dry-run` は誰でも：確かめて、行う操作を出すだけで、何も変えない。
-- **`--root`（代わりの根）は `--dry-run` と一緒だけ**：パスだけを置き換え、命令（`useradd` など）は本物の計算機に対して動くため（E の判定 PR #40）。試験は命令と利用者を偽物に差し替えた `Sys(fake=True)` だけで動かす。
+- **`--root`（代わりの根）は `--dry-run` と一緒だけ**：パスだけを置き換え、命令（`useradd` など）は本物の計算機に対して動くため（E の判定 PR #40）。試験は命令と利用者を偽物に差し替えた `Sys(fake=True)` だけで動かす。**試験の既定は偽物**：`tests/test_admin.py` は試験の全体で `subprocess.run` を「呼ばれたら失敗」に差し替える（`Sys` の命令は呼ぶときに引くので、偽物を渡し忘れた試験も、守りが壊れた場合も、本物の命令に届かない。root の権限で動く道具の試験の条件：F、PR #40）。
 
 ## 段（全て冪等。確かめてから変える）
 | 段 | 内容 |

@@ -43,8 +43,11 @@ class AdminError(Exception):
 class Sys:
     """利用者と所有の読み書き。試験では差し替える。root は実際の / の代わりの根（試験用の一時の場所）。"""
     root: str = "/"
-    run: Callable[..., Any] = subprocess.run
+    run: Callable[..., Any] | None = None   # None = 呼ぶときに subprocess.run を引く（試験は全体で差し替えられる）
     fake: bool = False          # 命令も利用者も偽物（試験）。偽物でないのに根が / でなければ、dry-run だけ
+
+    def call(self, argv: list[str], **kw):
+        return (self.run or subprocess.run)(argv, **kw)
 
     def path(self, p: str) -> str:
         return os.path.join(self.root, p.lstrip("/"))
@@ -90,7 +93,7 @@ def _cmd(sysx: Sys, argv: list[str], dry: bool, plan: Plan, what: str) -> None:
     plan.actions.append(what)
     if dry:
         return
-    p = sysx.run(argv, capture_output=True, text=True)
+    p = sysx.call(argv, capture_output=True, text=True)
     if p.returncode != 0:
         raise AdminError([f"{what}：失敗（終了 {p.returncode}）"])
 
