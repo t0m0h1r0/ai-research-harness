@@ -1,17 +1,23 @@
 """起動の判定の本体（#26、M2）。キューの判定（arh/queue.py）で仕事のある役割だけを、1 役割ずつ起動する。
 
   python3 -m arh dispatch --profile P [--local L] [--state DIR] [--launcher systemd|inline] [--dry-run] [--no-lease]
-  python3 -m arh role-run <役割> --profile P [--local L] [--state DIR]      （1 役割の 1 回の起動。systemd の unit の中身）
+  python3 -m arh role-run <役割> --profile P [--local L] [--state DIR]   （unit の本体：claude を動かすだけ。記録は書かない）
+  python3 -m arh role-record init|start|end <役割> …                    （記録を書く：デプロイと、unit の ExecStartPre=+・ExecStopPost=+）
 
-設計：docs/architecture.md の 4 節（前回の実行の記録、起動の経路を止める指定、モデルの照合）。
+設計：docs/architecture.md の 4 節と 8.1 節（誰が書き、誰が読むか。設計 0.5）。
 
 原則（R-SAFE-1）：確かめられないときは起動しない。
-- 判定の全体の排他：<state>/locks/dispatch（同時の判定を 1 つに）。役割の排他：<state>/locks/role-<r>（同じ役割の二重の起動を拒む）。
-- 前回の実行の記録：<state>/roles/<r>.json（役割ごと。役割の排他の下で、一時の名前に書いて置き換える）。
-  起動の前に status=running を書き、終わったら終わり方を書く。running のまま役割の排他が空いていれば interrupted（失敗）と読む。
+- 判定の全体の排他：<state>/locks/dispatch。役割の排他：<state>/locks/role-<r>（鍵のファイルは判定の利用者の所有の 0644。
+  flock は読み取りの開き方で取る）。
+- 役割ごとの場所 <state>/<r>/（判定の利用者の所有の 0755。役割の利用者は読むだけ）：
+  record.json（前回の実行の記録）、hold（保留）、pending（判定が渡す起動の理由）、session（会話の続きの ID。役割の利用者の所有の 0600）。
+- 記録を書くのは role-record（unit の管理者の権限の段）だけ。本体（役割の権限）は書かない。終わり方とモデルの照合は、
+  本体の出力を systemd の journal（その起動の ID で絞る）から読んで決める。
+- 記録が無い場合は、デプロイの直後の初期の記録（role-record init）を除いて不明（起こさない）。
+- 判定の数と報告：<state>/dispatch/（不明の回数 unknown-<r>、報告 notifications.jsonl）。
 - 稼働の権利（世代の番号。M4）は未実装。設定に dispatch.lease_branch があるときは、`--no-lease`（単一のホストの試験であることの明示）が
   無ければ起動しない。
-- 記録にはセッションの ID を置かない（会話の続きの ID は、役割の利用者だけが読む <state>/roles/<r>.session に分けて置く）。
+- 記録にはセッションの ID を置かない。
 """
 
 from __future__ import annotations
@@ -26,6 +32,7 @@ import time
 from contextlib import contextmanager
 from typing import Any, Callable, Iterator
 
+from . import doctor as _doctor
 from . import queue as _queue
 
 # 起動の経路を増やす道具（設計 1 節の 6）。初期化の記録の道具の一覧に残っていたら失敗とする。名前は未確認（V-10）
@@ -33,6 +40,8 @@ FORBIDDEN_TOOLS = ("CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger"
 FORBIDDEN_TOOL_PREFIXES = ("mcp__claude-code-remote__",)
 DENY_SKILLS = ("Skill(loop)", "Skill(schedule)")
 UNKNOWN_REPORT_AFTER = 3     # 不明が続いたら報告する回数（R-ORC-5）
+ACTIVE_STATES = ("active", "activating", "deactivating", "reloading", "refreshing")
+INACTIVE_STATES = ("inactive", "failed")
 
 
 def iso(t: float) -> str:
@@ -44,8 +53,11 @@ def iso(t: float) -> str:
 @contextmanager
 def try_lock(path: str) -> Iterator[bool]:
     """非ブロックの flock。取れたら True（終わったら解放）、ほかが持っていれば False。"""
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o660)
+    try:   # 鍵のファイルは判定の利用者の所有の 0644（役割の利用者も読み取りの開き方で flock を取れる）
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -85,17 +97,26 @@ class Paths:
     def lock(self, name: str) -> str:
         return os.path.join(self.state, "locks", name)
 
+    def role_dir(self, r: str) -> str:
+        return os.path.join(self.state, r)
+
     def role_record(self, r: str) -> str:
-        return os.path.join(self.state, "roles", f"{r}.json")
+        return os.path.join(self.state, r, "record.json")
 
     def role_session(self, r: str) -> str:
-        return os.path.join(self.state, "roles", f"{r}.session")
+        return os.path.join(self.state, r, "session")
 
     def hold(self, r: str) -> str:
-        return os.path.join(self.state, "roles", f"{r}.hold")
+        return os.path.join(self.state, r, "hold")
+
+    def pending(self, r: str) -> str:
+        return os.path.join(self.state, r, "pending")
+
+    def unknown_count(self, r: str) -> str:
+        return os.path.join(self.state, "dispatch", f"unknown-{r}")
 
     def notifications(self) -> str:
-        return os.path.join(self.state, "notifications.jsonl")
+        return os.path.join(self.state, "dispatch", "notifications.jsonl")
 
 
 def read_record(paths: Paths, r: str) -> tuple[str, dict | None]:
@@ -111,15 +132,37 @@ def read_record(paths: Paths, r: str) -> tuple[str, dict | None]:
     return ("ok", d) if isinstance(d, dict) else ("invalid", None)
 
 
-def effective_last_run(paths: Paths, r: str, rec: dict) -> dict | str:
+def lock_activity(paths: Paths) -> Callable[[str], bool | None]:
+    """役割が動いているか（その場の起動 inline・試験）：役割の排他が使われていれば動作中。"""
+    return lambda r: lock_held(paths.lock(f"role-{r}"))
+
+
+def unit_activity(run: Callable[..., Any] = subprocess.run) -> Callable[[str], bool | None]:
+    """役割が動いているか（systemd）：役割の unit の状態。読めない・知らない状態なら None（不明）。"""
+    def active(r: str) -> bool | None:
+        try:
+            p = run(["systemctl", "show", "-p", "ActiveState", "--value", f"arh-role@{r}.service"],
+                    capture_output=True, text=True, timeout=20)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        v = (p.stdout or "").strip() if p.returncode == 0 else ""
+        if v in ACTIVE_STATES:
+            return True
+        if v in INACTIVE_STATES:
+            return False
+        return None
+    return active
+
+
+def effective_last_run(rec: dict, active: bool) -> dict | str:
     """記録から、判定に渡す last_run（#11 の形）を作る。読めない形なら "invalid"。"""
     status = rec.get("status")
     last = rec.get("last_run")
-    if status == "running":
-        if lock_held(paths.lock(f"role-{r}")):
-            return {"_running": True, **(last or {})} if isinstance(last, dict) or last is None else "invalid"
-        # 実行中のまま排他が空いている = 止まった起動（OOM・時間の上限・再起動）。失敗として数える
-        prev_failures = (last or {}).get("consecutive_failures", 0) if isinstance(last, dict) else 0
+    if last is not None and not isinstance(last, dict):
+        return "invalid"
+    if status == "running" and not active:
+        # 実行中のまま止まっている = 止まった起動（OOM・時間の上限・再起動）。失敗として数える
+        prev_failures = (last or {}).get("consecutive_failures", 0)
         return {"ended_at": rec.get("started_at", ""), "end_reason": "interrupted",
                 "signature": rec.get("signature", ""), "consecutive_failures": int(prev_failures) + 1,
                 "jobs_done_since": []}
@@ -128,36 +171,44 @@ def effective_last_run(paths: Paths, r: str, rec: dict) -> dict | str:
     return "invalid"
 
 
-def build_state(paths: Paths, roles: list[str]) -> tuple[dict, dict[str, dict]]:
-    """(queue.judge に渡す state, 役割ごとのセッションの状態)。"""
+def build_state(paths: Paths, roles: list[str],
+                active: Callable[[str], bool | None] | None = None) -> tuple[dict, dict[str, dict]]:
+    """(queue.judge に渡す state, 役割ごとのセッションの状態)。材料は役割の unit の状態と記録だけ
+    （役割の ~/.claude は読まない。設計 0.5 の E の M2）。"""
+    active = active or lock_activity(paths)
     st: dict[str, Any] = {"roles": {}}
     sessions: dict[str, dict] = {}
     for r in roles:
-        kind, rec = read_record(paths, r)
-        if os.path.exists(paths.hold(r)):
+        if os.path.lexists(paths.hold(r)):
             sessions[r] = {"state": "unknown"}      # 保留（モデルの不一致など）：運用者が確かめるまで起こさない
+            continue
+        act = active(r)
+        if act is None:
+            sessions[r] = {"state": "unknown"}      # unit の状態を確かめられない
+            continue
+        if act:
+            sessions[r] = {"state": "running"}      # 動作中（開始の前後の段を含む）は起こさない
+            continue
+        kind, rec = read_record(paths, r)
+        if kind == "none":
+            sessions[r] = {"state": "unknown"}      # 記録が無い = 不明（初期の記録はデプロイが書く）
             continue
         if kind == "invalid":
             st["roles"][r] = "invalid"
             sessions[r] = {"state": "idle"}
             continue
-        if kind == "none":
-            sessions[r] = {"state": "idle"}
+        if rec.get("status") == "initial":
+            sessions[r] = {"state": "idle"}         # デプロイの直後：前回の実行なし
             continue
-        lr = effective_last_run(paths, r, rec)
+        lr = effective_last_run(rec, act)
         if lr == "invalid":
             st["roles"][r] = {"last_run": "invalid"}
             sessions[r] = {"state": "idle"}
             continue
-        if lr.pop("_running", False):
-            sessions[r] = {"state": "running"}
-            continue
-        if lr.get("end_reason") == "rate_limited":
-            sessions[r] = {"state": "idle"}  # 解除の時刻の判断は judge の limit-lifted に任せる
-        elif lr.get("end_reason") in ("failed", "timeout", "interrupted"):
+        if lr.get("end_reason") in ("failed", "timeout", "interrupted"):
             sessions[r] = {"state": "failed"}
         else:
-            sessions[r] = {"state": "idle"}
+            sessions[r] = {"state": "idle"}         # 利用枠の解除の時刻の判断は judge の limit-lifted に任せる
         if lr.get("end_reason") == "interrupted":
             lr["end_reason"] = "failed"     # 判定の規則では失敗として数える
         entry = {"last_run": lr}
@@ -170,7 +221,7 @@ def build_state(paths: Paths, roles: list[str]) -> tuple[dict, dict[str, dict]]:
 def notify(paths: Paths, items: list[dict], now: float) -> None:
     if not items:
         return
-    os.makedirs(paths.state, exist_ok=True)
+    os.makedirs(os.path.dirname(paths.notifications()), exist_ok=True)
     with open(paths.notifications(), "a", encoding="utf-8") as f:
         for it in items:
             f.write(json.dumps({"at": iso(now), **it}, ensure_ascii=False) + "\n")
@@ -197,19 +248,34 @@ def claude_argv(cfg: dict, r: str, config_dir: str, session_id: str | None, prom
     return argv
 
 
+def _json_records(lines: list[str], res: dict) -> Iterator[dict]:
+    """1 行 1 つの JSON。journal は長い行（既定 48K を超える）を分けるので、読めない行は続く行とつないで読み直す。
+    最後まで読めない分は読めない行として数える。"""
+    buf = ""
+    for line in lines:
+        if not line.strip() and not buf:
+            continue
+        cand = buf + line
+        try:
+            o = json.loads(cand)
+        except ValueError:
+            buf = cand
+            continue
+        buf = ""
+        if isinstance(o, dict):
+            yield o
+        else:
+            res["parse_errors"] += 1
+    if buf.strip():
+        res["parse_errors"] += 1
+
+
 def check_stream(lines: list[str], want_model: str) -> dict[str, Any]:
     """stream-json の出力の検査。モデルの照合（init・各応答・modelUsage）、起動の経路の道具の残り、利用枠、終わり方。"""
     res: dict[str, Any] = {"init_model": None, "models": set(), "usage_models": set(), "forbidden": [],
                            "rate_limited": False, "resets_at": None, "result": None, "session_id": None,
                            "parse_errors": 0}
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            o = json.loads(line)
-        except ValueError:
-            res["parse_errors"] += 1
-            continue
+    for o in _json_records(lines, res):
         t = o.get("type")
         if t == "system" and o.get("subtype") == "init":
             res["init_model"] = o.get("model")
@@ -256,29 +322,155 @@ def end_reason_of(chk: dict, returncode: int, timed_out: bool) -> str:
     return "completed"
 
 
+class RecordError(Exception):
+    """記録を書けない・書いてはいけない（起動しない）。"""
+
+
+def record_init(paths: Paths, r: str, now: float) -> bool:
+    """デプロイの直後の初期の記録。既にあれば何もしない（冪等。False）。"""
+    if os.path.lexists(paths.role_record(r)):
+        return False
+    write_json(paths.role_record(r), {"status": "initial", "at": iso(now)}, mode=0o644)
+    return True
+
+
+def record_start(paths: Paths, r: str, invocation: str, now: float) -> dict[str, Any]:
+    """起動の前（unit の ExecStartPre=+）。判定の渡した理由を取り込み、記録を「実行中」にする。
+    記録が無い・壊れている・保留がある場合は書かずに RecordError（unit は起動しない）。"""
+    if os.path.lexists(paths.hold(r)):
+        raise RecordError("保留がある（運用者が確かめるまで起動しない）")
+    kind, rec = read_record(paths, r)
+    if kind != "ok":
+        raise RecordError("前回の実行の記録が無い・読めない（不明。初期の記録はデプロイが書く）")
+    reason, sig = "manual", ""
+    try:
+        with open(paths.pending(r), encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict):
+            reason, sig = str(d.get("reason", reason)), str(d.get("signature", ""))
+    except (OSError, ValueError):
+        pass
+    try:
+        os.unlink(paths.pending(r))
+    except FileNotFoundError:
+        pass
+    prev = rec.get("last_run") if isinstance(rec.get("last_run"), dict) else {}
+    if rec.get("status") == "running":   # 前回が止まった起動
+        prev = {**prev, "consecutive_failures": int(prev.get("consecutive_failures", 0)) + 1,
+                "end_reason": "interrupted"}
+    new = {"status": "running", "started_at": iso(now), "reason": reason, "signature": sig,
+           "invocation": invocation, "last_run": prev or None,
+           "anomaly_signature": rec.get("anomaly_signature")}
+    write_json(paths.role_record(r), new, mode=0o644)
+    return new
+
+
+def write_session(paths: Paths, r: str, sid: str, owner: tuple[int, int] | None = None) -> None:
+    """会話の続きの ID（0600）。管理者の権限で書くときは、役割の利用者の所有にする。"""
+    tmp = f"{paths.role_session(r)}.tmp-{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w") as f:
+        if owner is not None:
+            os.fchown(f.fileno(), *owner)
+        f.write(sid)
+    os.replace(tmp, paths.role_session(r))
+
+
+def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str] | None, returncode: int,
+               timed_out: bool, now: float, owner: tuple[int, int] | None = None) -> dict[str, Any]:
+    """終わった後（unit の ExecStopPost=+）。本体の出力（journal。読めなければ None）から終わり方とモデルを確かめて、
+    記録を書く。不一致・読めない・起動の経路の道具の残りは保留にする。"""
+    kind, rec = read_record(paths, r)
+    rec = rec if kind == "ok" else {}
+    prev = rec.get("last_run") if isinstance(rec.get("last_run"), dict) else {}
+    problems = []
+    if rec.get("status") != "running" or rec.get("invocation") != invocation:
+        problems.append("記録の起動の ID がこの起動と違う（開始の記録が無い）")
+    chk = check_stream(lines or [], cfg["roles"][r]["model"])
+    end = end_reason_of(chk, returncode, timed_out)
+    if lines is None:
+        problems.append("本体の出力（journal）を読めない")
+    elif chk["model_mismatch"]:
+        problems.append("設定と違うモデルが使われた")
+    elif end == "completed" and not chk["model_seen"]:
+        problems.append("正常に終わったのに、実際のモデルを読めない")
+    if chk["forbidden"]:
+        problems.append("起動の経路を増やす道具が残っている")
+    if problems:
+        end = "failed"
+        write_json(paths.hold(r), {"at": iso(now), "problems": problems}, mode=0o644)   # 運用者が確かめるまで起こさない
+    failures = 0 if end == "completed" else int(prev.get("consecutive_failures", 0)) + (end != "rate_limited")
+    last = {"ended_at": iso(now), "end_reason": end, "signature": rec.get("signature", ""),
+            "consecutive_failures": failures, "jobs_done_since": [],
+            "resets_at": iso(chk["resets_at"]) if chk["resets_at"] else None}
+    write_json(paths.role_record(r), {"status": "ended", "started_at": rec.get("started_at", ""),
+                                      "reason": rec.get("reason", ""), "last_run": last,
+                                      "anomaly_signature": rec.get("anomaly_signature")}, mode=0o644)
+    if chk["session_id"] and not problems:
+        write_session(paths, r, chk["session_id"], owner)
+    return {"role": r, "started": True, "end_reason": end, "problems": problems,
+            "models_seen": sorted(x for x in ({chk["init_model"]} | chk["models"] | chk["usage_models"]) if x)}
+
+
+def journal_lines(invocation: str, run: Callable[..., Any] = subprocess.run) -> list[str] | None:
+    """その起動の本体の出力（journal）。読めなければ None。"""
+    if not invocation or not all(c in "0123456789abcdef" for c in invocation):
+        return None
+    try:
+        p = run(["journalctl", f"_SYSTEMD_INVOCATION_ID={invocation}", "-o", "cat", "--no-pager"],
+                capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout.splitlines() if p.returncode == 0 else None
+
+
+def read_session(paths: Paths, r: str) -> str | None:
+    try:
+        with open(paths.role_session(r), encoding="utf-8") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def read_reason(paths: Paths, r: str) -> str:
+    kind, rec = read_record(paths, r)
+    return str(rec.get("reason") or "manual") if kind == "ok" else "manual"
+
+
+def role_body(cfg: dict, r: str, paths: Paths, config_dir: str, stderr_path: str | None = None,
+              run: Callable[..., Any] = subprocess.run) -> int:
+    """unit の本体（役割の権限）：claude を動かすだけ。出力は標準出力（journal）にそのまま流す。記録は書かない。
+    claude の標準エラーは journal に混ぜない（読めない行になるため。役割の手元のファイルへ）。"""
+    with try_lock(paths.lock(f"role-{r}")) as got:
+        if not got:
+            print("arh: 同じ役割が既に起動中（二重の起動を拒否）", file=sys.stderr)
+            return 75
+        argv = claude_argv(cfg, r, config_dir, read_session(paths, r), role_prompt(cfg, r, read_reason(paths, r)))
+        err = open(stderr_path, "a") if stderr_path else subprocess.DEVNULL
+        try:
+            return run(argv, stderr=err).returncode
+        except OSError:
+            return 127
+        finally:
+            if stderr_path:
+                err.close()
+
+
 def role_run(cfg: dict, r: str, paths: Paths, config_dir: str, reason: str, signature: str,
              now: Callable[[], float] = time.time, timeout: float | None = None,
              run: Callable[..., Any] = subprocess.run) -> dict[str, Any]:
-    """1 役割の 1 回の起動。役割の排他が取れなければ何もしない（二重の起動の拒否）。"""
+    """その場の起動（inline。試験と単一のホストの確認用）：開始の記録・本体・終わりの記録を順に行う。
+    役割の排他が取れなければ何もしない（二重の起動の拒否）。"""
     with try_lock(paths.lock(f"role-{r}")) as got:
         if not got:
             return {"role": r, "started": False, "reason": "同じ役割が既に起動中（二重の起動を拒否）"}
-        kind, rec = read_record(paths, r)
-        prev = rec.get("last_run") if kind == "ok" and isinstance(rec.get("last_run"), dict) else {}
-        if kind == "ok" and rec.get("status") == "running":   # 前回が止まった起動
-            prev = {**prev, "consecutive_failures": int(prev.get("consecutive_failures", 0)) + 1,
-                    "end_reason": "interrupted"}
-        start = now()
-        write_json(paths.role_record(r), {"status": "running", "started_at": iso(start), "reason": reason,
-                                          "signature": signature, "last_run": prev or None,
-                                          "anomaly_signature": (rec or {}).get("anomaly_signature")})
-        sid = None
+        write_json(paths.pending(r), {"reason": reason, "signature": signature}, mode=0o644)
+        invocation = os.urandom(16).hex()
         try:
-            with open(paths.role_session(r), encoding="utf-8") as f:
-                sid = f.read().strip() or None
-        except OSError:
-            pass
-        argv = claude_argv(cfg, r, config_dir, sid, role_prompt(cfg, r, reason))
+            record_start(paths, r, invocation, now())
+        except RecordError as e:
+            return {"role": r, "started": False, "reason": str(e)}
+        argv = claude_argv(cfg, r, config_dir, read_session(paths, r), role_prompt(cfg, r, reason))
         timed_out = False
         try:
             p = run(argv, capture_output=True, text=True, timeout=timeout)
@@ -287,57 +479,10 @@ def role_run(cfg: dict, r: str, paths: Paths, config_dir: str, reason: str, sign
             out, code, timed_out = (e.stdout or "") if isinstance(e.stdout, str) else "", -1, True
         except OSError:
             out, code = "", -1
-        chk = check_stream(out.splitlines(), cfg["roles"][r]["model"])
-        end = end_reason_of(chk, code, timed_out)
-        problems = []
-        if chk["model_mismatch"]:
-            problems.append("設定と違うモデルが使われた")
-        elif end == "completed" and not chk["model_seen"]:
-            problems.append("正常に終わったのに、実際のモデルを読めない")
-        if chk["forbidden"]:
-            problems.append("起動の経路を増やす道具が残っている")
-        if problems:
-            end = "failed"
-            write_json(paths.hold(r), {"at": iso(now()), "problems": problems})   # 運用者が確かめるまで起こさない
-        failures = 0 if end == "completed" else int(prev.get("consecutive_failures", 0)) + (end != "rate_limited")
-        last = {"ended_at": iso(now()), "end_reason": end, "signature": signature,
-                "consecutive_failures": failures, "jobs_done_since": [],
-                "resets_at": iso(chk["resets_at"]) if chk["resets_at"] else None}
-        write_json(paths.role_record(r), {"status": "ended", "started_at": iso(start), "reason": reason,
-                                          "last_run": last, "anomaly_signature": (rec or {}).get("anomaly_signature")})
-        if chk["session_id"] and not problems:
-            fd = os.open(paths.role_session(r), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(chk["session_id"])
-        return {"role": r, "started": True, "end_reason": end, "problems": problems,
-                "models_seen": sorted(x for x in ({chk["init_model"]} | chk["models"] | chk["usage_models"]) if x)}
+        return record_end(cfg, paths, r, invocation, out.splitlines(), code, timed_out, now())
 
 
 # ---------------------------------------------------------------- 判定の本体（dispatch）
-
-def existing_rc_servers(proc_root: str = "/proc") -> int:
-    """動いている Remote Control のサーバ（本番の研究の環境のしるし）の数。読み取りだけ。
-    （#15 の doctor の is_rc_server と同じ判定。#15 のマージの後に、そちらにまとめる）"""
-    n = 0
-    try:
-        pids = [p for p in os.listdir(proc_root) if p.isdigit()]
-    except OSError:
-        return -1
-    for pid in pids:
-        try:
-            with open(os.path.join(proc_root, pid, "cmdline"), "rb") as f:
-                argv = [x.decode("utf-8", "replace") for x in f.read().split(b"\0") if x]
-        except OSError:
-            continue
-        if not argv:
-            continue
-        exe, args = os.path.basename(argv[0]), argv[1:]
-        if exe in ("node", "bun") and args:
-            exe, args = os.path.basename(args[0]), args[1:]
-        if exe.startswith("claude") and args and args[0] in ("remote-control", "rc"):
-            n += 1
-    return n
-
 
 def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, launcher: str = "inline",
              dry_run: bool = False, no_lease: bool = False,
@@ -345,7 +490,7 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
              clock: Callable[[], float] = time.time, proc_root: str = "/proc") -> dict[str, Any]:
     rep: dict[str, Any] = {"at": iso(now), "dry_run": dry_run, "launched": [], "notifications": []}
     if not dry_run:
-        rc = existing_rc_servers(proc_root)
+        rc = _doctor.count_rc_servers(proc_root)
         if rc != 0:
             # 既存の研究の環境（Remote Control のサーバ）があるホストでは起動しない（R-DEP-8）。確かめられない（-1）ときも同じ
             rep["refused"] = ("既存の Remote Control のサーバが動いている（本番の研究の環境の可能性）" if rc > 0
@@ -359,13 +504,14 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
             rep["refused"] = "ほかの判定が動いている"
             return rep
         roles = sorted(cfg["roles"])
-        state, sessions = build_state(paths, roles)
+        state, sessions = build_state(paths, roles,
+                                      unit_activity(run) if launcher == "systemd" else lock_activity(paths))
         doc = _queue.judge(cfg, reads, sessions, now=now, state=state)
         rep["judge"] = [{k: e[k] for k in ("role", "wake", "reason_kind", "reason")} for e in doc["roles"]]
         notes = list(doc["notifications"])
         # 不明が続いたら報告（R-ORC-5）
         for e in doc["roles"]:
-            p = os.path.join(paths.state, "roles", f"{e['role']}.unknown")
+            p = paths.unknown_count(e["role"])
             n = 0
             if e["wake"] is None:
                 try:
@@ -392,8 +538,8 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                 rep["launched"].append({"role": r, "started": False, "reason": "dry-run"})
                 continue
             if launcher == "systemd":
-                write_json(os.path.join(paths.state, "roles", f"{r}.pending"),
-                           {"reason": f"{e['reason_kind']}：{e['reason']}", "signature": e["signature"]})
+                write_json(paths.pending(r), {"reason": f"{e['reason_kind']}：{e['reason']}",
+                                              "signature": e["signature"]}, mode=0o644)
                 p = run(["systemctl", "start", "--no-block", f"arh-role@{r}.service"], capture_output=True, text=True)
                 rep["launched"].append({"role": r, "started": p.returncode == 0, "via": "systemd"})
             else:

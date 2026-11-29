@@ -1,0 +1,19 @@
+# 役割の 1 回の起動の unit（雛形。デプロイの管理者の段が @…@ を埋めて置く。実機での確認は試験用のホストで：V-11）
+# 設計：docs/architecture.md の 4 節と 8.1 節。記録を書くのは + の付いた段（管理者の権限）だけ。本体は役割の権限。
+[Unit]
+Description=arh: role %i (one run)
+
+[Service]
+Type=exec
+User=@ROLE_USER@
+WorkingDirectory=@ROLE_WORKDIR@
+# 本体の出力（stream-json）を journal に。終わり方とモデルの照合は、その起動の ID で journal から読む
+StandardOutput=journal
+StandardError=journal
+LogRateLimitIntervalSec=0
+ExecStartPre=+@PYTHON@ -I @TOOL@/bin/arh role-record start %i --profile @PROFILE@ --local @LOCAL@ --state @STATE@
+ExecStart=@PYTHON@ -I @TOOL@/bin/arh role-run %i --profile @PROFILE@ --local @LOCAL@ --state @STATE@ --config-dir @CONFIG@ --stderr %h/.local/state/arh/claude-stderr.log
+ExecStopPost=+@PYTHON@ -I @TOOL@/bin/arh role-record end %i --profile @PROFILE@ --local @LOCAL@ --state @STATE@ --owner @ROLE_USER@
+RuntimeMaxSec=@RUNTIME_MAX@
+KillMode=control-group
+NoNewPrivileges=yes

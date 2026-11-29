@@ -6,6 +6,9 @@
   python3 -m arh queue --profile <profile.toml> [--local …] [--no-sessions] [--state FILE]
   python3 -m arh sessions [--claude-home DIR] [--roles a,b] [--map FILE]
                           [--include-ids] [--output FILE] [--now ISO]
+  python3 -m arh dispatch --profile <profile.toml> [--local …] [--state DIR] [--launcher systemd|inline] [--dry-run]
+  python3 -m arh role-run <役割> --profile … [--stderr FILE]          （unit の本体。記録は書かない）
+  python3 -m arh role-record init|start|end <役割> --profile … [--owner USER]   （記録を書く。管理者の権限の段）
 
 sessions：役割のセッションの状態（動作中・待機・利用枠で停止・失敗・不明）を JSON で出す。
 読み取りだけ。--output のファイルは 0600 で作る（識別の情報を含みうるため。リポジトリの外に置く）。
@@ -193,23 +196,56 @@ def cmd_dispatch(a: argparse.Namespace) -> int:
 
 
 def cmd_role_run(a: argparse.Namespace) -> int:
+    """unit の本体（役割の権限）。claude を動かすだけで、記録は書かない。終了の状態は claude のもの。"""
     cfg = config.load(a.profile, a.local)
     if a.role not in cfg["roles"]:
         print("arh: 未知の役割", file=sys.stderr)
         return 2
     paths = dispatch.Paths(a.state or cfg["deploy"]["state"])
-    pend = os.path.join(paths.state, "roles", f"{a.role}.pending")
-    reason, sig = "manual", ""
-    try:
-        with open(pend, encoding="utf-8") as f:
-            d = json.load(f)
-        reason, sig = str(d.get("reason", reason)), str(d.get("signature", ""))
-        os.unlink(pend)
-    except (OSError, ValueError):
-        pass
-    rep = dispatch.role_run(cfg, a.role, paths, a.config_dir or cfg["deploy"]["config"], reason, sig)
-    print(json.dumps(rep, ensure_ascii=False, indent=2))
-    return 0 if rep.get("end_reason") == "completed" else 3
+    if a.stderr:
+        os.makedirs(os.path.dirname(os.path.abspath(a.stderr)), mode=0o700, exist_ok=True)
+    return dispatch.role_body(cfg, a.role, paths, a.config_dir or cfg["deploy"]["config"], a.stderr)
+
+
+def cmd_role_record(a: argparse.Namespace) -> int:
+    """記録を書く（デプロイの init と、unit の ExecStartPre=+ の start・ExecStopPost=+ の end）。
+    成功のときは何も出さない（journal のその起動の出力に混ぜないため）。"""
+    cfg = config.load(a.profile, a.local)
+    if a.role not in cfg["roles"]:
+        print("arh: 未知の役割", file=sys.stderr)
+        return 2
+    paths = dispatch.Paths(a.state or cfg["deploy"]["state"])
+    inv = a.invocation or os.environ.get("INVOCATION_ID", "")
+    if a.action == "init":
+        dispatch.record_init(paths, a.role, time.time())
+        return 0
+    if not inv:
+        print("arh: 起動の ID（INVOCATION_ID）が無い", file=sys.stderr)
+        return 2
+    if a.action == "start":
+        try:
+            dispatch.record_start(paths, a.role, inv, time.time())
+        except dispatch.RecordError as e:
+            print(f"arh: 起動しない：{e}", file=sys.stderr)
+            return 1
+        return 0
+    owner = None
+    if a.owner:
+        import pwd
+        try:
+            pw = pwd.getpwnam(a.owner)
+        except KeyError:
+            print("arh: 未知の利用者", file=sys.stderr)
+            return 2
+        owner = (pw.pw_uid, pw.pw_gid)
+    # systemd が ExecStopPost に渡す終わり方（SERVICE_RESULT・EXIT_CODE・EXIT_STATUS）
+    result = os.environ.get("SERVICE_RESULT", "")
+    code = -1
+    if os.environ.get("EXIT_CODE") == "exited" and os.environ.get("EXIT_STATUS", "").isdigit():
+        code = int(os.environ["EXIT_STATUS"])
+    lines = dispatch.journal_lines(inv)
+    dispatch.record_end(cfg, paths, a.role, inv, lines, code, result == "timeout", time.time(), owner)
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -265,13 +301,23 @@ def main(argv: list[str] | None = None) -> int:
     dsp.add_argument("--no-lease", action="store_true", help="稼働の権利の検査（未実装）を省く。単一のホストの試験だけ")
     dsp.add_argument("--fixture-dir", help="GitHub の代わりに <repo のキー>.jsonl を読む（試験用）")
     dsp.set_defaults(func=cmd_dispatch)
-    rr = sub.add_parser("role-run", help="1 役割の 1 回の起動（systemd の unit の中身）")
+    rr = sub.add_parser("role-run", help="1 役割の 1 回の起動の本体（systemd の unit の中身。記録は書かない）")
     rr.add_argument("role")
     rr.add_argument("--profile", required=True)
     rr.add_argument("--local")
     rr.add_argument("--state")
     rr.add_argument("--config-dir")
+    rr.add_argument("--stderr", help="claude の標準エラーを足すファイル（journal に混ぜない。既定は捨てる）")
     rr.set_defaults(func=cmd_role_run)
+    rc = sub.add_parser("role-record", help="前回の実行の記録を書く（init：デプロイ、start・end：unit の管理者の権限の段）")
+    rc.add_argument("action", choices=["init", "start", "end"])
+    rc.add_argument("role")
+    rc.add_argument("--profile", required=True)
+    rc.add_argument("--local")
+    rc.add_argument("--state")
+    rc.add_argument("--invocation", help="起動の ID（既定は環境の INVOCATION_ID）")
+    rc.add_argument("--owner", help="end：会話の続きの ID のファイルの持ち主（役割の利用者）")
+    rc.set_defaults(func=cmd_role_record)
     a = p.parse_args(argv)
     try:
         return a.func(a)
