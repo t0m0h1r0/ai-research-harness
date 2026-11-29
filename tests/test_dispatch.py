@@ -157,6 +157,10 @@ class DispatchTests(Env):
         self.assertEqual(self.calls(), [])
         self.assertEqual(self.record("a")["status"], "initial")
         self.assertFalse(os.path.exists(self.paths.notifications()))
+        self.assertFalse(os.path.exists(self.paths.lock("dispatch")))   # 判定の鍵のファイルも作らない（#23 の段 11）
+        before = sorted(os.path.join(d, f) for d, _, fs in os.walk(self.paths.state) for f in fs)
+        self.run_dispatch(reads(it(1, "owner:a", "status:ready")), dry_run=True)
+        self.assertEqual(sorted(os.path.join(d, f) for d, _, fs in os.walk(self.paths.state) for f in fs), before)
 
     def test_existing_remote_control_refuses_launch(self):
         os.makedirs(os.path.join(self.fake_proc, "42"))

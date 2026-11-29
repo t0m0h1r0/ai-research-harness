@@ -32,7 +32,7 @@ import stat
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, Callable, Iterator
 
 from . import doctor as _doctor
@@ -623,7 +623,10 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
     if cfg["dispatch"].get("lease_branch") and not no_lease:
         rep["refused"] = "稼働の権利（世代の番号）の検査は未実装（M4）。単一のホストの試験なら --no-lease を明示する"
         return rep
-    with try_lock(paths.lock("dispatch")) as got:
+    # dry-run は何も書かない：判定の鍵のファイルが無ければ作らず、排他なしで判定だけ（#23 の段 11 で見つけた）
+    lock_cm = (nullcontext(True) if dry_run and not os.path.exists(paths.lock("dispatch"))
+               else try_lock(paths.lock("dispatch")))
+    with lock_cm as got:
         if not got:
             rep["refused"] = "ほかの判定が動いている"
             return rep
