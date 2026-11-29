@@ -146,6 +146,9 @@ def label_anomalies(it: Item, now: float | None, doing_stale_h: float) -> list[t
         out.append((STRUCTURAL, f"担当のラベルが複数（{', '.join(owners)}）"))
     if EPIC in it.labels:
         return out
+    prios = sorted(l for l in it.labels if l in PRIORITY_RANK)
+    if len(prios) >= 2:
+        out.append((STRUCTURAL, f"優先度のラベルが複数（{', '.join(prios)}）"))
     _, _, st = classify_item(it)
     if st:
         out.append((STRUCTURAL, st))
@@ -291,8 +294,9 @@ def judge(cfg: dict, reads: dict[str, RepoRead], sessions: dict[str, dict] | Non
             decide(None, "unread", f"読めないリポジトリ（{', '.join(unread)}）がある")
         elif sessions is None:
             decide(None, "session-unknown", "セッションの状態を確かめていない")
-        elif not s or s.get("state") == "unknown":
-            decide(None, "session-unknown", "セッションの状態が不明")
+        elif not s or s.get("state") not in ("idle", "running", "rate_limited", "failed"):
+            # 起こしてよい状態を列挙する（列挙に無い値は不明。R-SAFE-1、C の軽微）
+            decide(None, "session-unknown", "セッションの状態が不明か、知らない値")
         elif s.get("duplicates", 0):
             decide(None, "session-duplicate", "同じ役割の生きたセッションが複数（二重の稼働のおそれ）")
             notifications.append({"role": role_key, "problem": "セッションの重複"})

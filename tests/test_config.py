@@ -165,6 +165,65 @@ class PartialOverrideTests(unittest.TestCase):
         self.assertEqual([x.session_id for x in got["c"]], ["s2"])   # 上書きに取られた登録は c に数えない
 
 
+class QaMinors2e7f69bTests(unittest.TestCase):
+    """E の判定（PR #10、2e7f69b）の Minor 1〜4。"""
+
+    def errs(self, d, public=True):
+        return config.validate(d, public=public)
+
+    def test_queue_repo_wrong_type_is_error_not_exception(self):
+        for bad in ({"x": 1}, ["research"]):
+            d = base(); d["roles"]["a"]["queue"][0]["repo"] = bad
+            self.assertTrue(any("roles.a.queue[0].repo" in e for e in self.errs(d)))
+
+    def test_values_that_change_behaviour(self):
+        for mutate, frag in ((lambda d: d["resources"].__setitem__("cpu_cores_max", 0), "cpu_cores_max"),
+                             (lambda d: d["resources"].__setitem__("cpu_cores_max", -1), "cpu_cores_max"),
+                             (lambda d: d["roles"]["a"]["queue"][0].__setitem__("labels_all", []), "labels_all: 空"),
+                             (lambda d: d["roles"]["a"].__setitem__("wake", []), "wake: 空"),
+                             (lambda d: d["dependencies"].__setitem__("reference_solver", {"source": "x", "rev": 3}),
+                              "reference_solver")):
+            d = base(); mutate(d)
+            self.assertTrue(any(frag in e for e in self.errs(d)), frag)
+
+    def test_missing_reference_solver_is_unpinned(self):
+        d = base(); del d["dependencies"]["reference_solver"]
+        self.assertEqual(self.errs(d), [])
+        self.assertIn("dependencies.reference_solver", config.unpinned(d))
+
+    def test_leak_patterns_anywhere_and_after_underscore(self):
+        cases = {"see " + "/" + "root" + "/x": "利用者のホーム", "--dir=" + "/" + "home" + "/someone/w": "利用者のホーム",
+                 "x_" + "session" + "_" + "A" * 20: "セッションの ID",
+                 "-----BEGIN " + "OPENSSH PRIVATE" + " KEY-----": "秘密鍵",
+                 "env" + "_" + "B" * 20: "環境の ID"}
+        for value, what in cases.items():
+            d = base(); d["roles"]["a"]["title"] = value
+            self.assertTrue(any(what in e for e in self.errs(d)), value.replace("/", "|"))
+        d = base(); d["roles"]["a"]["title"] = "a/home/like-segment"
+        self.assertEqual(self.errs(d), [])
+
+    def test_leak_in_key_names(self):
+        d = base(); d["secrets"]["x" + "@" + "example.org"] = {"kind": "github-token", "file": "f.env"}
+        self.assertTrue(any("メールアドレス" in e for e in self.errs(d)))
+
+    def test_empty_tables_and_schema_version(self):
+        d = base(); d["runtimes"] = {}
+        self.assertTrue(any("runtimes: 1 つ以上" in e for e in self.errs(d)))
+        d = base(); d["schema_version"] = 2
+        self.assertTrue(any("schema_version" in e for e in self.errs(d)))
+
+    def test_profile_is_checked_as_public(self):
+        home_root = "/" + "home" + "/op/arh"
+        p = os.path.join(tempfile.mkdtemp(), "prof.toml")
+        self.addCleanup(lambda: os.path.exists(p) and os.unlink(p))
+        with open(PROFILE) as f:
+            text = f.read().replace('root = "/srv/arh/basilisk-cupy"', f'root = "{home_root}"')
+        with open(p, "w") as f:
+            f.write(text)
+        with self.assertRaises(config.ConfigError):
+            config.load(p)
+
+
 class LoadTests(unittest.TestCase):
     def write(self, text):
         f = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)

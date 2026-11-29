@@ -35,10 +35,10 @@ LEAK_PATTERNS = [
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "秘密鍵"),
     (re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"), "メールアドレス"),
     (re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b"), "IP アドレス"),
-    (re.compile(r"\bsession_[0-9A-Za-z]{16,}\b"), "セッションの ID"),
-    (re.compile(r"\btrig_[0-9A-Za-z]{16,}\b"), "定期の起動の ID"),
-    (re.compile(r"\benv_[0-9A-Za-z]{16,}\b"), "環境の ID"),
-    (re.compile(r"^/(root|home/[^/]+)(/|$)"), "利用者のホームの絶対パス"),
+    (re.compile(r"session_[0-9A-Za-z]{16,}"), "セッションの ID"),
+    (re.compile(r"trig_[0-9A-Za-z]{16,}"), "定期の起動の ID"),
+    (re.compile(r"env_[0-9A-Za-z]{16,}"), "環境の ID"),
+    (re.compile(r"(?<![A-Za-z0-9.])/(root|home/[^/\s]+)(?![A-Za-z0-9])"), "利用者のホームの絶対パス"),
 ]
 
 
@@ -276,10 +276,22 @@ def validate(d: dict, public: bool = True) -> list[str]:
             errors.append(f"roles.{r}.queue: 空（起動の条件が無い）")
         for i, q in enumerate(role["queue"]):
             _check_fields(f"roles.{r}.queue[{i}]", q, QUEUE_RULE, errors)
-            if isinstance(q, dict) and q.get("repo") not in repos:
+            if isinstance(q, dict) and (not isinstance(q.get("repo"), str) or q.get("repo") not in repos):
                 errors.append(f"roles.{r}.queue[{i}].repo: repositories に無い")
+        for i, q in enumerate(role["queue"]):
+            if isinstance(q, dict) and isinstance(q.get("labels_all"), list) and not q["labels_all"]:
+                errors.append(f"roles.{r}.queue[{i}].labels_all: 空（条件の無いキュー）")
+        if not role["wake"]:
+            errors.append(f"roles.{r}.wake: 空（起動の条件が無い）")
         if role.get("gpu") and d["resources"]["gpus"] < 1:
             errors.append(f"roles.{r}.gpu: resources.gpus が 0")
+    if d["resources"]["cpu_cores_max"] < 1:
+        errors.append("resources.cpu_cores_max: 1 以上")
+    if d["resources"]["gpus"] < 0:
+        errors.append("resources.gpus: 0 以上")
+    rs = d["dependencies"].get("reference_solver")
+    if rs is not None and (set(rs) - {"source", "rev"} or not all(isinstance(rs.get(k), str) for k in ("source", "rev"))):
+        errors.append("dependencies.reference_solver: source と rev の文字列だけ")
     ar = d["dispatch"].get("anomaly_role")
     if ar is not None and ar not in d["roles"]:
         errors.append("dispatch.anomaly_role: roles に無い")
@@ -327,8 +339,8 @@ def unpinned(d: dict) -> list[str]:
     if d["dependencies"]["claude_code"] in ("", "unpinned", "latest"):
         out.append("dependencies.claude_code")
     rs = d["dependencies"].get("reference_solver")
-    if rs is not None and (not isinstance(rs, dict) or not rs.get("rev") or rs.get("rev") == "unpinned"):
-        out.append("dependencies.reference_solver")
+    if rs is None or not isinstance(rs, dict) or not isinstance(rs.get("rev"), str) or rs.get("rev") in ("", "unpinned"):
+        out.append("dependencies.reference_solver")   # 記載が無い場合も未固定（要らなければ例外の一覧に理由を書く）
     for name, rt in d["runtimes"].items():
         if rt["kind"] == "venv" and not rt.get("requirements"):
             out.append(f"runtimes.{name}.requirements")
