@@ -240,17 +240,19 @@ def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr
     if os.path.realpath(tool) != os.path.abspath(tool):
         bad.append("道具の場所がリンクを経る（たどらない）")
     bad += _tree_bad(tool, "道具", uid) + [f"道具の上の階層 {x}" for x in _parents_real(tool, uid)]
-    # 解釈系はリンク（/usr/bin/python3 → python3.x）が普通：リンク自身とその場所、実体とその場所の両方を確かめる
-    link = os.path.abspath(python)
-    exe = os.path.realpath(python)
-    for p_ in {link, exe}:
-        try:
-            st_ = os.lstat(p_)
-            if st_.st_uid != uid or (not stat.S_ISLNK(st_.st_mode) and st_.st_mode & 0o022):
-                bad.append(f"解釈系 {p_}：root の所有でない、または書ける")
-        except OSError:
-            bad.append(f"解釈系 {p_}：無い")
-        bad += [f"解釈系の上の階層 {x}" for x in _parents_real(p_, uid)]
+    # 解釈系は実体の絶対パスに解き、unit にはその実体を書く（途中のリンク・ディレクトリのリンクを張り替えられても、
+    # unit が指すのは確かめた実体：C・E の判定 PR #40）。実体とその上の全ての階層（リンクでないこと）を確かめる
+    exe = real_python(python)
+    try:
+        st_ = os.lstat(exe)
+        if st_.st_uid != uid or st_.st_mode & 0o022:
+            bad.append(f"解釈系 {exe}：root の所有でない、または書ける")
+    except OSError:
+        bad.append(f"解釈系 {exe}：無い")
+    bad += [f"解釈系の上の階層 {x}" for x in _parents_real(exe, uid)]
+    if _is_venv_python(python):
+        # 仮想環境の python は実体にすると環境が変わり、site-packages（.pth）も root の実行に入る：使わない
+        bad.append(f"解釈系 {python}：仮想環境の python は使わない（系の python を指定する）")
     conf = cfg["deploy"]["config"]
     bad += _tree_bad(sysx.path(conf), "設定", uid) + _parents_safe(sysx, conf + "/x")
     if bad:
@@ -259,14 +261,25 @@ def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr
     plan.ok.append("道具・解釈系・設定は root の所有で書けない")
 
 
+def real_python(python: str) -> str:
+    """unit に書く解釈系：実体の絶対パス。"""
+    return os.path.realpath(python)
+
+
+def _is_venv_python(python: str) -> bool:
+    d = os.path.dirname(os.path.abspath(python))
+    return any(os.path.isfile(os.path.join(c, "pyvenv.cfg")) for c in (d, os.path.dirname(d)))
+
+
 def _parents_real(path: str, root_uid: int) -> list[str]:
     bad = []
     cur = os.path.dirname(os.path.abspath(path))
     while True:
         try:
             s = os.lstat(cur)
-            if not stat.S_ISLNK(s.st_mode) and (s.st_uid != root_uid or s.st_mode & 0o022) and \
-                    not (s.st_mode & stat.S_ISVTX and cur == "/tmp"):
+            if stat.S_ISLNK(s.st_mode):
+                bad.append(f"{cur}：リンク（実体の上の階層にリンクは無いはず）")
+            elif (s.st_uid != root_uid or s.st_mode & 0o022) and not (s.st_mode & stat.S_ISVTX and cur == "/tmp"):
                 bad.append(f"{cur}：root の所有でない、または群・ほかの利用者が書ける")
         except OSError:
             bad.append(f"{cur}：無い")
@@ -286,7 +299,7 @@ def unit_text(cfg: dict, python: str = "/usr/bin/python3", tool: str = TOOL, run
     local = os.path.join(conf, "local.toml")
     t = t.replace("User=@ROLE_USER@", "User=arh-%i").replace("--owner @ROLE_USER@", "--owner arh-%i")
     t = t.replace("WorkingDirectory=@ROLE_WORKDIR@\n", "")         # 役割ごとの drop-in に書く
-    reps = {"@PYTHON@": python, "@TOOL@": tool, "@PROFILE@": os.path.join(conf, "profile.toml"),
+    reps = {"@PYTHON@": real_python(python), "@TOOL@": tool, "@PROFILE@": os.path.join(conf, "profile.toml"),
             "@LOCAL@": local, "@STATE@": dep["state"], "@CONFIG@": conf, "@RUNTIME_MAX@": runtime_max}
     for k, v in reps.items():
         t = t.replace(k, v)
@@ -310,7 +323,7 @@ def scheduling_texts(cfg: dict, python: str = "/usr/bin/python3", tool: str = TO
     """判定の unit・timer と polkit の規則（scheduling の段）。"""
     dep = cfg["deploy"]
     conf = dep["config"]
-    reps = {"@PYTHON@": python, "@TOOL@": tool, "@PROFILE@": os.path.join(conf, "profile.toml"),
+    reps = {"@PYTHON@": real_python(python), "@TOOL@": tool, "@PROFILE@": os.path.join(conf, "profile.toml"),
             "@LOCAL@": os.path.join(conf, "local.toml"), "@STATE@": dep["state"], "@CONFIG@": conf,
             "@INTERVAL@": cfg["dispatch"]["interval"],
             # 稼働の権利（M4）は未実装：単一のホストの試験であることの明示（--no-lease）が無ければ、判定は拒む
