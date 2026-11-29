@@ -37,11 +37,16 @@ CREATE, SAME, CONFLICT = "create", "same", "conflict"
 
 # 役割の Claude Code の設定に入れる拒否の規則（要求仕様 R-JOB-3：名前の一致による停止を使わない）
 DENY_BASH = ["Bash(pkill:*)", "Bash(killall:*)"]
+# 起動の経路を増やす道具（設計 1 節の 6）。判定が初期化の記録で残りを検出する一覧（arh/dispatch.py）と同じ物を拒む。
+# MCP のサーバは名前（mcp__<サーバ>）で、そのサーバの全ての道具を拒む。deny が Skill・初期化の一覧に効くかは未確認（V-10）
+DENY_LAUNCH_TOOLS = ["CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger", "SendMessage", "PushNotification",
+                     "mcp__claude-code-remote"]
+DENY_SKILLS = ["Skill(loop)", "Skill(schedule)"]
 
 
 @dataclass(frozen=True)
 class Item:
-    kind: str            # "dir" か "file"
+    kind: str            # "dir"・"file"・"init"（無ければ作る。あれば中身を問わない：役割が動くと変わる記録）
     path: str            # 展開先の絶対パス
     mode: int
     content: bytes | None = None
@@ -112,7 +117,7 @@ def role_settings(role: dict) -> dict[str, Any]:
     許可の一覧（allow）と推論の設定（--effort）は、役割の起動（M2）で渡す。ここは文書にある鍵（model・permissions）だけ。"""
     return {
         "model": role["model"],
-        "permissions": {"deny": list(DENY_BASH)},
+        "permissions": {"deny": DENY_BASH + DENY_LAUNCH_TOOLS + DENY_SKILLS},
     }
 
 
@@ -131,7 +136,11 @@ def plan(cfg: dict, prefix: str, profile_path: str, local_path: str | None) -> l
         Item("dir", os.path.join(conf, "secrets"), 0o750, note="認証情報は運用者が置く（ここでは作らない）"),
         Item("dir", root, 0o755),
         Item("dir", state, 0o755),
-        Item("dir", os.path.join(state, "locks"), 0o775),
+        # 鍵のディレクトリは root の 0755（誰も鍵のファイルを作れない・消せない）。鍵のファイルは全てデプロイが作る（設計 0.6）
+        Item("dir", os.path.join(state, "locks"), 0o755),
+        Item("file", os.path.join(state, "locks", "dispatch"), 0o644, b"", "判定の排他"),
+        Item("file", os.path.join(state, "locks", "gpu"), 0o644, b"", "GPU の排他"),
+        Item("dir", os.path.join(state, "dispatch"), 0o755, note="判定の場所（判定の利用者の所有）"),
     ]
     with open(profile_path, "rb") as f:
         items.append(Item("file", os.path.join(conf, "profile.toml"), 0o644, f.read(), "プロファイルの写し"))
@@ -149,7 +158,13 @@ def plan(cfg: dict, prefix: str, profile_path: str, local_path: str | None) -> l
             # 役割の利用者のホーム（自動の記憶・会話の履歴の場所）。実際の配置では OS の利用者のホーム
             Item("dir", os.path.join(prefix, "home", f"arh-{r}"), 0o700, note="役割の記憶の場所の親"),
             Item("dir", os.path.join(prefix, "home", f"arh-{r}", ".claude"), 0o700),
-            Item("dir", os.path.join(state, r), 0o700),
+            # 役割ごとの記録の場所は root の 0755（管理者の段だけが書く）。出力は 0700、ジョブは役割の利用者の 0700（設計 0.6）
+            Item("dir", os.path.join(state, r), 0o755),
+            Item("dir", os.path.join(state, r, "out"), 0o700, note="本体の出力（unit の StandardOutput=append:）"),
+            Item("dir", os.path.join(state, r, "jobs"), 0o700, note="ジョブの記録（役割の利用者の所有）"),
+            Item("init", os.path.join(state, r, "record.json"), 0o644,
+                 _json_bytes({"status": "initial"}), "デプロイの直後の初期の記録（記録が無ければ判定は不明）"),
+            Item("file", os.path.join(state, "locks", f"role-{r}"), 0o644, b"", "役割の排他"),
         ]
     # 途中の親も計画に入れて権限を固定する（umask に依らない。E の Minor 1）
     planned = {it.path for it in items}
@@ -225,6 +240,8 @@ def inspect(it: Item, prefix: str | None = None) -> tuple[str, str]:
         return SAME, ""
     if not stat.S_ISREG(st.st_mode):
         return CONFLICT, "通常のファイルでない物がある"
+    if it.kind == "init":
+        return SAME, ""          # 既にある記録は役割が動いて変わる：中身も権限も問わない（上書きしない）
     with open(it.path, "rb") as f:
         data = f.read()
     if data != it.content:

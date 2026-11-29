@@ -59,14 +59,18 @@ def iso(t: float) -> str:
 
 # ---------------------------------------------------------------- 排他と記録
 
+class LockMissing(Exception):
+    """鍵のファイルが無い（デプロイが作る。判定・本体は作らない：設計 0.6、#37）。"""
+
+
 @contextmanager
 def try_lock(path: str) -> Iterator[bool]:
-    """非ブロックの flock。取れたら True（終わったら解放）、ほかが持っていれば False。"""
-    try:   # 鍵のファイルは判定の利用者の所有の 0644（役割の利用者も読み取りの開き方で flock を取れる）
+    """非ブロックの flock。取れたら True（終わったら解放）、ほかが持っていれば False。鍵のファイルが無ければ LockMissing
+    （鍵のディレクトリは root の 0755 で、判定・役割の利用者は作れない。作ろうとして権限の誤りで落ちない）。"""
+    try:   # 鍵のファイルは root の 0644（判定・役割の利用者も読み取りの開き方で flock を取れる）
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+        raise LockMissing(os.path.basename(path)) from None
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -81,11 +85,26 @@ def try_lock(path: str) -> Iterator[bool]:
         os.close(fd)
 
 
-def lock_held(path: str) -> bool:
-    if not os.path.exists(path):
-        return False
-    with try_lock(path) as got:
-        return not got
+def lock_held(path: str, proc_locks: str = "/proc/locks") -> bool | None:
+    """鍵が使われているか。鍵のファイルが無ければ None（確かめられない）。
+    **鍵を取らずに確かめる**（/proc/locks の flock の保持者を、鍵のファイルの装置と inode で照合）：確かめるために
+    一瞬でも鍵を取ると、その瞬間に起動した役割の本体が「使用中」と見て 75 で終わってしまう。/proc/locks を
+    読めないときだけ、一瞬取って確かめる。"""
+    try:
+        st = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    key = f" {os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino} "
+    try:
+        with open(proc_locks, encoding="ascii", errors="replace") as f:
+            return any(" FLOCK " in ln and key in ln for ln in f)
+    except OSError:
+        pass
+    try:
+        with try_lock(path) as got:
+            return not got
+    except LockMissing:
+        return None
 
 
 def write_json(path: str, data: Any, mode: int = 0o640) -> None:
@@ -195,7 +214,11 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
     if os.path.lexists(paths.hold(r)):
         sessions[r] = {"state": "unknown"}      # 保留（モデルの不一致など）：運用者が確かめるまで起こさない
         return
-    if lock_held(paths.lock(f"role-{r}")):
+    held = lock_held(paths.lock(f"role-{r}"))
+    if held is None:
+        sessions[r] = {"state": "unknown"}      # 役割の鍵のファイルが無い（デプロイが作る）：起こさない
+        return
+    if held:
         sessions[r] = {"state": "running", "via": "lock"}   # 役割の鍵が使われている（attach など。C の判定 PR #30）
         return
     act = active(r)
@@ -565,6 +588,9 @@ def role_body(cfg: dict, r: str, paths: Paths, config_dir: str, stderr_path: str
               run: Callable[..., Any] = subprocess.run) -> int:
     """unit の本体（役割の権限）：claude を動かすだけ。出力は標準出力（unit が out/stream.jsonl に向ける）にそのまま流す。
     記録は書かない。claude の標準エラーは出力に混ぜない（読めない行になるため。--stderr のファイルへ）。"""
+    if not os.path.isfile(paths.lock(f"role-{r}")):
+        print("arh: 役割の鍵のファイルが無い（デプロイが作る）", file=sys.stderr)
+        return 2
     with try_lock(paths.lock(f"role-{r}")) as got:
         if not got:
             print("arh: 同じ役割が既に起動中（二重の起動を拒否）", file=sys.stderr)
@@ -585,6 +611,8 @@ def role_run(cfg: dict, r: str, paths: Paths, config_dir: str, reason: str, sign
              run: Callable[..., Any] = subprocess.run) -> dict[str, Any]:
     """その場の起動（inline。試験と単一のホストの確認用）：開始の記録・本体・終わりの記録を順に行う。
     役割の排他が取れなければ何もしない（二重の起動の拒否）。"""
+    if not os.path.isfile(paths.lock(f"role-{r}")):
+        return {"role": r, "started": False, "reason": "役割の鍵のファイルが無い（デプロイが作る）"}
     with try_lock(paths.lock(f"role-{r}")) as got:
         if not got:
             return {"role": r, "started": False, "reason": "同じ役割が既に起動中（二重の起動を拒否）"}
@@ -626,6 +654,9 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
         rep["refused"] = "稼働の権利（世代の番号）の検査は未実装（M4）。単一のホストの試験なら --no-lease を明示する"
         return rep
     # dry-run は何も書かない：判定の鍵のファイルが無ければ作らず、排他なしで判定だけ（#23 の段 11 で見つけた）
+    if not os.path.isfile(paths.lock("dispatch")) and not dry_run:
+        rep["refused"] = "判定の鍵のファイルが無い（デプロイが作る。判定は作らない）"
+        return rep
     lock_cm = (nullcontext(True) if dry_run and not os.path.exists(paths.lock("dispatch"))
                else try_lock(paths.lock("dispatch")))
     with lock_cm as got:

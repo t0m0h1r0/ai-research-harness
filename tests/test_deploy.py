@@ -210,7 +210,7 @@ class ReviewCasesTests(Base):
             "from arh import deploy as dp\n"
             "real = os.chmod\n"
             "def chmod(p, m, *a, **k):\n"
-            "    if str(p).endswith(tuple(f'.arh-tmp-{os.getpid()}' for _ in [0])) and m == 0o775:\n"
+            "    if os.path.basename(str(p)) == f'locks.arh-tmp-{os.getpid()}' and m == 0o755:\n"
             "        os.kill(os.getpid(), signal.SIGKILL)\n"
             "    return real(p, m, *a, **k)\n"
             "os.chmod = chmod\n"
@@ -224,7 +224,7 @@ class ReviewCasesTests(Base):
         self.assertTrue(all(s["ok"] for s in rep["steps"]))
         self.assertFalse(any(".arh-tmp-" in x for x in tree(self.prefix)))
         st = os.stat(os.path.join(self.prefix, "var/lib/arh/basilisk-cupy/locks"))
-        self.assertEqual(stat.S_IMODE(st.st_mode), 0o775)
+        self.assertEqual(stat.S_IMODE(st.st_mode), 0o755)      # 設計 0.6：鍵のディレクトリは 0755
 
     def test_intermediate_symlink_is_conflict_and_nothing_written_outside(self):
         outside = os.path.join(self.tmp.name, "outside")
