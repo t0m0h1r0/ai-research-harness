@@ -3,6 +3,7 @@
   python3 -m arh.leakcheck text [FILE|-]          投稿の前の本文（Issue・PR・コメント）
   python3 -m arh.leakcheck files PATH...           試験のログ・出力のファイル
   python3 -m arh.leakcheck push [--range A..B]     これから push するコミット（既定：どのリモートにも無いコミット）
+  python3 -m arh.leakcheck pre-push                git の pre-push のフック（標準入力の ref の組を全て検査。枝・タグの名前、注釈つきタグの本文を含む）
   python3 -m arh.leakcheck history [--rev REV] [--max N]   公開済みの履歴（件数と種類だけ）
   共通：--local FILE（禁止の値の一覧。既定 ~/.config/arh/leak-local.toml、無くてもよい）
 
@@ -13,6 +14,8 @@
 アドレスの形（`@<ホスト名>`、`<ホスト名>.localdomain`・`.local`・`.lan`・`.internal`・`.home`）だけで検出する（規則 hostname）。
 
 出力は、検出した場所（ファイル・行・コミットの短いハッシュ・欄）と規則の名前だけ。**検出した値を写さない。**
+ファイルの名前・枝の名前そのものが規則に当たる場合は、場所の表示を「伏せた名前 n」にする。
+誤りの文にも、ファイルの名前・git の出力・例外の中身を入れない。一時のファイルを作らない。
 終了の状態：0 = 検出なし、1 = 検出あり、2 = 検査できない（規則・設定・git・ファイルの誤り）。
 読み取りだけ：ファイル・リポジトリ・GitHub に書かない。
 """
@@ -140,20 +143,21 @@ def _shown_path(p: str) -> str:
 
 def scan_files(paths: Iterable[str], rules: list[Rule]) -> list[Finding]:
     out = []
-    for p in paths:
+    namer = Namer(rules)
+    for n, p in enumerate(paths, start=1):
         try:
             if os.path.getsize(p) > MAX_FILE_BYTES:
-                raise CheckError(f"大きすぎるファイル（{os.path.basename(p)}）")
+                raise CheckError(f"{n} 番目のファイルが大きすぎる")
             with open(p, "rb") as f:
                 data = f.read()
         except OSError:
-            raise CheckError(f"読めないファイル（{os.path.basename(p)}）") from None
-        shown = _shown_path(p)
+            raise CheckError(f"{n} 番目のファイルを読めない") from None
+        shown = namer.show(_shown_path(p), "")
         if b"\0" in data[:8192]:
-            out.append(Finding(shown, "binary-not-checked"))
+            out.append(Finding(shown, BINARY_RULE))
             continue
         out += scan_text(data.decode("utf-8", "replace"), rules, shown)
-    return out
+    return out + namer.found
 
 
 def _git(args: list[str], cwd: str) -> str:
@@ -167,6 +171,24 @@ def _git(args: list[str], cwd: str) -> str:
 
 
 AUTHOR_RULE = "commit-identity"
+BINARY_RULE = "binary-not-checked"
+
+
+class Namer:
+    """場所の表示に使う名前。規則に当たる名前は伏せ、名前そのものの検出を記録する。"""
+
+    def __init__(self, rules: list[Rule]):
+        self.rules, self.hidden, self.found = rules, {}, []
+
+    def show(self, name: str, where_prefix: str) -> str:
+        hits = [r.name for r in self.rules if r.hits(name)]
+        if not hits:
+            return name
+        if name not in self.hidden:
+            self.hidden[name] = f"<伏せた名前 {len(self.hidden) + 1}>"
+            for h in hits:
+                self.found.append(Finding(f"{where_prefix}{self.hidden[name]}:name", h))
+        return self.hidden[name]
 
 
 def identity_findings(c: str, field: str, name: str, email: str, rules: list[Rule]) -> list[Finding]:
@@ -184,6 +206,7 @@ def identity_findings(c: str, field: str, name: str, email: str, rules: list[Rul
 
 def scan_commits(commits: list[str], rules: list[Rule], cwd: str) -> list[Finding]:
     out = []
+    namer = Namer(rules)
     for c in commits:
         short = c[:7]
         meta = _git(["show", "-s", "--format=%an%x00%ae%x00%cn%x00%ce%x00%B", c], cwd)
@@ -195,13 +218,30 @@ def scan_commits(commits: list[str], rules: list[Rule], cwd: str) -> list[Findin
         out += identity_findings(short, "committer", cn, ce, rules)
         out += [Finding(f"commit {short}:message:{f.where.rsplit(':', 1)[1]}", f.rule)
                 for f in scan_text(body, rules, "m")]
-        diff = _git(["show", "--format=", "--unified=0", "--no-color", "--no-ext-diff", c], cwd)
+        diff = _git(["-c", "core.quotePath=false", "show", "--format=", "--unified=0", "--no-color",
+                     "--no-ext-diff", "--no-renames", c], cwd)
         cur = "?"
         ln = 0
+        in_header = False
         for line in diff.splitlines():
-            if line.startswith("+++ "):
-                cur = line[6:] if line.startswith("+++ b/") else line[4:]
+            if line.startswith("diff --git "):
+                in_header, cur = True, "?"
                 continue
+            if in_header:
+                if line.startswith("+++ "):
+                    raw = line[6:] if line.startswith("+++ b/") else line[4:]
+                    if raw != "/dev/null":
+                        cur = namer.show(raw, f"commit {short}:")
+                    continue
+                m = re.match(r"^Binary files (?:a/)?(.+?) and (?:b/)?(.+) differ$", line)
+                if m:
+                    target = m.group(2) if m.group(2) != "/dev/null" else m.group(1)
+                    out.append(Finding(f"commit {short}:{namer.show(target, f'commit {short}:')}", BINARY_RULE))
+                    continue
+                if line.startswith("@@"):
+                    in_header = False
+                else:
+                    continue
             m = re.match(r"^@@ -\d+(?:,\d+)? \+(\d+)", line)
             if m:
                 ln = int(m.group(1))
@@ -211,7 +251,42 @@ def scan_commits(commits: list[str], rules: list[Rule], cwd: str) -> list[Findin
                     if r.hits(line[1:]):
                         out.append(Finding(f"commit {short}:{cur}:{ln}", r.name))
                 ln += 1
-    return out
+    return out + namer.found
+
+
+ZERO = "0" * 40
+
+
+def pre_push(stdin_text: str, rules: list[Rule], cwd: str) -> list[Finding]:
+    """pre-push のフックの標準入力（<local ref> <local sha> <remote ref> <remote sha>）の全ての組を検査する。"""
+    out: list[Finding] = []
+    namer = Namer(rules)
+    commits: list[str] = []
+    for i, line in enumerate(stdin_text.splitlines(), start=1):
+        parts = line.split()
+        if not parts:
+            continue
+        if len(parts) != 4 or not all(re.fullmatch(r"[0-9a-f]{40,64}", x) for x in (parts[1], parts[3])):
+            raise CheckError(f"フックの入力の {i} 行目の形が違う")
+        lref, lsha, rref, rsha = parts
+        if set(lsha) == {"0"}:
+            continue  # 削除の push
+        for ref in (lref, rref):
+            namer.show(ref, "ref:")
+        if _git(["cat-file", "-t", lsha], cwd).strip() == "tag":
+            tag = _git(["cat-file", "-p", lsha], cwd)
+            head, _, body = tag.partition("\n\n")
+            m = re.search(r"^tagger (.*) <([^>]*)>", head, re.M)
+            if m:
+                out += identity_findings(lsha[:7], "tagger", m.group(1), m.group(2), rules)
+            out += [Finding(f"tag {lsha[:7]}:message:{f.where.rsplit(':', 1)[1]}", f.rule)
+                    for f in scan_text(body, rules, "m")]
+            lsha = _git(["rev-parse", f"{lsha}^{{commit}}"], cwd).strip()
+        rng = [lsha, "--not", "--remotes"] if set(rsha) == {"0"} else [f"{rsha}..{lsha}"]
+        for c in _git(["rev-list", "--reverse", *rng], cwd).split():
+            if c not in commits:
+                commits.append(c)
+    return out + namer.found + scan_commits(commits, rules, cwd)
 
 
 def unpushed(cwd: str, rng: str | None) -> list[str]:
@@ -251,37 +326,52 @@ def main(argv: list[str] | None = None) -> int:
     fl.add_argument("paths", nargs="+")
     ps = sub.add_parser("push")
     ps.add_argument("--range")
+    sub.add_parser("pre-push")
     hs = sub.add_parser("history")
     hs.add_argument("--rev", default="--remotes")
     hs.add_argument("--max", type=int)
     a = p.parse_args(argv)
     try:
-        rules = load_rules(a.rules)
-        for extra in (forbidden_rule(load_forbidden(a.local)), hostname_rule()):
-            if extra:
-                rules.append(extra)
-        if a.mode == "text":
-            if a.file == "-":
-                text = sys.stdin.read()
-            else:
-                try:
-                    with open(a.file, encoding="utf-8", errors="replace") as f:
-                        text = f.read()
-                except OSError:
-                    raise CheckError("本文のファイルを読めない") from None
-            found = scan_text(text, rules, "text")
-        elif a.mode == "files":
-            found = scan_files(a.paths, rules)
-        elif a.mode == "push":
-            found = scan_commits(unpushed(a.repo, a.range), rules, a.repo)
-        else:
-            rep = history(a.repo, a.rev, a.max, rules)
-            print(json.dumps({"mode": "history", **rep}, ensure_ascii=False, indent=2))
-            return 1 if rep["commits_with_findings"] else 0
+        return _run(a)
     except CheckError as e:
         print(json.dumps({"mode": a.mode, "error": str(e)}, ensure_ascii=False), file=sys.stderr)
         return 2
-    print(json.dumps({"mode": a.mode, "findings": [f.to_dict() for f in found]}, ensure_ascii=False, indent=2))
+    except Exception as e:  # 想定外の誤り：例外の中身（値を含みうる）を出さない
+        print(json.dumps({"mode": a.mode, "error": f"想定外の誤り（{type(e).__name__}）"}, ensure_ascii=False),
+              file=sys.stderr)
+        return 2
+
+
+def _run(a: argparse.Namespace) -> int:
+    rules = load_rules(a.rules)
+    forbidden = load_forbidden(a.local)
+    for extra in (forbidden_rule(forbidden), hostname_rule()):
+        if extra:
+            rules.append(extra)
+    note = (f"ローカルの禁止の値 {len(forbidden)} 件" if forbidden
+            else "ローカルの禁止の値の一覧なし（ホストの名前と規則の形だけを検査した）")
+    if a.mode == "text":
+        if a.file == "-":
+            text = sys.stdin.read()
+        else:
+            try:
+                with open(a.file, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                raise CheckError("本文のファイルを読めない") from None
+        found = scan_text(text, rules, "text")
+    elif a.mode == "files":
+        found = scan_files(a.paths, rules)
+    elif a.mode == "push":
+        found = scan_commits(unpushed(a.repo, a.range), rules, a.repo)
+    elif a.mode == "pre-push":
+        found = pre_push(sys.stdin.read(), rules, a.repo)
+    else:
+        rep = history(a.repo, a.rev, a.max, rules)
+        print(json.dumps({"mode": "history", "local_forbidden": note, **rep}, ensure_ascii=False, indent=2))
+        return 1 if rep["commits_with_findings"] else 0
+    print(json.dumps({"mode": a.mode, "local_forbidden": note, "findings": [f.to_dict() for f in found]},
+                     ensure_ascii=False, indent=2))
     return 1 if found else 0
 
 

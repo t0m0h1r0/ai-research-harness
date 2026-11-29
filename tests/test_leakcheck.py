@@ -208,6 +208,128 @@ class GitTests(unittest.TestCase):
         self.assertIn("git", err)
 
 
+class ReviewCasesTests(unittest.TestCase):
+    """C の判定（PR #18、04cbf30）と、F の追加の要件（値を出力・例外・一時ファイルに写さない）。"""
+
+    def setUp(self):
+        self.r = GitRepo()
+        self.addCleanup(self.r.tmp.cleanup)
+        self.r.commit("base.txt", "base\n")
+
+    def cli(self, *args, stdin=""):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), mock.patch("sys.stdin", io.StringIO(stdin)), \
+                mock.patch.object(lk, "DEFAULT_LOCAL", "/nonexistent/default.toml"):
+            code = lk.main(["--repo", self.r.dir, *args])
+        return code, out.getvalue(), err.getvalue()
+
+    def rules_hit(self, out):
+        return {f["rule"] for f in json.loads(out)["findings"]}
+
+    def test_binary_in_push_is_reported(self):
+        with open(os.path.join(self.r.dir, "blob.bin"), "wb") as f:
+            f.write(b"\0\1" + SYN["github-token"].encode())
+        self.r.git("add", "blob.bin")
+        self.r.git("commit", "-q", "-m", "bin", env={"GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+                   "GIT_AUTHOR_EMAIL": J(["1+t", AT, "users.noreply.github.com"]),
+                   "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])})
+        code, out, _ = self.cli("push", "--range", "HEAD~1..HEAD")
+        self.assertEqual(code, 1)
+        self.assertIn("binary-not-checked", self.rules_hit(out))
+
+    def test_line_starting_with_plusplus_is_content(self):
+        self.r.commit("a.txt", "++ " + SYN["github-token"] + "\n")
+        code, out, _ = self.cli("push", "--range", "HEAD~1..HEAD")
+        self.assertIn("github-token", self.rules_hit(out))
+
+    def test_secret_shaped_file_name_is_detected_and_hidden(self):
+        name = SYN["session-id"] + ".txt"
+        self.r.commit(name, "clean\n")
+        code, out, _ = self.cli("push", "--range", "HEAD~1..HEAD")
+        self.assertEqual(code, 1)
+        self.assertIn("session-id", self.rules_hit(out))
+        self.assertNotIn(SYN["session-id"], out)
+        self.assertIn("伏せた名前", out)
+
+    def test_uppercase_uuid(self):
+        self.assertTrue(lk.scan_text(SYN["uuid"].upper(), rules(), "t"))
+
+    def test_no_local_list_is_stated(self):
+        code, out, _ = self.cli("text", stdin="ok\n")
+        self.assertIn("一覧なし", json.loads(out)["local_forbidden"])
+
+    def zero(self):
+        return "0" * 40
+
+    def head(self):
+        return self.r.git("rev-parse", "HEAD").strip()
+
+    def test_pre_push_checks_pushed_branch_not_head(self):
+        base = self.head()
+        self.r.git("checkout", "-q", "-b", "side")
+        self.r.commit("s.txt", SYN["anthropic-key"] + "\n")
+        side = self.head()
+        self.r.git("checkout", "-q", "main")
+        # HEAD（main）は綺麗だが、push するのは side
+        stdin = f"refs/heads/side {side} refs/heads/side {self.zero()}\n"
+        code, out, _ = self.cli("pre-push", stdin=stdin)
+        self.assertEqual(code, 1)
+        self.assertIn("anthropic-key", self.rules_hit(out))
+        stdin = f"refs/heads/side {side} refs/heads/side {base}\n"   # 既存の枝の更新の範囲
+        self.assertEqual(self.cli("pre-push", stdin=stdin)[0], 1)
+
+    def test_pre_push_annotated_tag_and_ref_names(self):
+        self.r.git("tag", "-a", "v1", "-m", "release " + SYN["email"],
+                   env={"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])})
+        tag = self.r.git("rev-parse", "v1").strip()
+        code, out, _ = self.cli("pre-push", stdin=f"refs/tags/v1 {tag} refs/tags/v1 {self.zero()}\n")
+        self.assertIn("email", self.rules_hit(out))
+        bad_ref = "refs/heads/" + SYN["trigger-id"]
+        code, out, _ = self.cli("pre-push", stdin=f"{bad_ref} {self.head()} {bad_ref} {self.head()}\n")
+        self.assertIn("trigger-id", self.rules_hit(out))
+        self.assertNotIn(SYN["trigger-id"], out)
+
+    def test_pre_push_deletion_skipped_and_bad_input(self):
+        self.assertEqual(self.cli("pre-push", stdin=f"(delete) {self.zero()} refs/heads/x {self.head()}\n")[0], 0)
+        self.assertEqual(self.cli("pre-push", stdin="garbage line\n")[0], 2)
+
+    def test_values_never_leave_the_tool(self):
+        """全ての合成の値を、内容・ファイルの名前・メッセージ・作者・枝・タグに入れ、全てのモードの
+        標準出力・標準の誤りの出力に現れないこと、一時のファイルを作らないことを確かめる。"""
+        secrets = list(SYN.values())
+        tok = SYN["github-token"]
+        self.r.git("checkout", "-q", "-b", "leaky-" + SYN["session-id"])
+        self.r.commit(SYN["trigger-id"] + ".log", "\n".join(secrets) + "\n", msg="msg " + SYN["anthropic-key"],
+                      name="n " + SYN["environment-id"], email=SYN["email"])
+        self.r.git("tag", "-a", "t1", "-m", tok,
+                   env={"GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": SYN["email"]})
+        br = self.r.git("rev-parse", "--abbrev-ref", "HEAD").strip()
+        h = self.head()
+        tag = self.r.git("rev-parse", "t1").strip()
+        with tempfile.TemporaryDirectory() as tmpd, mock.patch.dict(os.environ, {"TMPDIR": tmpd}):
+            logf = os.path.join(self.r.dir, SYN["trigger-id"] + ".log")
+            runs = [self.cli("push", "--range", "HEAD~1..HEAD"),
+                    self.cli("history", "--rev", "HEAD"),
+                    self.cli("pre-push", stdin=f"refs/heads/{br} {h} refs/heads/{br} {self.zero()}\n"
+                                               f"refs/tags/t1 {tag} refs/tags/t1 {self.zero()}\n"),
+                    self.cli("text", stdin="\n".join(secrets)),
+                    self.cli("files", logf),
+                    self.cli("files", os.path.join(self.r.dir, "missing-" + SYN["session-id"]))]
+            self.assertEqual(os.listdir(tmpd), [])
+        for code, out, err in runs:
+            self.assertIn(code, (1, 2))
+            for v in secrets:
+                self.assertNotIn(v, out + err)
+
+    def test_unexpected_exception_message_is_not_printed(self):
+        boom = ValueError("contains " + SYN["github-token"])
+        with mock.patch.object(lk, "scan_text", side_effect=boom):
+            code, out, err = self.cli("text", stdin="x")
+        self.assertEqual(code, 2)
+        self.assertNotIn(SYN["github-token"], out + err)
+        self.assertIn("ValueError", err)
+
+
 class TextAndFileTests(unittest.TestCase):
     def test_text_from_stdin(self):
         with mock.patch("sys.stdin", io.StringIO("body\n" + SYN["session-id"] + "\n")), \
