@@ -1,0 +1,8 @@
+== 1. the same job submitted again after it completed (and after a failure)
+outputs of the job are written under the state directory, not under the work tree: True
+same id: True | the first run's result after the second submission: DESTROYED (replaced)
+failed job left a checkpoint: True | right after 'run' of the same job: checkpoint DESTROYED
+== 2. an --input file changes while the job waits for the GPU
+record: end=completed, inputs_sha256 is that of ONE: True | the job used: reference-TWO
+== 3. an untracked file changes between the digest and the copy
+job ran with: cfg-TWO (the recorded snapshot digest was taken of cfg-ONE)
