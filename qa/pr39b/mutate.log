@@ -1,0 +1,13 @@
+killed   role deny: launch tools and skills removed
+killed   role deny: remote MCP server removed
+killed   role deny: schedule skill removed
+killed   initial record compared again
+killed   gpu lock not deployed
+killed   missing role lock not unknown
+killed   body does not wait for the probe
+killed   repeated 75 never unknown
+killed   75 not counted
+killed   initial record mode not checked
+killed   lost record recreated
+killed   missing dispatch lock not refused
+SURVIVED (control: no-op, must survive)
