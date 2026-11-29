@@ -182,6 +182,25 @@
 - 段 13 で、root 専用のセッションは、書いた命令に加えて、前の起動の journal を読む命令（読み取りだけ）を自分で動かした（timer の起動と終了の時刻の確認）。#23 に先に書いていない命令である。
 
 
+### 5.13 段 14：本物の計算機への展開と管理者の段（`arh deploy --system` → `arh deploy-admin`、main 78856bb）
+`--python`（既定の系の python）・`--enable-timer`・`--no-lease` は使わず、前提の検査は `--skip-doctor --offline`（GPU なし）。root 専用のセッションは、書いた命令だけを 1 つの bash で動かした。自動の許可の判定の拒否は 0 件。**14-1〜14-8 の全てが期待どおり。**
+
+| | 結果 | 期待との一致 |
+| --- | --- | --- |
+| 14-1 `deploy --system`（既定） | dry-run、失敗なし、`/etc/arh` は作られない、終了 3 | 一致 |
+| 14-2 `--apply` | prefix・inspect・apply・verify が全て成功、layout は「作った 70」、**役割のホームは作らない**、終了 3（研究を開始しない） | 一致 |
+| 14-3 `deploy-admin --dry-run` | 5 段とも計画どおり（os-users 15・ownership 15・trust 0・units 8・scheduling 4 の操作）、timer は実機の状態（`not-found`） | 一致 |
+| 14-4 `deploy-admin` | 5 段とも済み、**timer は `disabled`**、終了 0 | 一致 |
+| 14-5 確かめ | `arh-orch`・`arh-a`・`arh-g` は自分の群だけ（管理者の群に無い）。`<state>`・`locks`・`gpu`・`a`・`out`・`record.json`・`local.toml` は root（`out` は 700、ほかは 755・644）、`dispatch` は `arh-orch` の 755、`a/jobs` は `arh-a` の 755、作業の場所 `/srv/…/a` は `arh-a` の 700。役割の unit は `User=arh-%i`・**`ExecStart=/usr/bin/python3.13 -I …`（系の python の実体の絶対パス）**、drop-in に作業の場所。判定の unit は `User=arh-orch`。timer は `disabled`、polkit の規則は root の 644 | 一致 |
+| 14-6 `deploy-admin` の 2 回目 | 操作は scheduling の段の 1 つだけ（毎回の `daemon-reload`。役割の unit の段では呼ばない作り）、timer は `disabled` | 一致 |
+| 14-7 `deploy --system --apply` の 2 回目 | 全て成功、layout は「作った 0、同じ 68」 | 一致 |
+| 14-8 偽の claude で役割 a の unit | 起動の終了 0、unit は success、**記録は `ended completed 0`**、出力は 20,003 行、`session` は `arh-a` の 600 | 一致：展開した場所で、役割の利用者が自分の作業の場所に入って動く |
+
+**数の食い違いの説明**（そのセッションの指摘。コードから）：1 回目の計画には、まだ無かった途中の親 `/etc/arh`・`/srv/arh` の 2 つが入る（「作った 70」。`find` で数えた 3 つの場所の外）。2 回目はこれらが既にある系のディレクトリになるので計画に入らない（70 − 2 = 「同じ 68」）。`find` の 69 は、その 68 に展開の完了の印 `.arh-deployed`（計画の物でない）を足した数。
+
+**残った物**：利用者 `arh-orch`・`arh-a`〜`arh-g`、`/etc/arh`・`/var/lib/arh/basilisk-cupy`・`/srv/arh/basilisk-cupy`、unit（timer は無効）と polkit の規則、`/opt/arh-tool14`。段 7〜11 で手で置いた `arh-role@.service` は、展開した版（`User=arh-%i`）に置き換わった（偽の claude への `PATH` の drop-in は残る）。
+
+
 ## 6. 設計への入力のまとめ（この LXC の結果から）
 | 結果 | 入力 | 反映 |
 | --- | --- | --- |
