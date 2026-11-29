@@ -5,7 +5,9 @@
 
 sessions：役割のセッションの状態（動作中・待機・利用枠で停止・失敗・不明）を JSON で出す。
 読み取りだけ。--output のファイルは 0600 で作る（識別の情報を含みうるため。リポジトリの外に置く）。
-終了の状態：0 = 対応の要るものが無い、3 = 対応の要るもの（失敗・不明・解除の後の未再開・停滞・重複）がある、2 = 使い方の誤り。
+終了の状態：0 = 対応の要るものが無い、3 = 対応の要るもの（失敗・不明・解除の後の未再開・停滞・重複、
+または検出器が確かめられなかった：役割が 0 件・登録の誤り・登録の場所が無い）がある、2 = 使い方の誤り。
+誤りの文（arh: …）は内部のパスを含みうる。共有しない出力として扱う。
 """
 
 from __future__ import annotations
@@ -58,20 +60,27 @@ def cmd_sessions(a: argparse.Namespace) -> int:
         return 2
     results, errors = sessionstate.detect(os.path.expanduser(a.claude_home), now, roles,
                                           explicit=explicit, stale=stale)
+    problems = list(errors)
+    if not results:
+        problems.append("役割が 1 つも見つからない（--roles か --map で期待する役割を指定する）")
     doc = {
         "checked_at": sessionstate._iso(now),
         "source_format": "claude-code local session registry + transcript (internal, unversioned)",
+        "expected_roles": "指定あり" if (roles or explicit) else "指定なし（見つかった役割だけを判定。止まった役割を見逃しうる）",
         "roles": [r.to_dict(include_ids=a.include_ids) for r in results],
         "registry_errors": errors,
+        "detector_problems": problems,
+        "needs_attention": bool(problems) or any(r.needs_attention for r in results),
     }
     text = json.dumps(doc, ensure_ascii=False, indent=2)
     if a.output:
         fd = os.open(a.output, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        os.fchmod(fd, 0o600)  # 既にあるファイルの権限も直す
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text + "\n")
     else:
         print(text)
-    return 3 if any(r.needs_attention for r in results) else 0
+    return 3 if doc["needs_attention"] else 0
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -332,6 +332,97 @@ class ReviewCasesTests(unittest.TestCase):
         self.assertEqual(res[1].state, ss.IDLE)
 
 
+class QaCasesTests(unittest.TestCase):
+    """E の判定（PR #8、c86c1b3）の Major 1〜3・Minor 1〜2。"""
+
+    def setUp(self):
+        self.h = Home()
+
+    def tearDown(self):
+        self.h.tmp.cleanup()
+
+    def cli(self, *args, home=None):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = main(["sessions", "--claude-home", home or self.h.root, "--now", "2026-01-10T12:00:00Z", *args])
+        return code, buf.getvalue()
+
+    def test_empty_or_missing_home_is_attention(self):
+        code, out = self.cli()                       # 空の登録の場所
+        self.assertEqual(code, 3)
+        self.assertTrue(json.loads(out)["detector_problems"])
+        code, out = self.cli(home=os.path.join(self.h.root, "nope"))
+        self.assertEqual(code, 3)
+        self.assertIn("登録の場所が無い", out)
+
+    def test_broken_registry_is_attention(self):
+        self.h.add("[C]", [ok("2026-01-10T08:00:00Z")])
+        with open(os.path.join(self.h.root, "sessions", "999.json"), "w") as f:
+            f.write("{")
+        code, out = self.cli()
+        self.assertEqual(code, 3)
+        self.assertNotIn("999", out)                 # 壊れた登録のファイルの名前（pid）も出さない
+
+    def test_missing_pid_is_unknown_attention(self):
+        sid = self.h.add("[C]", [ok("2026-01-10T08:00:00Z")])
+        path = os.path.join(self.h.root, "sessions", "1.json")
+        with open(path) as f:
+            d = json.load(f)
+        del d["pid"]
+        with open(path, "w") as f:
+            json.dump(d, f)
+        r = self.h.one("c")
+        self.assertEqual((r.state, r.needs_attention), (ss.UNKNOWN, True))
+
+    def test_unmatched_names_without_roles_is_attention(self):
+        self.h.add("unnamed session", [ok("2026-01-10T08:00:00Z")])
+        code, out = self.cli()
+        self.assertEqual(code, 3)
+        self.assertIn("指定なし", json.loads(out)["expected_roles"])
+
+    def test_no_pid_or_session_id_anywhere_in_default_output(self):
+        sid = self.h.add("[C]", [ok("2026-01-10T08:00:00Z"), rate_limit("2026-01-10T09:00:00Z", NOW - 1)])
+        self.h.add("[D]", [ok("2026-01-10T08:00:00Z")], pid=dead_pid())
+        code, out = self.cli()
+        for secret in (sid, str(os.getpid()), "1.json", "2.json"):
+            self.assertNotIn(secret, out)
+
+    def test_free_strings_are_not_copied(self):
+        leak = "someone@example.com /home/someone/secret"
+        rec = rate_limit("2026-01-10T09:00:00Z", NOW - 1)
+        rec.update({"error": "rate_limit", "apiError": leak, "apiErrorStatus": leak})
+        bad = api_error("2026-01-10T09:00:00Z")
+        bad["error"] = leak
+        self.h.add("[C]", [ok("2026-01-10T08:00:00Z", model=leak), rec])
+        self.h.add("[D]", [ok("2026-01-10T08:00:00Z"), bad])
+        self.h.add("[E]", [ok(leak)], status="busy")  # 時刻の欄に自由な文字列
+        path = os.path.join(self.h.root, "sessions", "1.json")
+        with open(path) as f:
+            d = json.load(f)
+        d["version"] = leak
+        with open(path, "w") as f:
+            json.dump(d, f)
+        code, out = self.cli("--roles", "c,d,e")
+        self.assertNotIn("someone", out)
+        self.assertIn(ss.UNKNOWN_VALUE, out)
+
+    def test_busy_without_timestamp_is_attention(self):
+        rec = ok("2026-01-10T08:00:00Z")
+        del rec["timestamp"]
+        self.h.add("[A]", [rec], status="busy")
+        r = self.h.one()
+        self.assertEqual((r.state, r.needs_attention), (ss.RUNNING, True))
+
+    def test_existing_output_file_is_tightened_to_0600(self):
+        self.h.add("[C]", [ok("2026-01-10T08:00:00Z")])
+        out = os.path.join(self.h.root, "out.json")
+        with open(out, "w") as f:
+            f.write("old")
+        os.chmod(out, 0o644)
+        self.cli("--output", out, "--include-ids")
+        self.assertEqual(stat.S_IMODE(os.stat(out).st_mode), 0o600)
+
+
 class TailTests(unittest.TestCase):
     def test_tail_expands_until_ok_assistant(self):
         with tempfile.NamedTemporaryFile("w", suffix=".jsonl", delete=False) as f:

@@ -36,6 +36,41 @@ STATE_LABELS = {
     UNKNOWN: "不明",
 }
 
+# ---- 出力に写す値の検査（E の Major 3）：既知の形に合う値だけを出し、外れたら「未知の値」にする
+UNKNOWN_VALUE = "未知の値"
+_TOKEN = re.compile(r"^[a-z][a-z0-9_]{0,39}$")          # error・apiError・apiErrorType・stop_reason の形
+_VERSION = re.compile(r"^\d{1,3}\.\d{1,3}\.\d{1,4}$")
+_MODEL = re.compile(r"^claude-[a-z0-9]+(-[a-z0-9]+){0,6}$")
+_REG_STATUS = {"busy", "idle"}
+
+
+def safe_token(v: Any) -> str:
+    return v if isinstance(v, str) and _TOKEN.match(v) else UNKNOWN_VALUE
+
+
+def safe_status_code(v: Any) -> str:
+    return str(v) if isinstance(v, int) and not isinstance(v, bool) and 100 <= v <= 599 else UNKNOWN_VALUE
+
+
+def safe_version(v: Any) -> str:
+    return v if isinstance(v, str) and _VERSION.match(v) else UNKNOWN_VALUE
+
+
+def safe_reg_status(v: Any) -> str:
+    return v if v in _REG_STATUS else UNKNOWN_VALUE
+
+
+def safe_model(v: Any) -> str | None:
+    if v is None:
+        return None
+    return v if isinstance(v, str) and _MODEL.match(v) else UNKNOWN_VALUE
+
+
+def safe_ts(v: Any) -> str:
+    """記録の時刻を、読んで書き直した形でだけ出す（自由な文字列を写さない）。"""
+    return _iso(parse_ts(v)) or UNKNOWN_VALUE
+
+
 # 会話の流れに入る記録の種類（ほかは付帯の情報として読み飛ばす）
 _TURN_TYPES = ("user", "assistant")
 _RATE_LIMIT_ERRORS = {"rate_limit"}
@@ -83,8 +118,8 @@ class Result:
             "resets_at": _iso(self.resets_at),
             "reset_passed": self.reset_passed,
             "needs_attention": self.needs_attention,
-            "last_model": self.last_model,
-            "registry_status": self.registry_status,
+            "last_model": safe_model(self.last_model),
+            "registry_status": None if self.registry_status is None else safe_reg_status(self.registry_status),
             "last_active": _iso(self.last_active),
             "duplicates": self.duplicates,
             "evidence": self.evidence,
@@ -134,20 +169,23 @@ def parse_ts(s: Any) -> float | None:
 def load_registry(claude_home: str) -> tuple[list[RegistryEntry], list[str]]:
     entries: list[RegistryEntry] = []
     errors: list[str] = []
-    for path in sorted(glob.glob(os.path.join(claude_home, "sessions", "*.json"))):
-        base = os.path.basename(path)
+    sdir = os.path.join(claude_home, "sessions")
+    if not os.path.isdir(sdir):
+        return entries, ["セッションの登録の場所が無い（--claude-home を確かめる）"]
+    for n, path in enumerate(sorted(glob.glob(os.path.join(sdir, "*.json"))), start=1):
+        base = f"登録 {n} 番目"  # ファイルの名前（pid）は出さない（E の Major 2）
         try:
             with open(path, encoding="utf-8") as f:
                 d = json.load(f)
         except (OSError, ValueError) as e:
-            errors.append(f"{base}: 読めない（{type(e).__name__}）")
+            errors.append(f"{base}：読めない（{type(e).__name__}）")
             continue
         if not isinstance(d, dict):
-            errors.append(f"{base}: 想定外の形")
+            errors.append(f"{base}：想定外の形")
             continue
         su = d.get("statusUpdatedAt")
         entries.append(RegistryEntry(
-            pid=d.get("pid") if isinstance(d.get("pid"), int) else None,
+            pid=d.get("pid") if isinstance(d.get("pid"), int) and not isinstance(d.get("pid"), bool) else None,
             session_id=d.get("sessionId") if isinstance(d.get("sessionId"), str) else None,
             name=d.get("name") if isinstance(d.get("name"), str) else None,
             cwd=d.get("cwd") if isinstance(d.get("cwd"), str) else None,
@@ -288,10 +326,10 @@ def describe_last(records: list[dict]) -> str:
         if _is_rate_limit(last_asst):
             t, _ = _resets_at(last_asst)
             return f"利用枠の誤り（解除の予定 {_iso(t) or '不明'}）"
-        return f"API の誤り（{last_asst.get('error') or '種類不明'}）"
+        return f"API の誤り（{safe_token(last_asst.get('error'))}）"
     if last.get("type") == "user":
-        return f"応答の途中（最後が user の記録 {last.get('timestamp')}）"
-    return f"正常の応答（{last.get('timestamp')}）"
+        return f"応答の途中（最後が user の記録 {safe_ts(last.get('timestamp'))}）"
+    return f"正常の応答（{safe_ts(last.get('timestamp'))}）"
 
 
 def _last_model(records: list[dict]) -> str | None:
@@ -329,7 +367,10 @@ def classify(role: str, entry: RegistryEntry | None, records: list[dict] | None,
         return res
     res.session_id, res.pid, res.registry_status = entry.session_id, entry.pid, entry.status
     res.last_active = entry.status_updated_at
-    res.evidence.append(f"登録 {entry.source}: status={entry.status} version={entry.version}")
+    res.evidence.append(f"登録：status={safe_reg_status(entry.status)} version={safe_version(entry.version)}")
+    if entry.pid is None or alive is None:
+        res.reason, res.attention = "登録の pid が無いか、生存を確かめられない（形式の変化の可能性）", True
+        return res
     if alive is False:
         res.attention = True
         res.reason = "登録のプロセスが無い（異常終了か終了）"
@@ -380,31 +421,37 @@ def classify(role: str, entry: RegistryEntry | None, records: list[dict] | None,
                 res.reason = "利用枠の誤りが最後で、解除の時刻を過ぎても再開していない"
             else:
                 res.reason = "利用枠の誤りが最後で、解除の時刻の前"
-            res.evidence.append(f"記録 {err.get('timestamp')}: error={err.get('error')} "
-                                f"apiError={err.get('apiError')} status={err.get('apiErrorStatus')}")
+            res.evidence.append(f"記録 {safe_ts(err.get('timestamp'))}: error={safe_token(err.get('error'))} "
+                                f"apiError={safe_token(err.get('apiError'))} "
+                                f"status={safe_status_code(err.get('apiErrorStatus'))}")
             return res
         res.state, res.attention = FAILED, True
         res.stopped_at = err_t
-        res.reason = f"API の誤りが最後（{err.get('error') or err.get('apiErrorType') or '種類不明'}）"
-        res.evidence.append(f"記録 {err.get('timestamp')}: error={err.get('error')} "
-                            f"apiErrorStatus={err.get('apiErrorStatus')}")
+        kind = safe_token(err.get("error")) if err.get("error") else safe_token(err.get("apiErrorType"))
+        res.reason = f"API の誤りが最後（{kind}）"
+        res.evidence.append(f"記録 {safe_ts(err.get('timestamp'))}: error={safe_token(err.get('error'))} "
+                            f"apiErrorStatus={safe_status_code(err.get('apiErrorStatus'))}")
         return res
 
     if entry.status == "busy":
         res.state, res.reason = RUNNING, "登録が busy"
-        if age is not None and age > stale:
+        if age is None:
+            res.attention = True
+            res.reason += "（最後の記録の時刻を読めない）"
+        elif age > stale:
             res.attention = True
             res.reason += f"（最後の記録から {int(age // 60)} 分、更新が無い）"
         return res
     if entry.status == "idle" and _is_ok_assistant(last):
         res.state, res.reason = IDLE, "登録が idle で、最後の応答が正常"
-        res.evidence.append(f"記録 {last.get('timestamp')}: stop_reason={last['message'].get('stop_reason')}")
+        res.evidence.append(f"記録 {safe_ts(last.get('timestamp'))}: "
+                            f"stop_reason={safe_token(last['message'].get('stop_reason'))}")
         return res
     if entry.status == "idle":
-        res.reason = f"登録が idle なのに、最後の記録が {last.get('type')}（応答の無い入力の可能性）"
+        res.reason = "登録が idle なのに、最後の記録が user（応答の無い入力の可能性）"
         res.attention = age is None or age > stale
         return res
-    res.reason, res.attention = f"未知の登録の status（{entry.status}）", True
+    res.reason, res.attention = f"未知の登録の status（{safe_reg_status(entry.status)}）", True
     return res
 
 
