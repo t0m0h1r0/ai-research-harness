@@ -1,0 +1,5 @@
+home path at the start (control)     reported: True
+home path inside a sentence          reported: False
+home path after '='                  reported: False
+session id (control)                 reported: True
+session id after '_'                 reported: False

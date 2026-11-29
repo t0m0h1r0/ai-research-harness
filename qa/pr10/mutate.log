@@ -1,0 +1,33 @@
+killed   leak pattern removed: GitHub のトークン (1)
+killed   leak pattern removed: GitHub のトークン (2)
+killed   leak pattern removed: Anthropic の鍵 (1)
+SURVIVED leak pattern removed: 秘密鍵 (1)
+killed   leak pattern removed: メールアドレス (1)
+killed   leak pattern removed: IP アドレス (1)
+killed   leak pattern removed: セッションの ID (1)
+killed   leak pattern removed: 定期の起動の ID (1)
+SURVIVED leak pattern removed: 環境の ID (1)
+killed   leak pattern removed: 利用者のホームの絶対パス (1)
+killed   unknown key in a table allowed
+killed   missing required key allowed
+killed   missing required table allowed
+SURVIVED empty map table allowed
+SURVIVED other schema version allowed
+killed   unknown rules_repo allowed
+killed   long role key allowed
+killed   unknown runtime allowed
+killed   heartbeat wake without period allowed
+killed   heartbeat period without wake allowed
+killed   empty queue allowed
+killed   unknown queue repo allowed
+killed   gpu role without gpu allowed
+killed   unknown audit role allowed
+killed   no leak check at all
+killed   bool accepted as int
+SURVIVED model alias check removed
+killed   any fallback allowed
+SURVIVED keys not leak-checked
+killed   merged config not validated
+SURVIVED profile validated as local
+SURVIVED secret values in local allowed
+SURVIVED (control: no-op, must survive)

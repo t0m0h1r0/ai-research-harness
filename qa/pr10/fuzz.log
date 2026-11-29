@@ -1,0 +1,48 @@
+changes tried: 3281
+== validate() raised (not a ConfigError list): 1
+  roles.<role>.queue.[i].repo        TypeError        by: empty list, empty table, list of int, list of list, list of table, table
+== accepted changes: 44
+  audits                             DELETED
+  audits.strategic.triggers          empty list
+  audits.strategic.triggers.[i]      DELETED
+  dependencies.claude_code           empty str, str
+  dependencies.reference_solver      DELETED, empty table, table
+  dependencies.reference_solver.rev  DELETED, bool, empty list, empty str, empty table, float, int -1, int 0, list of int, list of list, list of table, str, table
+  dependencies.reference_solver.source DELETED, bool, empty list, empty str, empty table, float, int -1, int 0, list of int, list of list, list of table, str, table
+  deploy.config                      empty str, str
+  deploy.root                        empty str, str
+  deploy.state                       empty str, str
+  dispatch.lease_branch              DELETED, empty str, str
+  project.dashboard_issue            DELETED, int -1, int 0
+  project.name                       str
+  project.rules_path                 empty str, str
+  repositories.harness.clone         DELETED, bool
+  repositories.harness.default_branch empty str, str
+  repositories.research.clone        DELETED
+  repositories.research.default_branch empty str, str
+  resources.cpu_cores_max            int -1, int 0
+  roles.<role>                       DELETED
+  roles.<role>.gpu                   DELETED
+  roles.<role>.priority              int -1, int 0
+  roles.<role>.queue.[i]             DELETED
+  roles.<role>.queue.[i].labels_all  empty list
+  roles.<role>.queue.[i].labels_all.[i] DELETED, str
+  roles.<role>.title                 empty str, str
+  roles.<role>.wake                  empty list
+  roles.<role>.wake.[i]              DELETED
+  roles.<role>.workdir               empty str, str
+  roles.<role>.write                 empty list
+  roles.<role>.write.[i]             DELETED, empty str, str
+  runtimes.audit.extras              DELETED, empty list
+  runtimes.audit.extras.[i]          DELETED, empty str, str
+  runtimes.design.extras             DELETED, empty list
+  runtimes.design.extras.[i]         DELETED, empty str, str
+  runtimes.impl.extras               DELETED, empty list
+  runtimes.impl.extras.[i]           DELETED, empty str, str
+  runtimes.qa.extras                 DELETED, empty list
+  runtimes.qa.extras.[i]             DELETED, empty str, str
+  secrets                            DELETED
+  secrets.claude                     DELETED
+  secrets.claude.file                str
+  secrets.github                     DELETED
+  secrets.github.file                str
