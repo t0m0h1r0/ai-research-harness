@@ -43,6 +43,7 @@ FORBIDDEN_TOOL_PREFIXES = ("mcp__claude-code-remote__",)
 DENY_SKILLS = ("Skill(loop)", "Skill(schedule)")
 UNKNOWN_REPORT_AFTER = 3     # 不明が続いたら報告する回数（R-ORC-5）
 LOCK_BUSY = 75              # 本体が役割の鍵を取れなかった（attach などが使用中）。記録・保留を変えない
+RATE_LIMIT_MAX = 3          # 利用枠で続けて終わった回数の上限（超えたら保留。時計のずれ・枠の違いで起こし続けない）
 RATE_LIMIT_FALLBACK = 5 * 3600   # 利用枠の解除の時刻が出力に無いとき、終わりの時刻からこの時間を解除とみなす（5 時間の窓）
 ACTIVE_STATES = ("active", "activating", "deactivating", "reloading", "refreshing")
 INACTIVE_STATES = ("inactive", "failed")
@@ -178,6 +179,62 @@ def effective_last_run(rec: dict, active: bool) -> dict | str:
     return "invalid"
 
 
+def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now: float,
+                st: dict, sessions: dict) -> None:
+    """1 つの役割の状態（build_state の中身）。"""
+    if os.path.lexists(paths.hold(r)):
+        sessions[r] = {"state": "unknown"}      # 保留（モデルの不一致など）：運用者が確かめるまで起こさない
+        return
+    if lock_held(paths.lock(f"role-{r}")):
+        sessions[r] = {"state": "running"}      # 役割の鍵が使われている（attach など。C の判定 PR #30）
+        return
+    act = active(r)
+    if act is None:
+        sessions[r] = {"state": "unknown"}      # unit の状態を確かめられない
+        return
+    if act:
+        sessions[r] = {"state": "running"}      # 動作中（開始の前後の段を含む）は起こさない
+        return
+    kind, rec = read_record(paths, r)
+    if kind == "none":
+        sessions[r] = {"state": "unknown"}      # 記録が無い = 不明（初期の記録はデプロイが書く）
+        return
+    if kind == "invalid":
+        st["roles"][r] = "invalid"
+        sessions[r] = {"state": "idle"}
+        return
+    if not os.path.isdir(os.path.dirname(paths.stream(r))):
+        # 出力の場所が無いと unit は開始の段より前に失敗し、記録が変わらないので、周期ごとに起こし直してしまう
+        sessions[r] = {"state": "unknown"}
+        return
+    if rec.get("status") == "initial":
+        sessions[r] = {"state": "idle"}         # デプロイの直後：前回の実行なし
+        return
+    lr = effective_last_run(rec, act)
+    if lr == "invalid":
+        st["roles"][r] = {"last_run": "invalid"}
+        sessions[r] = {"state": "idle"}
+        return
+    if lr.get("end_reason") in ("failed", "timeout", "interrupted"):
+        sessions[r] = {"state": "failed"}
+    elif lr.get("end_reason") == "rate_limited":
+        # 解除の時刻までは起こさない（R-REC-2。C の判定 PR #30）。時刻が無ければ終わりの時刻 + 5 時間とみなす
+        ra = _queue._parse_ts(str(lr.get("resets_at") or ""))
+        ended = _queue._parse_ts(str(lr.get("ended_at") or ""))
+        if ra is None or (ended is not None and ra <= ended):   # 無い・終わり以前の解除の時刻は使わない（E の M2）
+            ra = None if ended is None else ended + RATE_LIMIT_FALLBACK
+            lr["resets_at"] = None if ra is None else iso(ra)
+        sessions[r] = {"state": "rate_limited", "reset_passed": None if ra is None else now >= ra}
+    else:
+        sessions[r] = {"state": "idle"}
+    if lr.get("end_reason") == "interrupted":
+        lr["end_reason"] = "failed"     # 判定の規則では失敗として数える
+    entry = {"last_run": lr}
+    if isinstance(rec.get("anomaly_signature"), str):
+        entry["anomaly_signature"] = rec["anomaly_signature"]
+    st["roles"][r] = entry
+
+
 def build_state(paths: Paths, roles: list[str],
                 active: Callable[[str], bool | None] | None = None,
                 now: float | None = None) -> tuple[dict, dict[str, dict]]:
@@ -188,57 +245,11 @@ def build_state(paths: Paths, roles: list[str],
     st: dict[str, Any] = {"roles": {}}
     sessions: dict[str, dict] = {}
     for r in roles:
-        if os.path.lexists(paths.hold(r)):
-            sessions[r] = {"state": "unknown"}      # 保留（モデルの不一致など）：運用者が確かめるまで起こさない
-            continue
-        if lock_held(paths.lock(f"role-{r}")):
-            sessions[r] = {"state": "running"}      # 役割の鍵が使われている（attach など。C の判定 PR #30）
-            continue
-        act = active(r)
-        if act is None:
-            sessions[r] = {"state": "unknown"}      # unit の状態を確かめられない
-            continue
-        if act:
-            sessions[r] = {"state": "running"}      # 動作中（開始の前後の段を含む）は起こさない
-            continue
-        kind, rec = read_record(paths, r)
-        if kind == "none":
-            sessions[r] = {"state": "unknown"}      # 記録が無い = 不明（初期の記録はデプロイが書く）
-            continue
-        if kind == "invalid":
-            st["roles"][r] = "invalid"
-            sessions[r] = {"state": "idle"}
-            continue
-        if not os.path.isdir(os.path.dirname(paths.stream(r))):
-            # 出力の場所が無いと unit は開始の段より前に失敗し、記録が変わらないので、周期ごとに起こし直してしまう
+        try:
+            _role_state(paths, r, active, now, st, sessions)
+        except (TypeError, ValueError, AttributeError, KeyError):
+            st["roles"].pop(r, None)                # 1 つの役割の壊れた記録で全体を止めない：その役割だけ不明
             sessions[r] = {"state": "unknown"}
-            continue
-        if rec.get("status") == "initial":
-            sessions[r] = {"state": "idle"}         # デプロイの直後：前回の実行なし
-            continue
-        lr = effective_last_run(rec, act)
-        if lr == "invalid":
-            st["roles"][r] = {"last_run": "invalid"}
-            sessions[r] = {"state": "idle"}
-            continue
-        if lr.get("end_reason") in ("failed", "timeout", "interrupted"):
-            sessions[r] = {"state": "failed"}
-        elif lr.get("end_reason") == "rate_limited":
-            # 解除の時刻までは起こさない（R-REC-2。C の判定 PR #30）。時刻が無ければ終わりの時刻 + 5 時間とみなす
-            ra = _queue._parse_ts(str(lr.get("resets_at") or ""))
-            if ra is None:
-                ended = _queue._parse_ts(str(lr.get("ended_at") or ""))
-                ra = None if ended is None else ended + RATE_LIMIT_FALLBACK
-                lr["resets_at"] = None if ra is None else iso(ra)
-            sessions[r] = {"state": "rate_limited", "reset_passed": None if ra is None else now >= ra}
-        else:
-            sessions[r] = {"state": "idle"}
-        if lr.get("end_reason") == "interrupted":
-            lr["end_reason"] = "failed"     # 判定の規則では失敗として数える
-        entry = {"last_run": lr}
-        if isinstance(rec.get("anomaly_signature"), str):
-            entry["anomaly_signature"] = rec["anomaly_signature"]
-        st["roles"][r] = entry
     return st, sessions
 
 
@@ -294,39 +305,75 @@ def _json_records(lines: list[str], res: dict) -> Iterator[dict]:
         res["parse_errors"] += 1
 
 
+_EPOCH_MIN, _EPOCH_MAX = 1e9, 1e10   # 解除の時刻として使う秒の範囲（sessionstate と同じ。ミリ秒などは使わない）
+
+
+def _skill_names(v: Any) -> set[str]:
+    out = set()
+    for x in v if isinstance(v, list) else []:
+        name = x.get("name") if isinstance(x, dict) else x
+        if isinstance(name, str):
+            out.add(name.lstrip("/"))
+    return out
+
+
 def check_stream(lines: list[str], want_model: str) -> dict[str, Any]:
-    """stream-json の出力の検査。モデルの照合（init・各応答・modelUsage）、起動の経路の道具の残り、利用枠、終わり方。"""
+    """stream-json の出力の検査。モデルの照合（init・各応答・modelUsage）、起動の経路の道具の残り、利用枠、終わり方。
+    版を固定していない CLI の出力なので、欄ごとに型を確かめ、想定と違う形は shape_errors に数える（読めないと同じ扱い）。"""
     res: dict[str, Any] = {"init_model": None, "models": set(), "usage_models": set(), "forbidden": [],
                            "rate_limited": False, "resets_at": None, "result": None, "session_id": None,
-                           "parse_errors": 0}
+                           "parse_errors": 0, "shape_errors": 0}
+    deny_skills = {x[len("Skill("):-1] for x in DENY_SKILLS}
     for o in _json_records(lines, res):
         t = o.get("type")
         if t == "system" and o.get("subtype") == "init":
-            res["init_model"] = o.get("model")
-            tools = o.get("tools") or []
+            m = o.get("model")
+            if isinstance(m, str):
+                res["init_model"] = m
+            else:
+                res["shape_errors"] += 1
+            tools, servers = o.get("tools"), o.get("mcp_servers")
+            if not isinstance(tools, list) or not isinstance(servers, list):
+                res["shape_errors"] += 1          # 起動の経路の道具の残りを確かめられない
+                tools, servers = tools if isinstance(tools, list) else [], servers if isinstance(servers, list) else []
             res["forbidden"] = sorted({x for x in tools if isinstance(x, str) and
                                        (x in FORBIDDEN_TOOLS or x.startswith(FORBIDDEN_TOOL_PREFIXES))})
-            for srv in o.get("mcp_servers") or []:
+            for srv in servers:
                 name = srv.get("name") if isinstance(srv, dict) else srv
                 if isinstance(name, str):
                     res["forbidden"].append(f"mcp:{name}")
+            for key in ("skills", "slash_commands"):          # 欄があれば見る（名前は未確認 V-10）
+                res["forbidden"] += sorted(f"skill:{n}" for n in _skill_names(o.get(key)) & deny_skills)
             if isinstance(o.get("session_id"), str):
                 res["session_id"] = o["session_id"]
         elif t == "assistant":
-            m = (o.get("message") or {}).get("model")
-            if isinstance(m, str) and m != "<synthetic>":
-                res["models"].add(m)
+            msg = o.get("message")
+            if msg is not None and not isinstance(msg, dict):
+                res["shape_errors"] += 1
+                msg = {}
+            m = (msg or {}).get("model")
+            if isinstance(m, str):
+                if m != "<synthetic>":
+                    res["models"].add(m)
+            elif m is not None:
+                res["shape_errors"] += 1
             if o.get("error") == "rate_limit" or o.get("apiError") == "usage_limit_reached":
                 res["rate_limited"] = True
         elif t == "rate_limit_event":
-            info = o.get("rate_limit_info") or {}
+            info = o.get("rate_limit_info")
+            info = info if isinstance(info, dict) else {}
             if info.get("status") == "rejected":
                 res["rate_limited"] = True
-                if isinstance(info.get("resetsAt"), (int, float)):
-                    res["resets_at"] = float(info["resetsAt"])
+                ra = info.get("resetsAt")
+                if isinstance(ra, (int, float)) and not isinstance(ra, bool) and _EPOCH_MIN <= ra <= _EPOCH_MAX:
+                    res["resets_at"] = float(ra)
         elif t == "result":
             res["result"] = o
-            res["usage_models"] = set((o.get("modelUsage") or {}).keys())
+            mu = o.get("modelUsage")
+            if isinstance(mu, dict):
+                res["usage_models"] = {k for k in mu if isinstance(k, str)}
+            elif mu is not None:
+                res["shape_errors"] += 1
             if isinstance(o.get("session_id"), str):
                 res["session_id"] = o["session_id"]
     seen = {res["init_model"]} | res["models"] | res["usage_models"]
@@ -422,27 +469,47 @@ def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str
         write_json(paths.role_record(r), rec["before"], mode=0o644)
         return {"role": r, "started": False, "reason": "役割の鍵が使用中（記録を開始の前に戻した）"}
     prev = rec.get("last_run") if isinstance(rec.get("last_run"), dict) else {}
-    problems = []
-    chk = check_stream(lines or [], cfg["roles"][r]["model"])
-    end = end_reason_of(chk, returncode, timed_out)
-    if lines is None:
-        problems.append("本体の出力を読めない")
-    elif chk["model_mismatch"]:
-        problems.append("設定と違うモデルが使われた")
-    elif end == "completed" and not chk["model_seen"]:
-        problems.append("正常に終わったのに、実際のモデルを読めない")
-    elif chk["init_model"] is None or (chk["result"] is None and not timed_out):
-        # 出力が欠けている：使われたモデルを確かめられない（読めない場合と同じく保留。#23 の実機で見逃した）
-        problems.append("本体の出力が不完全（初期化か結果の行が無い）：モデルを確かめられない")
-    if chk["forbidden"]:
-        problems.append("起動の経路を増やす道具が残っている")
+    end_now = iso(now)
+    try:
+        chk = check_stream(lines or [], cfg["roles"][r]["model"])
+        end = end_reason_of(chk, returncode, timed_out)
+    except Exception as e:        # 想定外の形で落ちても、記録を running のまま残さない（保留＋失敗。E の判定 PR #30）
+        chk = {"session_id": None, "resets_at": None, "init_model": None, "models": set(), "usage_models": set()}
+        end, problems = "failed", [f"出力の検査で例外（{type(e).__name__}）：モデルを確かめられない"]
+    else:
+        problems = []
+        if lines is None:
+            problems.append("本体の出力を読めない")
+        elif chk["model_mismatch"]:
+            problems.append("設定と違うモデルが使われた")
+        elif chk["shape_errors"]:
+            problems.append("本体の出力の形が想定と違う：モデル・道具を確かめられない")
+        elif end == "completed" and not chk["model_seen"]:
+            problems.append("正常に終わったのに、実際のモデルを読めない")
+        elif chk["init_model"] is None or (chk["result"] is None and not timed_out):
+            # 出力が欠けている：使われたモデルを確かめられない（読めない場合と同じく保留。#23 の実機で見逃した）
+            problems.append("本体の出力が不完全（初期化か結果の行が無い）：モデルを確かめられない")
+        if chk["forbidden"]:
+            problems.append("起動の経路を増やす道具が残っている")
+    try:
+        prev_limits = int(prev.get("consecutive_rate_limits", 0))
+        prev_failures = int(prev.get("consecutive_failures", 0))
+    except (TypeError, ValueError):
+        prev_limits, prev_failures = RATE_LIMIT_MAX, 0
+        problems.append("前回の記録の回数を読めない")
+    limits = prev_limits + 1 if end == "rate_limited" else 0
+    if end == "rate_limited" and limits >= RATE_LIMIT_MAX and not problems:
+        problems.append(f"利用枠で {limits} 回続けて止まった（解除の時刻の報告と合わない可能性。運用者が確かめる）")
+    resets = chk["resets_at"]
+    if resets is not None and resets <= now:
+        resets = None             # 既に過ぎた解除の時刻は使わない（毎周期の起こし直しを防ぐ。代わりは終わり + 5 時間）
     if problems:
         end = "failed"
-        write_json(paths.hold(r), {"at": iso(now), "problems": problems}, mode=0o644)   # 運用者が確かめるまで起こさない
-    failures = 0 if end == "completed" else int(prev.get("consecutive_failures", 0)) + (end != "rate_limited")
-    last = {"ended_at": iso(now), "end_reason": end, "signature": rec.get("signature", ""),
-            "consecutive_failures": failures, "jobs_done_since": [],
-            "resets_at": iso(chk["resets_at"]) if chk["resets_at"] else None}
+        write_json(paths.hold(r), {"at": end_now, "problems": problems}, mode=0o644)   # 運用者が確かめるまで起こさない
+    failures = 0 if end == "completed" else prev_failures + (end != "rate_limited")
+    last = {"ended_at": end_now, "end_reason": end, "signature": rec.get("signature", ""),
+            "consecutive_failures": failures, "consecutive_rate_limits": limits, "jobs_done_since": [],
+            "resets_at": iso(resets) if resets else None}
     write_json(paths.role_record(r), {"status": "ended", "started_at": rec.get("started_at", ""),
                                       "reason": rec.get("reason", ""), "last_run": last,
                                       "anomaly_signature": rec.get("anomaly_signature")}, mode=0o644)

@@ -359,6 +359,95 @@ class CReviewTests(Env):
         self.assertEqual(next(j for j in rep["judge"] if j["role"] == "a")["reason_kind"], "session-unknown")
 
 
+class EReviewTests(Env):
+    """E の判定（PR #30、669b91d）の注入の再現。"""
+    M = "claude-opus-5-5"
+
+    def init(self, model=None, **kw):
+        d = {"type": "system", "subtype": "init", "model": model or self.M, "tools": ["Read"], "mcp_servers": []}
+        d.update(kw)
+        return json.dumps(d)
+
+    def result(self, usage=None, err=False):
+        return json.dumps({"type": "result", "is_error": err, "modelUsage": {self.M: {}} if usage is None else usage})
+
+    def end(self, lines, code=0, r="a"):
+        dp.record_start(self.paths, r, "0123abcd", NOW)
+        res = dp.record_end(self.c, self.paths, r, "0123abcd", lines, code, False, NOW + 60)
+        rec = self.record(r)
+        return res, rec
+
+    def test_unexpected_shapes_hold_instead_of_raising(self):
+        cases = {
+            "resetsAt がミリ秒": [self.init(), json.dumps({"type": "rate_limit_event", "rate_limit_info":
+                                  {"status": "rejected", "resetsAt": 1768050000000}}), self.result(usage={}, err=True)],
+            "違うモデルで message が文字列": [self.init(), json.dumps({"type": "assistant", "message": "x"}),
+                                     self.result(usage={"claude-sonnet-5-5": {}})],
+            "モデルが配列": [self.init(model=["claude-sonnet-5-5"]), self.result()],
+            "modelUsage が配列": [self.init(), self.result(usage=["claude-sonnet-5-5"])],
+            "tools の欄が無い": [json.dumps({"type": "system", "subtype": "init", "model": self.M}), self.result()],
+            "禁止の Skill": [self.init(slash_commands=["/loop", "review"]), self.result()],
+        }
+        for name, lines in cases.items():
+            with self.subTest(name):
+                if os.path.exists(self.paths.hold("a")):
+                    os.unlink(self.paths.hold("a"))
+                res, rec = self.end(lines, code=1 if "ミリ秒" in name else 0)
+                self.assertEqual(rec["status"], "ended", name)              # running のまま残さない
+                if "ミリ秒" in name:
+                    self.assertEqual(rec["last_run"]["end_reason"], "rate_limited")
+                    self.assertIsNone(rec["last_run"]["resets_at"])       # 範囲の外の時刻は使わない
+                else:
+                    self.assertEqual(res["end_reason"], "failed", name)
+                    self.assertTrue(os.path.exists(self.paths.hold("a")), name)
+
+    def test_exception_in_check_is_hold_and_failure(self):
+        with mock.patch.object(dp, "check_stream", side_effect=RuntimeError("x")):
+            res, rec = self.end([self.init(), self.result()])
+        self.assertEqual((res["end_reason"], rec["status"]), ("failed", "ended"))
+        self.assertIn("例外", res["problems"][0])
+        self.assertTrue(os.path.exists(self.paths.hold("a")))
+
+    def test_past_reset_time_does_not_relaunch_every_cycle(self):
+        # 報告された解除の時刻が既に過ぎている利用枠：E の再現は 5 分ごとの 24 周で 24 回の起動
+        lines = [self.init(), json.dumps({"type": "rate_limit_event", "rate_limit_info":
+                                          {"status": "rejected", "resetsAt": NOW - 600}}), self.result(usage={}, err=True)]
+        self.end(lines, code=1)
+        self.assertIsNone(self.record("a")["last_run"]["resets_at"])
+        rd = reads(it(1, "owner:a", "status:ready"))
+        launched = 0
+        for k in range(1, 25):
+            launched += len(self.run_dispatch(rd, now=NOW + 60 + 300 * k)["launched"])
+        self.assertEqual(launched, 0)                   # 2 時間（< 5 時間の代わりの間隔）起こさない
+        # 古い記録（解除の時刻が終わり以前）も判定の側で代わりの間隔にする
+        rec = self.record("a")
+        rec["last_run"]["resets_at"] = dp.iso(NOW - 600)
+        dp.write_json(self.paths.role_record("a"), rec)
+        st, sess = dp.build_state(self.paths, ["a"], now=NOW + 3600)
+        self.assertEqual(sess["a"], {"state": "rate_limited", "reset_passed": False})
+
+    def test_consecutive_rate_limits_stop_at_limit(self):
+        lines = [self.init(), json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected"}}),
+                 self.result(usage={}, err=True)]
+        for k in range(1, dp.RATE_LIMIT_MAX):
+            res, rec = self.end(lines, code=1)
+            self.assertEqual((rec["last_run"]["end_reason"], rec["last_run"]["consecutive_rate_limits"]),
+                             ("rate_limited", k))
+            self.assertFalse(os.path.exists(self.paths.hold("a")))
+        res, rec = self.end(lines, code=1)
+        self.assertTrue(os.path.exists(self.paths.hold("a")))      # 上限で保留（不明の報告で F に届く）
+        self.assertIn("利用枠で", res["problems"][0])
+
+    def test_broken_record_of_one_role_does_not_stop_others(self):
+        dp.write_json(self.paths.role_record("b"), {"status": "running", "started_at": "2026-01-10T11:00:00Z",
+                                                    "last_run": {"consecutive_failures": "x"}})
+        st, sess = dp.build_state(self.paths, sorted(self.c["roles"]), now=NOW)
+        self.assertEqual(sess["b"], {"state": "unknown"})
+        self.assertEqual(sess["a"], {"state": "idle"})
+        rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")))
+        self.assertEqual([x["role"] for x in rep["launched"]], ["a"])
+
+
 class SystemdLauncherTests(Env):
     def test_systemd_launcher_uses_unit_and_pending(self):
         seen = []
