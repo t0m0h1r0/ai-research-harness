@@ -100,6 +100,11 @@ flock -w 1 <state>/locks/role-<r> \
 ## 8. デプロイ（R-DEP、#16）
 - 単一の入口 `arh deploy` が全ての段（preflight・dependencies・os-users・repositories・layout・auth・scheduling・verification・start）を報告し、**未実装の段は「未実装」と出して黙って飛ばさない**（R-DEP-10）。
 - 動作の確認（R-DEP-9）の (a)〜(f) を PASS・FAIL・MISSING・NOT RUN で記録し、全てが PASS で未実装の段が無いときだけ開始できる。(d)(e)(f) は M5 まで NOT RUN なので、**M5 の前は自律の研究を開始しない。**
+- **展開の経路と順**（#37、R-DEP-10）：
+  1. `arh deploy --system`（本物の計算機。既定は dry-run と同じ表示だけ。**変更は `--apply` の明示、root で**）：layout の段で、`<config>`・`<state>`（鍵のファイル・役割の記録の場所・初期の記録）・作業の場所を置く。**計画の物が、利用者のホーム・`~/.claude`・生きている作業の場所に一つでも触れれば止める**（同じ・その中・それを含む）。役割のホームは置かない（次の os-users の段が `useradd -m` で作る）。既にある系のディレクトリ（`/etc` など）は途中の親として扱わない。`--prefix <一時の場所>` は試験の展開（今までどおり）。
+  2. `arh deploy-admin`（root。既定でない根は `--dry-run` だけ）：os-users → ownership（所有と権限を 8.1 節の表に）→ trust（root が動かす道具・解釈系〔入口で 1 回だけ実体に解く〕・設定と上の階層）→ units（役割の unit・drop-in）→ scheduling（判定の unit・timer〔明示のときだけ有効〕・polkit）。
+  3. 認証（利用者の操作）と、判定の timer の有効化（運用者の明示）。
+  - 試験は**既定が偽物**：展開と管理者の段の試験は、試験の全体で本物の書き込み・命令を「呼ばれたら失敗」に差し替える（本物の `/` と本物の命令に届かない）。
 - 版の固定：未固定は、理由つきの例外（`dependencies.pin_exceptions`）に無ければ (a) を FAIL にする（R-DEP-5）。
 - repositories の段で、役割のクローンにコミットの作者（noreply。R-SEC-8）と、漏えいの検査の pre-push のフック（ひな形 `arh/hooks/pre-push`、`ARH_LEAKCHECK` に道具の絶対の場所）を置く。
 

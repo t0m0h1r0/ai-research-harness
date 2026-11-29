@@ -107,6 +107,32 @@ def check_prefix(prefix: str, claude_home: str = "~/.claude", home: str = "~") -
     return sorted(set(problems))
 
 
+def system_overlaps(items: list[Item], root: str, claude_home: str, homes: list[str]) -> list[str]:
+    """本物の計算機への展開で、計画の物が、利用者のホーム・~/.claude・生きている作業の場所に触れないか
+    （同じ・その中・それを含む。F の条件 #37）。確かめられなければ止める。"""
+    problems = []
+    protected = [("利用者のホーム", h) for h in homes if h and h not in ("/", "/nonexistent")]
+    protected.append(("~/.claude（会話の履歴・記憶）", _real(claude_home)))
+    entries, errors = _ss.load_registry(_real(claude_home))
+    if os.path.isdir(os.path.join(_real(claude_home), "sessions")):
+        unknown = [e for e in entries if e.pid is None or _ss.entry_alive(e) is None]
+        if errors or unknown:
+            problems.append("セッションの登録を確かめられない（生きている作業の場所と触れないことを確かめられないので止める）")
+    for e in entries:
+        if _ss.entry_alive(e) is True:
+            if not e.cwd:
+                problems.append("作業の場所の分からない生きているセッションがある（止める）")
+            else:
+                protected.append(("生きているセッションの作業の場所", e.cwd))
+    for it in items:
+        real = it.path if root == "/" else os.path.join("/", os.path.relpath(it.path, root))
+        for label, q in protected:
+            q = q.rstrip("/") or "/"
+            if real == q or real.startswith(q + "/") or q.startswith(real.rstrip("/") + "/"):
+                problems.append(f"{label}に触れる計画（{real}）")
+    return sorted(set(problems))
+
+
 # ---------------------------------------------------------------- 3 計画
 
 def under(prefix: str, abs_path: str) -> str:
@@ -126,7 +152,9 @@ def _json_bytes(d: Any) -> bytes:
     return (json.dumps(d, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
 
-def plan(cfg: dict, prefix: str, profile_path: str, local_path: str | None) -> list[Item]:
+def plan(cfg: dict, prefix: str, profile_path: str, local_path: str | None, system: bool = False) -> list[Item]:
+    """展開する物の一覧。system（本物の計算機への展開）では、役割のホームを計画に入れず（os-users の段の useradd -m）、
+    既にあるディレクトリを途中の親として計画に入れない（系の /etc・/var/lib などの権限を扱わない）。"""
     dep = cfg["deploy"]
     conf = under(prefix, dep["config"])
     root = under(prefix, dep["root"])
@@ -161,8 +189,13 @@ def plan(cfg: dict, prefix: str, profile_path: str, local_path: str | None) -> l
                  "役割の Claude Code の設定"),
             Item("dir", os.path.join(root, role["workdir"]), 0o700, note="役割の作業の場所"),
             # 役割の利用者のホーム（自動の記憶・会話の履歴の場所）。実際の配置では OS の利用者のホーム
-            Item("dir", os.path.join(prefix, "home", f"arh-{r}"), 0o700, note="役割の記憶の場所の親"),
-            Item("dir", os.path.join(prefix, "home", f"arh-{r}", ".claude"), 0o700),
+        ]
+        if not system:   # 本物の計算機では、役割のホームは os-users の段が作る
+            items += [
+                Item("dir", os.path.join(prefix, "home", f"arh-{r}"), 0o700, note="役割の記憶の場所の親"),
+                Item("dir", os.path.join(prefix, "home", f"arh-{r}", ".claude"), 0o700),
+            ]
+        items += [
             # 役割ごとの記録の場所は root の 0755（管理者の段だけが書く）。出力は 0700、ジョブは役割の利用者の 0700（設計 0.6）
             Item("dir", os.path.join(state, r), 0o755),
             Item("dir", os.path.join(state, r, "out"), 0o700, note="本体の出力（unit の StandardOutput=append:）"),
@@ -177,7 +210,10 @@ def plan(cfg: dict, prefix: str, profile_path: str, local_path: str | None) -> l
     for it in list(items):
         p = os.path.dirname(it.path)
         chain = []
-        while p.startswith(prefix.rstrip("/") + "/") and p not in planned:
+        top = prefix.rstrip("/") or "/"
+        while p != top and p.startswith(top.rstrip("/") + "/") and p not in planned:
+            if system and os.path.isdir(p):
+                break       # 既にある系のディレクトリは扱わない
             chain.append(p)
             planned.add(p)
             p = os.path.dirname(p)
@@ -376,13 +412,31 @@ def verify_items(cfg: dict, checks: list | None) -> list[dict[str, str]]:
     return out
 
 
-def deploy(profile_path: str, local_path: str | None, prefix: str, dry_run: bool = False,
+def _mkdirs(p: str) -> None:
+    os.makedirs(p, 0o755)
+
+
+def _touch(p: str) -> None:
+    with open(p, "w"):
+        pass
+
+
+def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_run: bool = False,
            claude_home: str = "~/.claude", home: str = "~", run_doctor: bool = True,
            doctor_fn: Callable[..., list] | None = None,
-           create_fn: Callable[[Item], None] = _create, network: bool = True) -> dict[str, Any]:
+           create_fn: Callable[[Item], None] | None = None, network: bool = True,
+           system: bool = False, apply: bool = False, system_root: str = "/",
+           homes_fn: Callable[[], list[str]] | None = None) -> dict[str, Any]:
     """単一の入口。段の失敗は DeployError（何も書かずに止まる段は、書く前に止まる）。
     返す報告の decision が「研究を開始しない」なら、呼び出し側は終了の状態 3 にする。"""
-    report: dict[str, Any] = {"prefix": "<PREFIX>", "dry_run": dry_run, "steps": [],
+    create_fn = create_fn or _create     # 呼ぶときに引く（試験は全体で差し替えて、一時の場所の外に書かせない）
+    if system:
+        # 本物の計算機への展開（R-DEP-10）：既定は dry-run と同じ表示だけ。変更は --apply の明示だけ（F の条件 #37）
+        prefix = system_root
+        dry_run = dry_run or not apply
+        if apply and system_root == "/" and os.geteuid() != 0:
+            raise DeployError("system", ["本物の計算機への展開は root で動かす"])
+    report: dict[str, Any] = {"prefix": "<SYSTEM>" if system else "<PREFIX>", "dry_run": dry_run, "steps": [],
                               "stages": [{"stage": k, "title": t, "status": NOT_IMPL, "detail": "未実装"}
                                          for k, t in STAGES]}
 
@@ -406,13 +460,22 @@ def deploy(profile_path: str, local_path: str | None, prefix: str, dry_run: bool
     else:
         stage("preflight", SKIPPED, "省いた（試験用の指定）")
     cfg = _config.load(profile_path, local_path)
-    # 2 prefix
-    probs = check_prefix(prefix, claude_home, home)
-    step("prefix", not probs, probs or "既存の作業の場所と重ならない")
-    if probs:
-        raise DeployError("prefix", probs)
+    # 2 prefix（system では、計画の物が利用者のホーム・~/.claude・生きている作業の場所に触れないこと）
+    if system:
+        import pwd as _pwd
+        items = plan(cfg, prefix, profile_path, local_path, system=True)
+        homes = (homes_fn or (lambda: [pw.pw_dir for pw in _pwd.getpwall()]))()
+        probs = system_overlaps(items, prefix, claude_home, homes)
+        step("prefix", not probs, probs or "利用者のホーム・~/.claude・生きている作業の場所に触れない")
+        if probs:
+            raise DeployError("prefix", probs)
+    else:
+        probs = check_prefix(prefix, claude_home, home)
+        step("prefix", not probs, probs or "既存の作業の場所と重ならない")
+        if probs:
+            raise DeployError("prefix", probs)
+        items = plan(cfg, prefix, profile_path, local_path)
     # 3 plan・4 inspect
-    items = plan(cfg, prefix, profile_path, local_path)
     rel = lambda p: os.path.relpath(p, prefix)  # noqa: E731（報告は展開先からの相対のパス）
     pc = plan_conflicts(items, prefix)
     if pc:
@@ -431,7 +494,7 @@ def deploy(profile_path: str, local_path: str | None, prefix: str, dry_run: bool
         return _finish(report, cfg, checks, dry_run=True)
     # 5 apply（親から順に。plan の順は親が先）
     if not os.path.isdir(prefix):
-        os.makedirs(prefix, 0o755)
+        _mkdirs(prefix)
     removed = 0
     for it in items:
         for t in stale_temps(it.path):
@@ -446,7 +509,7 @@ def deploy(profile_path: str, local_path: str | None, prefix: str, dry_run: bool
         if bad is not None:
             raise DeployError("apply", [f"{rel(parent)}：途中の要素がシンボリックリンク（{bad}）"])
         if not os.path.isdir(parent):
-            os.makedirs(parent, 0o755)
+            _mkdirs(parent)
         try:
             create_fn(it)
         except FileExistsError:
@@ -465,8 +528,7 @@ def deploy(profile_path: str, local_path: str | None, prefix: str, dry_run: bool
         raise DeployError("verify", after)
     mark = os.path.join(under(prefix, cfg["deploy"]["state"]), DEPLOYED_MARK)
     if not os.path.exists(mark):   # 最後まで終わったときだけ（途中で止まった後の再実行は、記録の無さを衝突にしない）
-        with open(mark, "w"):
-            pass
+        _touch(mark)
     stage("layout", DONE, f"作った {len(todo)}、同じ {len(items) - len(todo)}")
     return _finish(report, cfg, checks)
 

@@ -155,9 +155,16 @@ def cmd_queue(a: argparse.Namespace) -> int:
 def cmd_deploy(a: argparse.Namespace) -> int:
     """終了の状態：0 = 全ての段と動作の確認が済み、研究を開始できる／3 = 展開は済んだが、未実装の段か
     PASS でない確認があるので研究を開始しない／1 = 段の失敗（衝突など）／2 = 使い方の誤り。"""
+    if a.system == bool(a.prefix):
+        print("arh: --prefix（試験の展開）か --system（本物の計算機への展開）のどちらか 1 つを指定する", file=sys.stderr)
+        return 2
+    if a.apply and not a.system:
+        print("arh: --apply は --system と一緒だけ", file=sys.stderr)
+        return 2
     try:
-        rep = deploy.deploy(a.profile, a.local, os.path.abspath(a.prefix), dry_run=a.dry_run,
-                            claude_home=a.claude_home, run_doctor=not a.skip_doctor, network=not a.offline)
+        rep = deploy.deploy(a.profile, a.local, os.path.abspath(a.prefix) if a.prefix else None, dry_run=a.dry_run,
+                            claude_home=a.claude_home, run_doctor=not a.skip_doctor, network=not a.offline,
+                            system=a.system, apply=a.apply)
         code = 0 if rep["ready_to_start"] else 3
     except deploy.DeployError as e:
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": e.step, "problems": e.problems}
@@ -299,7 +306,10 @@ def main(argv: list[str] | None = None) -> int:
     dp = sub.add_parser("deploy", help="展開（今は --prefix の下だけ。管理者の権限の段は無い）")
     dp.add_argument("--profile", required=True)
     dp.add_argument("--local")
-    dp.add_argument("--prefix", required=True, help="展開先の親（試験用の一時のディレクトリ）")
+    dp.add_argument("--prefix", help="展開先の親（試験用の一時のディレクトリ）")
+    dp.add_argument("--system", action="store_true",
+                    help="本物の計算機に展開する（既定は dry-run と同じ表示だけ。変更は --apply の明示。root で）")
+    dp.add_argument("--apply", action="store_true", help="--system で実際に書く")
     dp.add_argument("--dry-run", action="store_true", help="検査と計画だけ（何も書かない）")
     dp.add_argument("--skip-doctor", action="store_true", help="前提の検査を省く（試験用）")
     dp.add_argument("--offline", action="store_true", help="GitHub への問い合わせをしない（認証の確認は MISSING）")

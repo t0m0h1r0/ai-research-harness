@@ -128,6 +128,9 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(sorted(self.sys.users), sorted(["arh-orch"] + [f"arh-{r}" for r in self.c["roles"]]))
         jobs = os.lstat(self.p(f"{self.st}/a/jobs"))
         self.assertEqual((jobs.st_uid, stat.S_IMODE(jobs.st_mode)), (self.sys.users["arh-a"].pw_uid, 0o755))
+        wd = os.lstat(self.p(os.path.join(self.c["deploy"]["root"], self.c["roles"]["a"]["workdir"])))
+        self.assertEqual((wd.st_uid, stat.S_IMODE(wd.st_mode)), (self.sys.users["arh-a"].pw_uid, 0o700))   # 作業の場所
+        self.assertEqual(stat.S_IMODE(os.lstat(self.p(self.c["deploy"]["root"])).st_mode), 0o755)
         disp = os.lstat(self.p(f"{self.st}/dispatch"))
         self.assertEqual(disp.st_uid, self.sys.users["arh-orch"].pw_uid)
         self.assertEqual(os.lstat(self.p(f"{self.st}/a/out")).st_uid, os.getuid())     # root（試験では実行者）
@@ -248,10 +251,10 @@ class AdminTests(unittest.TestCase):
         self.assertTrue(any("設定の roles/a/extra：リンク" in x for x in st["problems"]))
         self.assertFalse(os.path.exists(self.p("/etc/systemd/system/arh-role@.service")))
 
-    def py_at(self, d):
+    def py_at(self, d, name="python3"):
         import shutil
         os.makedirs(d, exist_ok=True)
-        p = os.path.join(d, "python3")
+        p = os.path.join(d, name)
         shutil.copy2(os.path.realpath(sys.executable), p)
         os.chmod(p, 0o755)
         return p
@@ -277,6 +280,42 @@ class AdminTests(unittest.TestCase):
         self.assertIn(f"ExecStart={real} -I", unit)                 # unit には実体（途中を張り替えられても変わらない）
         self.assertNotIn("/l1 ", unit)
         self.assertNotIn("/l2 ", unit)
+        with open(self.p("/etc/systemd/system/arh-dispatch.service")) as f:   # 判定の unit も（E の判定 PR #43 の Minor 2）
+            self.assertIn(f"ExecStart={real} -I", f.read())
+
+    def test_python_resolved_once(self):
+        calls = []
+        real = ad.real_python
+
+        def spy(p):
+            calls.append(p)
+            return real(p)
+        with mock.patch.object(ad, "real_python", spy):              # 確かめた物と unit に書く物を同じに（C・E の判定 PR #43）
+            self.admin()
+        self.assertEqual(len(calls), 1)
+
+    def test_python_file_itself_writable_refused(self):
+        real = self.py_at(os.path.join(self.tmp.name, "rb2"))
+        os.chmod(real, 0o777)
+        rep, st = self.trust(real)
+        self.assertEqual(st["status"], "failed")
+        self.assertTrue(any(f"解釈系 {real}" in x for x in st["problems"]))
+
+    def test_custom_python_with_writable_site_packages_refused(self):
+        prefix = os.path.join(self.tmp.name, "opt-py")
+        real = self.py_at(os.path.join(prefix, "bin"), "python3.13")
+        site = os.path.join(prefix, "lib", "python3.13", "site-packages")
+        os.makedirs(site)
+        os.chmod(site, 0o777)                                       # 誰でも .pth を置ける（E の判定 PR #43 の Minor 1）
+        rep, st = self.trust(real)
+        self.assertEqual(st["status"], "failed")
+        self.assertTrue(any("site-packages" in x for x in st["problems"]))
+        os.chmod(site, 0o755)
+        with open(os.path.join(site, "x.pth"), "w") as f:
+            f.write("import os\n")
+        os.chmod(os.path.join(site, "x.pth"), 0o666)                # 書ける .pth
+        rep, st = self.trust(real)
+        self.assertTrue(any("x.pth" in x for x in st["problems"]))
 
     def test_python_real_path_under_writable_dir_refused(self):
         w = os.path.join(self.tmp.name, "w2")
