@@ -1,0 +1,6 @@
+killed    role unit gets the given path again        (--- exit 1; real commands reached: 0)
+SURVIVED  dispatch unit gets the given path again    (--- exit 0; real commands reached: 0)
+killed    venv python accepted                       (--- exit 1; real commands reached: 0)
+killed    parents of the real path not checked       (--- exit 1; real commands reached: 0)
+SURVIVED  real file's own mode not checked           (--- exit 0; real commands reached: 0)
+SURVIVED  control: no change                         (--- exit 0; real commands reached: 0)

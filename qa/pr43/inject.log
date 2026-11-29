@@ -1,0 +1,12 @@
+== no change
+   tests: Ran 23 tests in 0.821s OK | commands that reached the real programs' paths: 0
+== run_admin guard removed
+   tests: Ran 23 tests in 0.859s FAILED (failures=1) | commands that reached the real programs' paths: 0
+== both guards removed
+   tests: Ran 23 tests in 0.826s FAILED (failures=1) | commands that reached the real programs' paths: 0
+== both guards removed + a test that forgets the fake
+   tests: Ran 24 tests in 0.861s FAILED (failures=2) | commands that reached the real programs' paths: 0
+== default runner bound at class definition again (form before cf812b3)
+   tests: Ran 23 tests in 0.853s FAILED (failures=1, errors=1) | commands that reached the real programs' paths: 0
+== the net of setUpModule not started
+   tests: Ran 23 tests in 0.824s FAILED (failures=1) | commands that reached the real programs' paths: 0

@@ -1,0 +1,17 @@
+== 3. trust stage
+   as it should be                                                trust done   unit placed: True
+   profile.toml owned by another user                             trust failed unit placed: False
+   config dir 0777                                                trust failed unit placed: False
+   tool module owned by another user                              trust failed unit placed: False
+   LINK: tool named through a root-owned link to a writable place trust failed unit placed: False
+   LINK: same, files root-owned, only the parent is another user's trust failed unit placed: False
+   LINK: a module inside the tool is a link to another user's file trust failed unit placed: False
+   LINK: --python is a link inside another user's directory       trust done   unit placed: True
+   LINK: config/profile.toml is a link to another user's file     trust failed unit placed: False
+   CHAIN: root-owned link -> link in another user's directory -> real trust done   unit placed: True
+   CHAIN: a directory of --python is a link into another user's place trust done   unit placed: True
+   VENV: --python of a venv whose site-packages every user can write trust failed unit placed: False
+== 4. existing users
+   uid 0 alias          ok=False commands=0
+   primary group root   ok=False commands=0
+--- exit 0; real commands reached: 0

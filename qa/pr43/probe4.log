@@ -1,0 +1,7 @@
+default: real path /usr/bin/python3.13 | parents: [] | venv: False
+  default /usr/bin/python3                                       trust done   role unit: ['/usr/bin/python3.13'] | dispatch unit: ['/usr/bin/python3.13']
+  venv python                                                    trust failed role unit: [] | dispatch unit: []
+  link outside the venv -> venv python                           trust done   role unit: ['/usr/bin/python3.13'] | dispatch unit: ['/usr/bin/python3.13']
+  directory link to the venv                                     trust failed role unit: [] | dispatch unit: []
+  own interpreter tree with a writable site-packages             trust done   role unit: ['<T>/own/bin/python3'] | dispatch unit: ['<T>/own/bin/python3']
+--- exit 0; real commands reached: 0
