@@ -339,11 +339,14 @@ def stage_scheduling(cfg: dict, sysx: Sys, dry: bool, plan: Plan, enable_timer: 
     elif disable_timer:
         _cmd(sysx, ["systemctl", "disable", "--now", "arh-dispatch.timer"], dry, plan, "判定の timer を止める")
     # 今の状態を報告する（前に有効にした timer は、明示が無ければそのまま。E の判定 PR #41 の Minor）
-    try:
-        p = sysx.run(["systemctl", "is-enabled", "arh-dispatch.timer"], capture_output=True, text=True)
-        now = (p.stdout or "").strip() or "unknown"
-    except OSError:
-        now = "unknown"
+    if sysx.root != "/" and not sysx.fake:
+        now = "unknown（代わりの根：本物の計算機の状態は聞かない。E の判定 PR #41 の Minor 2）"
+    else:
+        try:
+            p = sysx.call(["systemctl", "is-enabled", "arh-dispatch.timer"], capture_output=True, text=True)
+            now = (p.stdout or "").strip() or "unknown"
+        except OSError:
+            now = "unknown"
     plan.ok.append(f"判定の timer の今の状態：{now}")
     plan.timer = now
 
