@@ -540,8 +540,8 @@ class Review2Tests(Base):
             with self.subTest(cmd=cmd[0]), mock.patch.dict(os.environ, {"VIRTUAL_ENV": ""}):
                 with self.assertRaises(jb.JobError):
                     jb.run_job(self.st, cmd, self.cwd, label=f"w{k}", launcher="direct")
-        self.assertEqual(jb.interpreters(["env", "A=1", "python3", "x"], self.cwd), (["python3"], True))
-        self.assertEqual(jb.interpreters(["env", "-S", f"A=1 {py} c.py"], self.cwd), ([py], True))  # env -S の中も
+        self.assertEqual(jb.interpreters(["env", "A=1", "python3", "x"], self.cwd), (["python3"], False))   # 代入：未確認
+        self.assertEqual(jb.interpreters(["env", "-S", f"A=1 {py} c.py"], self.cwd), ([py], False))  # env -S の中も見る
         for k, cmd in enumerate((["bash", "-lc", f"{py} c.py"], ["bash", "-ec", f"cd . && {py} c.py"],
                                  ["sh", "-c", f"true;{py} c.py"], ["timeout", "60", py, "c.py"],
                                  ["nice", "-n", "5", py, "c.py"])):
@@ -559,9 +559,11 @@ class Review2Tests(Base):
                     ["taskset", "1", py], []):
             self.assertFalse(jb.interpreters(cmd, self.cwd)[1], cmd)   # 先頭が python の解釈系でなければ未確認
         self.assertTrue(jb.interpreters(["timeout", "60", "python3", "x"], self.cwd)[1])
-        for var in ("PATH=/tmp", "PYTHONPATH=/tmp", "PYTHONHOME=/tmp", "VIRTUAL_ENV=/tmp"):   # 解釈系・経路を変える前置き
-            self.assertFalse(jb.interpreters(["env", var, "python3", "x"], self.cwd)[1], var)
-        self.assertTrue(jb.interpreters(["env", "FOO=1", "python3", "x"], self.cwd)[1])
+        for pre in (["PATH=/tmp"], ["PYTHONPATH=/tmp"], ["PYTHONUSERBASE=/tmp"], ["FOO=1"], ["-C", "/tmp"], ["-i"],
+                    ["-u", "X"]):   # env にオプションか代入が 1 つでもあれば未確認（許可の一覧の向き。F の指示、PR #47 の E）
+            self.assertFalse(jb.interpreters(["env", *pre, "python3", "x"], self.cwd)[1], pre)
+        self.assertTrue(jb.interpreters(["env", "python3", "x"], self.cwd)[1])            # 確かめた形だけ true
+        self.assertTrue(jb.interpreters(["python3", "x"], self.cwd)[1])
 
     def test_python_named_script_is_not_executed_at_submit(self):
         # E の判定（PR #42 の Minor 1）：sys.path を聞く（実行する）のは、名前が python・python3・python3.N の物だけ
