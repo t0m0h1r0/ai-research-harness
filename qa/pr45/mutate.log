@@ -1,0 +1,2 @@
+mutant: head not looked at: FAILED (failures=1)
+mutant: empty command reported checked: FAILED (failures=1)

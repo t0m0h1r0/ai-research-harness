@@ -1,0 +1,21 @@
+== not activated: forms that hide the interpreter
+  sh launch.sh (calls <venv>/bin/python)               ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  <launch.sh> directly                                 ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  setsid <venv>/bin/python                             ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  xargs <venv>/bin/python                              ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  time -o log <venv>/bin/python                        ACCEPTED failed live_source=False checked_all=False imported=-
+  sh -c 'P=<venv>/bin/python; $P …'                    ACCEPTED completed live_source=False checked_all=False imported=EDITED
+  bash -o pipefail -c '<venv>/bin/python …'            refused (2)
+  env -i <venv>/bin/python                             refused (2)
+  nohup nice -n5 timeout -k 1 60 <venv>/bin/python     refused (2)
+== odd inputs of interpreters(): no exception, no endless loop
+  ['env']                          ([], False)
+  ['env', '-S']                    ([], False)
+  ['env', '-S', '']                ([], False)
+  ['env', '-S', 'env -S x']        (['x'], False)
+  ['timeout']                      ([], False)
+  ['nice', '-n']                   ([], False)
+  ['sh', '-c']                     ([], False)
+  ['sh']                           (['sh'], False)
+  ['sh', '-c', "'"]                ([], False)
+  ['']                             ([''], False)

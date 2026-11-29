@@ -1,0 +1,5 @@
+== the head is python: can the field still be true while nothing / the wrong thing was looked at?
+  env PATH=<venv>/bin:$PATH python3                    ACCEPTED completed live_source=False checked_all=True imported=EDITED
+  env PYTHONPATH=<tree>/lib python3                    ACCEPTED completed live_source=False checked_all=True imported=EDITED
+  --no-snapshot, <venv>/bin/python                     ACCEPTED completed live_source=False checked_all=True imported=EDITED
+  python3 runner.py (starts <venv>/bin/python)         ACCEPTED completed live_source=False checked_all=True imported=EDITED
