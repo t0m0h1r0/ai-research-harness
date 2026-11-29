@@ -1,0 +1,8 @@
+killed   GIT_DIR not removed for the tool checks
+SURVIVED missing pin accepted (check)
+killed   pin not compared
+SURVIVED status failure accepted
+killed   modified tool accepted
+killed   tool run without -I
+SURVIVED (covered by the tool itself?) missing list
+SURVIVED (control: no-op, must survive)

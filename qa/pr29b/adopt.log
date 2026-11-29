@@ -1,0 +1,24 @@
+install: installed
+== 1. main checkout
+clean commit                                                       push ACCEPTED 
+token                                                              push rejected 
+== 2. linked worktree (the sessions use worktrees)
+clean commit from a linked worktree                                push ACCEPTED 
+token from a linked worktree                                       push rejected 
+== 3. the pin
+NO pin file + the tool replaced by 'exit 0' + a token              push rejected {"mode": "pre-push", "error": "道具の固定のコミット（pin）が無い（検査できない）"}
+tool replaced + 'git status' of the tool fails (broken index)      push rejected {"mode": "pre-push", "error": "道具の状態を確かめられない"}
+== 4. core.hooksPath set in the clone (the installed hook is not run)
+install again: exists | hooks dir git uses: otherhooks
+token with core.hooksPath set                                      push ACCEPTED 
+== 5. what the hook gets from git
+main checkout    GIT_DIR=(unset)
+linked worktree  GIT_DIR=<D>/work/.git/worktrees/wt
+== 6. more abnormal states of the tool (all pushes carry a synthetic token; the tool is replaced by 'exit 0')
+empty pin                                                          push rejected {"mode": "pre-push", "error": "道具の版が固定のコミットと違う"}
+pin of another commit                                              push rejected {"mode": "pre-push", "error": "道具の版が固定のコミットと違う"}
+pin file unreadable (a directory)                                  push rejected {"mode": "pre-push", "error": "道具の版が固定のコミットと違う"}
+only the replaced tool (pin right)                                 push rejected {"mode": "pre-push", "error": "道具に変更がある（固定の版のままでない）"}
+the replaced tool, push from a subdirectory                        push rejected {"mode": "pre-push", "error": "道具に変更がある（固定の版のままでない）"}
+the replaced tool, push with --git-dir from elsewhere              push rejected {"mode": "pre-push", "error": "道具に変更がある（固定の版のままでない）"}
+control: tool restored, the token is found                         push rejected
