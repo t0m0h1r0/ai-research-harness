@@ -1,0 +1,835 @@
+"""長時間の計算のジョブ（#27、M3、要求仕様 R-JOB・R-RES）。標準ライブラリだけ。単独で起動できる。
+
+  python3 -I <道具>/arh/job.py --state DIR --role R run [--label L] [--gpu] [--gpu-wait SEC] [--cpu-quota 100%] [--mem 4G]
+                         [--timeout 6h] [--threads 1] [--input FILE]... [--no-snapshot] [--snapshot-max BYTES] -- <コマンド>...
+  python3 -I <道具>/arh/job.py --state DIR --role R stop (--unit arh-job-… | --pid N)
+  python3 -I <道具>/arh/job.py --state DIR --role R status
+  python3 -I <道具>/arh/job.py --state DIR --role R resume <ジョブの ID>
+
+- --state は全体の状態の場所（設定の deploy.state）。ジョブの記録は <state>/<役割>/jobs/（役割の利用者の所有）、
+  GPU の鍵は全体で 1 つの <state>/locks/gpu（デプロイが作る。読み取りの開き方で flock を取る）。
+- 起動：利用者の systemd の transient unit（`systemd-run --user`。unit 名 = ジョブの ID）。CPU・メモリ・時間の上限は unit の性質
+  （CPUQuota・MemoryMax・RuntimeMaxSec）。BLAS・OpenMP のスレッドの数は既定で 1。PATH などの主要な環境の変数は明示で渡す
+  （systemd の利用者の unit は呼び出し側の環境を引き継がない）。`--launcher direct` は試験の専用（環境の変数
+  ARH_JOB_DIRECT_FOR_TESTS=1 が無ければ拒む。上限を適用できないので、上限の指定があれば拒む）。
+- **ソースの写し**（R-JOB-2）：投入の時に、git の作業のツリーの写し（コミット・未コミットの差分・無視されていない未追跡の
+  ファイル）を <state>/<役割>/jobs/<ID>.src/ に作り、**写しの中で実行する**（投入の後に作業の場所を書き換えても、動く内容は
+  変わらない）。PYTHONPATH とコマンドの絶対のパスのうち作業のツリーを指すものは写しに置き換える。仮想環境の editable install が
+  作業のツリーを指していれば拒む（--allow-live-source の明示で動かし、記録に残す）。**同じジョブの写しが既にあれば拒む**
+  （結果・途中の保存を消さない。続けるなら resume、作り直すなら --fresh：前の写しは名前を変えて残す）。
+  出力は環境の変数 ARH_JOB_OUTPUT（<ID>.out/、消さない）に書く。元の作業の場所は ARH_JOB_ORIGIN。git でない場所は、
+  `--no-snapshot` の明示が無ければ拒む。写しの大きさは --snapshot-max（既定 2 GiB）まで。
+- 入力（--input）は、投入の時と、実行の直前（GPU の鍵を取った後）に確かめる。違えば動かさない（inputs-changed）。
+- **同じジョブの重複の拒否**：ジョブの要約 = コマンド・作業の場所・写しの内容（コミット・差分・未追跡のファイル）・入力のファイルの内容。
+  同じ要約のジョブが動いていれば拒む（終了の状態 3）。投入の直後（本体が記録を書く前）も動作中とみなす。
+  記録が読めない・systemd に問い合わせられない場合は拒む（終了 2）。異常終了・中断の後の再投入は拒まない。
+- **GPU の排他**：`--gpu` のジョブは、unit の中のプロセスが GPU の鍵の flock を持つ（同時に 1 つ）。保持者が終われば
+  OS が解放する。待つ時間は `--gpu-wait`（既定 0 = 待たずに失敗）。
+- **停止は unit の名前か PID だけ**（名前の一致では止めない）。PID は、その PID が arh のジョブの unit に属することを確かめてから。
+- 記録 <ID>.json：コマンドの先頭の名前と要約、コミット・写しの要約、解釈系と環境の要約（値そのものでなくハッシュ）、
+  開始・終了の時刻、終わり方、終了の状態（識別の情報を入れない）。再開のためのコマンドの全体は <ID>.argv（0600、ローカルだけ）。
+  `resume` は同じ写しで、同じコマンドを起動し直す（入力が変わっていれば拒む）。途中の保存と再開はジョブの側の責任。
+- 終了の状態：0 = 受け付けた・止めた／1 = 失敗／2 = 使い方・検査できない／3 = 重複・GPU が使用中・入力が変わったで拒否。
+"""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from datetime import datetime, timezone
+
+THREAD_VARS = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS",
+               "VECLIB_MAXIMUM_THREADS")
+UNIT_RE = re.compile(r"^arh-job-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{12}$")
+LABEL_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,40}$")
+SELF = os.path.abspath(__file__)
+PASS_ENV = ("PATH", "VIRTUAL_ENV", "PYTHONPATH", "CUDA_VISIBLE_DEVICES", "LANG", "LC_ALL", "HOME")
+SNAPSHOT_MAX = 2 * 1024 ** 3
+SUBMIT_GRACE = 300          # 投入の直後の submitted の記録を動作中とみなす時間（秒）
+DIRECT_ENV = "ARH_JOB_DIRECT_FOR_TESTS"
+
+
+class JobError(Exception):
+    def __init__(self, msg: str, code: int = 2):
+        super().__init__(msg)
+        self.code = code
+
+
+def iso(t: float | None = None) -> str:
+    return datetime.fromtimestamp(time.time() if t is None else t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def write_json(path: str, data, mode: int = 0o644) -> None:   # 記録は判定も読む（識別の情報を入れない）。.argv は別に 0600
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp-{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2, sort_keys=True)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def read_json(path: str):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- ジョブの要約
+
+def _git(cwd: str, *args: str) -> str | None:
+    try:
+        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def _git_bytes(cwd: str, *args: str) -> bytes | None:
+    try:
+        p = subprocess.run(["git", "-C", cwd, *args], capture_output=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+class Source:
+    """作業のツリーの写しの材料（コミット・未コミットの差分・未追跡のファイル）と、その内容の要約。"""
+
+    def __init__(self, cwd: str, max_bytes: int = SNAPSHOT_MAX):
+        top = _git(cwd, "rev-parse", "--show-toplevel")
+        self.commit = _git(cwd, "rev-parse", "HEAD") if top else None
+        if not top or not self.commit:
+            raise JobError("作業の場所が git の作業のツリーでない（写しを作れない。写さないなら --no-snapshot を明示）")
+        self.top, self.rel = top, os.path.relpath(os.path.realpath(cwd), os.path.realpath(top))
+        if self.rel.startswith(".."):
+            raise JobError("作業の場所がリポジトリの外")
+        # 利用者の diff.external・textconv に従わない（写しが作業のツリーと黙って違う形にならない。E の Minor 2）
+        self.diff = _git_bytes(top, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD")
+        raw = _git_bytes(top, "ls-files", "--others", "--exclude-standard", "-z")
+        if self.diff is None or raw is None:
+            raise JobError("作業のツリーの状態を読めない")
+        self.untracked = sorted(x for x in raw.decode("utf-8", "surrogateescape").split("\0") if x)
+        total = len(self.diff)
+        self.untracked_hash: dict[str, bytes] = {}
+        for rel in self.untracked:
+            path = os.path.join(top, rel)
+            if not os.path.islink(path):
+                try:
+                    total += os.path.getsize(path)
+                except OSError:
+                    raise JobError("未追跡のファイルを読めない") from None
+                if total > max_bytes:
+                    raise JobError("写しが大きすぎる（--snapshot-max。大きいデータは --input か元の場所で読む）")
+            self.untracked_hash[rel] = _entry_hash(path)
+        self.max_bytes, self.size = max_bytes, total
+        self.digest = self._digest(self.untracked_hash)
+
+    def _digest(self, untracked_hash: dict[str, bytes]) -> str:
+        h = hashlib.sha256()
+        h.update(self.commit.encode())
+        h.update(hashlib.sha256(self.diff).digest())
+        for rel in self.untracked:
+            h.update(rel.encode("utf-8", "surrogateescape"))
+            h.update(untracked_hash[rel])
+        return h.hexdigest()
+
+    def summary(self) -> dict:
+        return {"commit": self.commit, "diff_sha256": hashlib.sha256(self.diff).hexdigest(),
+                "untracked": len(self.untracked), "digest": self.digest}
+
+    def _extract_commit(self, dest: str) -> None:
+        """コミットの中身を dest に書き出す。`git archive` は .gitattributes の export-ignore・export-subst で中身を変えるので
+        使わない（E の Minor 2）。ls-tree と cat-file --batch で、コミットの通りに書く。サブモジュールは写さない。"""
+        raw = _git_bytes(self.top, "ls-tree", "-r", "-z", "--full-tree", self.commit)
+        if raw is None:
+            raise JobError("コミットの中身を読めない")
+        entries = []
+        for item in raw.split(b"\0"):
+            if not item:
+                continue
+            meta, path = item.split(b"\t", 1)
+            mode, kind, sha = meta.split(b" ")
+            rel = path.decode("utf-8", "surrogateescape")
+            if os.path.isabs(rel) or ".." in rel.split("/"):
+                raise JobError("コミットに安全でないパスがある")
+            if kind == b"commit":
+                self.submodules += 1
+                continue
+            entries.append((mode, sha, rel))
+        p = subprocess.Popen(["git", "-C", self.top, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        import threading
+
+        def feed():   # 書きながら読む（全部書いてから読むと、出力のパイプが詰まって双方が待ち続ける。C・E の判定 PR #32）
+            try:
+                for _, sha, _ in entries:
+                    p.stdin.write(sha + b"\n")
+            except BrokenPipeError:
+                pass
+            finally:
+                try:
+                    p.stdin.close()
+                except BrokenPipeError:
+                    pass
+        writer = threading.Thread(target=feed, daemon=True)
+        writer.start()
+        try:
+            total = self.size
+            for mode, sha, rel in entries:
+                head = p.stdout.readline().split()
+                size = int(head[2])
+                total += size
+                if total > self.max_bytes:
+                    raise JobError("写しが大きすぎる（--snapshot-max）")
+                data = p.stdout.read(size)
+                p.stdout.read(1)
+                dst = os.path.join(dest, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if mode == b"120000":
+                    os.symlink(data.decode("utf-8", "surrogateescape"), dst)
+                    continue
+                fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755 if mode == b"100755" else 0o644)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+        finally:
+            p.stdout.close()
+            p.wait()
+            writer.join(timeout=5)
+
+    def make(self, dest: str) -> str:
+        """dest（無いこと）に写しを作り、実行の場所（dest の下の元と同じ相対の場所）を返す。既にある写しは消さない。"""
+        if os.path.lexists(dest):
+            raise JobError("写しの場所が既にある（消さない）")
+        os.makedirs(dest, mode=0o700)
+        self.submodules = 0
+        try:
+            self._extract_commit(dest)
+            if self.diff:
+                p = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=dest, input=self.diff,
+                                   capture_output=True, env=dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(dest)))
+                if p.returncode != 0:
+                    raise JobError("未コミットの差分を写しに当てられない")
+            for rel in self.untracked:
+                src, dst = os.path.join(self.top, rel), os.path.join(dest, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst, follow_symlinks=False)
+            # 写した後の内容で要約し直す（要約とコピーの間に変わった未追跡のファイルを見逃さない。E の Minor 1）
+            after = {rel: _entry_hash(os.path.join(dest, rel)) for rel in self.untracked}
+            if after != self.untracked_hash:
+                raise JobError("写しを作る間に未追跡のファイルが変わった（もう一度投入する）")
+        except BaseException:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise
+        return os.path.join(dest, self.rel)
+
+    def under_top(self, path: str) -> bool:
+        top = os.path.realpath(self.top)
+        rp = os.path.realpath(path)
+        return rp == top or rp.startswith(top + os.sep)
+
+    def to_snapshot(self, path: str, dest: str) -> str:
+        return os.path.join(dest, os.path.relpath(os.path.realpath(path), os.path.realpath(self.top)))
+
+    def _venvs(self, argv0: str, env: dict) -> list[str]:
+        """調べる仮想環境：VIRTUAL_ENV と、コマンドの解釈系（PATH で引いた後、リンクを解く前）の位置の pyvenv.cfg。
+        有効化せずに <venv>/bin/python を絶対パスで呼ぶ形も見る（C・E の判定 PR #32）。argv0 は絶対のパスに解いて渡す。"""
+        out = []
+        if env.get("VIRTUAL_ENV"):
+            out.append(os.path.abspath(env["VIRTUAL_ENV"]))
+        v = venv_of(argv0, env)
+        if v and v not in out:
+            out.append(v)
+        return out
+
+    def _outside(self, path: str, venvs: list[str]) -> bool:
+        """作業のツリーの下で、どの仮想環境の中でもない（仮想環境自身の site-packages などは数えない。C の判定 PR #32）。"""
+        if not self.under_top(path):
+            return False
+        rp = os.path.realpath(path)
+        return not any(rp == os.path.realpath(v) or rp.startswith(os.path.realpath(v) + os.sep) for v in venvs)
+
+    def editable_installs(self, env: dict, argv: list[str] | None = None) -> int:
+        """作業のツリーのコードが写しの代わりに動く経路の数：仮想環境の editable install（.pth・.egg-link・__editable__）の
+        中身に、作業のツリーの下で仮想環境の外のパスがある。解釈系が python なら、その sys.path（仮想環境の中と、
+        PYTHONPATH の作業のツリーの項目〔写しに置き換える〕を除く）が作業のツリーを指すかも実際に聞く。"""
+        import glob
+        import re as _re
+        top = os.path.realpath(self.top)
+        venvs = self._venvs((argv or [""])[0], env)
+        pat_path = _re.compile(_re.escape(top) + r"[^\s'\"\\,;:)\]}]*")
+        n = 0
+        for venv in venvs:
+            for pat in ("lib/python*/site-packages/*.pth", "lib/python*/site-packages/*.egg-link",
+                        "lib/python*/site-packages/__editable__*"):
+                for f in glob.glob(os.path.join(venv, pat)):
+                    try:
+                        with open(f, encoding="utf-8", errors="replace") as fh:
+                            text = fh.read()
+                    except OSError:
+                        continue
+                    if any(self._outside(m.group(0), venvs) for m in pat_path.finditer(text)):
+                        n += 1
+        if argv and os.path.basename(argv[0]).startswith("python"):
+            q = dict(env)
+            if q.get("PYTHONPATH"):
+                q["PYTHONPATH"] = os.pathsep.join(x for x in q["PYTHONPATH"].split(os.pathsep)
+                                                  if x and not self.under_top(x))
+            try:
+                p = subprocess.run([argv[0], "-c", "import json,sys;print(json.dumps([sys.prefix, sys.path[1:]]))"],
+                                   env=q, cwd="/", capture_output=True, text=True, timeout=30)
+                prefix, paths = json.loads(p.stdout) if p.returncode == 0 else ("", [])
+            except (OSError, subprocess.TimeoutExpired, ValueError):
+                prefix, paths = "", []
+            own = venvs + ([prefix] if isinstance(prefix, str) and prefix else [])
+            n += sum(1 for x in paths if isinstance(x, str) and x and self._outside(x, own))
+        return n
+
+
+def venv_of(exe: str, env: dict | None = None) -> str | None:
+    """解釈系（絶対のパス、または PATH で引ける名前）の仮想環境の場所（pyvenv.cfg のある所）。無ければ None。"""
+    if not exe:
+        return None
+    path = exe if os.path.isabs(exe) else (shutil.which(exe, path=(env or {}).get("PATH")) if "/" not in exe else None)
+    if not path:
+        return None
+    d = os.path.dirname(os.path.abspath(path))
+    for cand in (os.path.dirname(d), d):
+        if os.path.isfile(os.path.join(cand, "pyvenv.cfg")):
+            return cand
+    return None
+
+
+def _entry_hash(path: str) -> bytes:
+    if os.path.islink(path):
+        return b"L" + os.readlink(path).encode("utf-8", "surrogateescape")
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).digest()
+    except OSError:
+        raise JobError("未追跡のファイルを読めない") from None
+
+
+def _input_hashes(paths: list[str]) -> list[str]:
+    out = []
+    for p in paths:
+        try:
+            with open(p, "rb") as f:
+                out.append(hashlib.sha256(f.read()).hexdigest())
+        except OSError:
+            raise JobError("入力のファイルを読めない") from None
+    return out
+
+
+def _env_summary(argv0: str, env: dict) -> dict:
+    exe = shutil.which(argv0, path=env.get("PATH")) or argv0
+    h = hashlib.sha256(json.dumps({k: env.get(k) for k in PASS_ENV}, sort_keys=True).encode()).hexdigest()
+    return {"exe_sha256": hashlib.sha256(os.path.realpath(exe).encode()).hexdigest(), "env_sha256": h}
+
+
+def job_key(argv: list[str], cwd: str, inputs: list[str], src: Source | None = None) -> tuple[str, dict]:
+    """(要約, 記録に残す構成)。src が None なら写さない（--no-snapshot）。"""
+    h = hashlib.sha256()
+    h.update(json.dumps(argv).encode())
+    h.update(os.path.realpath(cwd).encode())
+    h.update((src.digest if src else "no-snapshot").encode())
+    in_hashes = _input_hashes(inputs)
+    for d in in_hashes:
+        h.update(d.encode())
+    meta = {"command": os.path.basename(argv[0]), "command_sha256": hashlib.sha256(json.dumps(argv).encode()).hexdigest(),
+            "commit": src.commit if src else None, "dirty": (bool(src.diff) or bool(src.untracked)) if src else None,
+            "snapshot": src.summary() if src else None, "inputs_sha256": in_hashes}
+    return h.hexdigest(), meta
+
+
+# ---------------------------------------------------------------- 状態
+
+class State:
+    """--state は全体の状態の場所。ジョブは役割ごとの <state>/<r>/jobs/、GPU の鍵は全体の <state>/locks/gpu。"""
+
+    def __init__(self, d: str, role: str):
+        if not LABEL_RE.match(role):
+            raise JobError("役割の名前の形が違う")
+        self.d, self.role = d, role
+        self.jobs = os.path.join(d, role, "jobs")
+
+    def rec(self, jid: str) -> str:
+        return os.path.join(self.jobs, f"{jid}.json")
+
+    def argv(self, jid: str) -> str:
+        return os.path.join(self.jobs, f"{jid}.argv")
+
+    def src(self, jid: str) -> str:
+        return os.path.join(self.jobs, f"{jid}.src")
+
+    def out(self, jid: str) -> str:
+        """ジョブの出力の場所（ARH_JOB_OUTPUT）。投入し直しても消さない。"""
+        return os.path.join(self.jobs, f"{jid}.out")
+
+    def submit_lock(self, jid: str) -> str:
+        return os.path.join(self.jobs, ".locks", f"submit-{jid}")
+
+    def gpu_lock(self) -> str:
+        return os.path.join(self.d, "locks", "gpu")
+
+
+def _proc_start(pid: int) -> str | None:
+    try:
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
+            return f.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError):
+        return None
+
+
+def _ts(s) -> float | None:
+    try:
+        return datetime.strptime(str(s), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+    except ValueError:
+        return None
+
+
+def running(rec: dict | None, now: float | None = None) -> bool:
+    """記録の上で動いているか（pid と開始の時刻の一致）。投入の直後（submitted、本体が記録を書く前）も動作中とみなす。"""
+    if rec and rec.get("status") == "submitted":
+        t = _ts(rec.get("submitted_at"))
+        return t is not None and (time.time() if now is None else now) - t < SUBMIT_GRACE
+    if not rec or rec.get("status") != "running":
+        return False
+    pid, st = rec.get("pid"), rec.get("proc_start")
+    return isinstance(pid, int) and st is not None and _proc_start(pid) == st
+
+
+def end_reason_of(rec: dict | None) -> str | None:
+    """記録の終わり方。running のままプロセスが無い = interrupted（包むプロセスごと止まった）。"""
+    if not rec:
+        return None
+    if rec.get("status") == "running" and not running(rec):
+        return "interrupted"
+    return rec.get("end_reason")
+
+
+def systemd_active(unit: str, run=subprocess.run) -> bool | None:
+    try:
+        p = run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    s = p.stdout.strip()
+    if s in ("active", "activating", "deactivating", "reloading", "refreshing"):
+        return True
+    if s in ("inactive", "failed"):
+        return False
+    return None             # 空（バスに接続できない など）・知らない値は確かめられない（起動しない）
+
+
+# ---------------------------------------------------------------- 起動
+
+def unit_name(label: str, key: str) -> str:
+    return f"arh-job-{label}-{key[:12]}"
+
+
+def systemd_argv(unit: str, wrapper: list[str], cwd: str, cpu_quota: str | None, mem: str | None,
+                 timeout: str | None, threads: int, env: dict | None = None) -> list[str]:
+    a = ["systemd-run", "--user", f"--unit={unit}", "--collect", "--no-block", f"--working-directory={cwd}",
+         "-p", "KillMode=control-group"]
+    if cpu_quota:
+        a += ["-p", f"CPUQuota={cpu_quota}"]
+    if mem:
+        a += ["-p", f"MemoryMax={mem}", "-p", "MemorySwapMax=0"]
+    if timeout:
+        a += ["-p", f"RuntimeMaxSec={timeout}"]
+    for v in THREAD_VARS:
+        a.append(f"--setenv={v}={threads}")
+    for k in PASS_ENV:          # 呼び出し側の主要な環境を明示で渡す（利用者の unit は引き継がない）
+        if env and env.get(k) is not None:
+            a.append(f"--setenv={k}={env[k]}")
+    return a + ["--"] + wrapper
+
+
+def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bool = False, gpu_wait: float = 0.0,
+            cpu_quota: str | None = None, mem: str | None = None, timeout: str | None = None, threads: int = 1,
+            inputs: list[str] = (), launcher: str = "systemd", run=subprocess.run, snapshot: bool = True,
+            snapshot_max: int = SNAPSHOT_MAX, reuse_src: bool = False, fresh: bool = False,
+            allow_live_source: bool = False) -> dict:
+    if not argv:
+        raise JobError("コマンドが無い")
+    if not LABEL_RE.match(label):
+        raise JobError("ラベルは英小文字・数字・- の 41 字まで")
+    if launcher == "direct":
+        if os.environ.get(DIRECT_ENV) != "1":
+            raise JobError("--launcher direct は試験の専用（包むプロセスが止まると計算が残り、GPU の鍵が解放される）")
+        if cpu_quota or mem or timeout:
+            raise JobError("--launcher direct は上限（--cpu-quota・--mem・--timeout）を適用できない")
+    if gpu and not os.path.isfile(state.gpu_lock()):
+        raise JobError("GPU の鍵のファイルが無い（デプロイが作る）")
+    env = dict(os.environ)
+    inputs = [os.path.realpath(os.path.join(cwd, p)) for p in inputs]   # resume が別の場所から読めるよう絶対に（C の軽微 2）
+    src = Source(cwd, snapshot_max) if snapshot else None
+    # 解釈系（argv[0]）は環境であってソースでない：相対のパスは作業の場所から解いて調べる（C の軽微。cwd="/" で黙って空にならない）
+    a0 = argv[0]
+    abs0 = os.path.abspath(os.path.join(cwd, a0)) if ("/" in a0 and not os.path.isabs(a0)) else a0
+    live = src.editable_installs(env, [abs0] + list(argv[1:])) if src else 0
+    if live and not allow_live_source:
+        raise JobError("仮想環境の editable install が作業のツリーを指している（写しでなく作業のツリーのコードが動く）。"
+                       "そのまま動かすなら --allow-live-source を明示（記録に残る）")
+    key, meta = job_key(argv, cwd, list(inputs), src)
+    jid = unit_name(label, key)
+    with _flock(state.submit_lock(jid)):     # 同じジョブの同時の投入を直列に
+        if os.path.lexists(state.rec(jid)) and read_json(state.rec(jid)) is None:
+            raise JobError("そのジョブの記録が読めない（動いているかを確かめられない）")
+        rec = read_json(state.rec(jid))
+        busy = running(rec)
+        if launcher == "systemd":
+            act = systemd_active(jid, run)
+            if act is None:
+                raise JobError("ジョブの状態を確かめられない（systemd に問い合わせられない）")
+            busy = busy or act
+        if busy:
+            raise JobError("同じジョブが動いている（重複を拒否）", 3)
+        run_argv, run_env = list(argv), {}
+        if src is not None:
+            dest = state.src(jid)
+            if os.path.lexists(dest) and not reuse_src:
+                # 前の実行の写しには結果・途中の保存がありうる：黙って消さない（C の重要 1・E の Major 1）
+                if not fresh:
+                    raise JobError("前の実行の写しがある（結果・途中の保存を含みうる）。続けるなら resume、"
+                                   "作り直すなら --fresh（前の写しは名前を変えて残す）", 3)
+                stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+                os.rename(dest, f"{dest}.prev-{stamp}")
+                if os.path.lexists(state.out(jid)):   # 出力の場所も名前を変えて残す（E の判定 PR #32 の Minor）
+                    os.rename(state.out(jid), f"{state.out(jid)}.prev-{stamp}")
+            run_cwd = os.path.join(dest, src.rel) if reuse_src and os.path.isdir(dest) else src.make(dest)
+            # 作業のツリーを指す PYTHONPATH・コマンドの絶対のパスは写しに置き換える（C の重要 2）
+            if env.get("PYTHONPATH"):
+                run_env["PYTHONPATH"] = os.pathsep.join(src.to_snapshot(x, dest) if x and src.under_top(x) else x
+                                                        for x in env["PYTHONPATH"].split(os.pathsep))
+            run_argv = [src.to_snapshot(a, dest) if os.path.isabs(a) and src.under_top(a) else a for a in argv]
+            if venv_of(abs0, env):
+                run_argv[0] = abs0      # 仮想環境の解釈系は元の場所のまま（作業のツリーの中の .venv は無視され、写しに無い）
+            elif "/" in a0 and not os.path.exists(run_argv[0] if os.path.isabs(run_argv[0])
+                                                  else os.path.join(run_cwd, run_argv[0])):
+                shutil.rmtree(dest, ignore_errors=True)
+                raise JobError("コマンドの実行の物が写しに無い（無視されたファイルなど）。仮想環境の解釈系なら pyvenv.cfg の場所を確かめる")
+        else:
+            run_cwd = os.path.realpath(cwd)
+        os.makedirs(state.out(jid), mode=0o700, exist_ok=True)
+        meta["live_source"] = bool(live)
+        meta["argv_rewritten"] = run_argv != list(argv)
+        rewritten = [i for i, (a0, a1) in enumerate(zip(argv, run_argv)) if a0 != a1]
+        os.makedirs(os.path.dirname(state.argv(jid)), exist_ok=True)
+        fd = os.open(state.argv(jid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({"argv": argv, "run_argv": run_argv, "run_env": run_env, "out": state.out(jid),
+                       "cwd": os.path.realpath(cwd), "run_cwd": run_cwd, "label": label, "gpu": gpu,
+                       "gpu_wait": gpu_wait, "cpu_quota": cpu_quota, "mem": mem, "timeout": timeout, "threads": threads,
+                       "inputs": list(inputs), "snapshot": snapshot, "inputs_sha256": meta["inputs_sha256"]}, f)
+        write_json(state.rec(jid), {"id": jid, "key": key, "label": label, "status": "submitted", "submitted_at": iso(),
+                                    "gpu": gpu, "threads": threads, **meta, **_env_summary(argv[0], env),
+                                    "launcher": launcher, "previous_end": end_reason_of(rec),
+                                    "resumed": bool(reuse_src)})
+        wrapper = [sys.executable, "-I", SELF, "--state", state.d, "--role", state.role, "_exec", jid]
+        if launcher == "systemd":
+            run(["systemctl", "--user", "reset-failed", jid], capture_output=True, text=True)
+            p = run(systemd_argv(jid, wrapper, run_cwd, cpu_quota, mem, timeout, threads, {**env, **run_env}),
+                    capture_output=True, text=True)
+            if p.returncode != 0:
+                write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "launch-failed"})
+                raise JobError("systemd-run が失敗した", 1)
+            return {"id": jid, "unit": jid, "launched": "systemd", "rewritten_args": rewritten}
+        env = dict(env, **run_env, **{v: str(threads) for v in THREAD_VARS})
+        proc = subprocess.Popen(wrapper, cwd=run_cwd, env=env, start_new_session=True)
+        # 投入の排他の中で、包むプロセスの pid を先に記録する（本体が記録を書く前の重複の確認のすき間を無くす）
+        st = None
+        for _ in range(50):
+            st = _proc_start(proc.pid)
+            if st:
+                break
+            time.sleep(0.01)
+        cur = read_json(state.rec(jid)) or {}
+        if cur.get("status") == "submitted":
+            write_json(state.rec(jid), {**cur, "status": "running", "pid": proc.pid, "proc_start": st})
+        return {"id": jid, "pid": proc.pid, "launched": "direct", "rewritten_args": rewritten, "_proc": proc}
+
+
+class _flock:
+    def __init__(self, path: str, wait: float | None = None):
+        self.path, self.wait, self.fd = path, wait, None
+
+    def __enter__(self):
+        try:   # 既にある鍵のファイル（GPU の鍵はデプロイが作る root の 0644）は読み取りの開き方で flock を取る
+            self.fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            self.fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        if self.wait is None:
+            fcntl.flock(self.fd, fcntl.LOCK_EX)
+            return True
+        end = time.monotonic() + self.wait
+        while True:
+            try:
+                fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return True
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    os.close(self.fd)
+                    self.fd = None
+                    return False
+                time.sleep(0.1)
+
+    def __exit__(self, *a):
+        if self.fd is not None:
+            os.close(self.fd)   # 閉じれば解放（プロセスが死んでも OS が解放する）
+
+
+def exec_job(state: State, jid: str) -> int:
+    """unit（または直接の起動）の中身。GPU の排他を、このプロセスが持つ。"""
+    spec = read_json(state.argv(jid))
+    rec = read_json(state.rec(jid)) or {}
+    if not spec:
+        write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "spec-missing", "ended_at": iso()})
+        return 2
+    pid = os.getpid()
+    write_json(state.rec(jid), {**rec, "status": "running", "pid": pid, "proc_start": _proc_start(pid),
+                                "phase": "waiting-gpu" if spec.get("gpu") else "starting"})
+    rec = read_json(state.rec(jid)) or rec
+    if spec.get("gpu") and not os.path.isfile(state.gpu_lock()):
+        write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "gpu-lock-missing", "ended_at": iso()})
+        return 2
+    lock = _flock(state.gpu_lock(), wait=float(spec.get("gpu_wait") or 0)) if spec.get("gpu") else None
+    got = lock.__enter__() if lock else True
+    try:
+        if not got:
+            write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "gpu-busy", "ended_at": iso()})
+            return 3
+        # 実行の直前（GPU の鍵を取った後）に入力を確かめ直す：待ちの間に変わっていれば動かさない（E の Major 2）
+        try:
+            now_in = _input_hashes(spec.get("inputs") or [])
+        except JobError:
+            now_in = None
+        if now_in != spec.get("inputs_sha256", now_in):
+            write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "inputs-changed", "ended_at": iso()})
+            return 3
+        write_json(state.rec(jid), {**rec, "status": "running", "phase": "running", "started_at": iso()})
+        try:
+            child = subprocess.Popen(spec.get("run_argv") or spec["argv"], cwd=spec.get("run_cwd") or spec["cwd"],
+                                     env=dict(os.environ, **(spec.get("run_env") or {}), ARH_JOB_ORIGIN=spec["cwd"],
+                                              ARH_JOB_OUTPUT=spec.get("out") or ""))
+        except OSError:
+            write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "failed",
+                                        "exit_code": None, "ended_at": iso()})
+            return 1
+
+        def forward(sig, _frame):
+            try:
+                child.send_signal(sig)
+            except ProcessLookupError:
+                pass
+        signal.signal(signal.SIGTERM, forward)
+        code = child.wait()
+        reason = "completed" if code == 0 else ("killed" if code < 0 else "failed")
+        try:
+            changed = _input_hashes(spec.get("inputs") or []) != spec.get("inputs_sha256", [])
+        except JobError:
+            changed = True
+        write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": reason,
+                                    "exit_code": code, "ended_at": iso(), "inputs_changed_during_run": changed})
+        return 0 if code == 0 else 1
+    finally:
+        if lock and got:
+            lock.__exit__()
+
+
+# ---------------------------------------------------------------- 停止・一覧・再開
+
+def _pid_belongs_to_job(pid: int, state: State) -> str | None:
+    """PID がジョブ（記録の pid と開始の時刻が一致、または cgroup が arh-job- の unit）なら、そのジョブの ID。"""
+    try:
+        with open(f"/proc/{pid}/cgroup", encoding="utf-8") as f:
+            cg = f.read()
+    except OSError:
+        return None
+    m = re.search(r"/(arh-job-[a-z0-9-]+-[0-9a-f]{12})\.(?:service|scope)", cg)
+    if m:
+        return m.group(1)
+    jobs = state.jobs
+    for name in os.listdir(jobs) if os.path.isdir(jobs) else []:
+        if name.endswith(".json"):
+            rec = read_json(os.path.join(jobs, name))
+            if rec and rec.get("pid") == pid and rec.get("status") == "running" and running(rec):
+                return rec.get("id")
+    return None
+
+
+def stop(state: State, unit: str | None = None, pid: int | None = None, run=subprocess.run) -> dict:
+    if (unit is None) == (pid is None):
+        raise JobError("--unit か --pid のどちらか 1 つを指定する")
+    if unit is not None:
+        if not UNIT_RE.match(unit):
+            raise JobError("unit の名前の形が違う（arh-job-<ラベル>-<12 桁の 16 進>。名前の一致では止めない）")
+        p = run(["systemctl", "--user", "stop", unit], capture_output=True, text=True)
+        if p.returncode != 0:
+            raise JobError("systemctl --user stop が失敗した", 1)
+        return {"stopped": unit}
+    jid = _pid_belongs_to_job(pid, state)
+    if jid is None:
+        raise JobError("その PID は arh のジョブではない（止めない）")
+    os.kill(pid, signal.SIGTERM)
+    return {"stopped_pid": pid, "job": jid}
+
+
+def status(state: State) -> list[dict]:
+    out = []
+    jobs = state.jobs
+    for name in sorted(os.listdir(jobs)) if os.path.isdir(jobs) else []:
+        if name.endswith(".json"):
+            rec = read_json(os.path.join(jobs, name)) or {}
+            out.append({k: rec.get(k) for k in ("id", "status", "exit_code", "submitted_at",
+                                                  "started_at", "ended_at", "command", "commit", "dirty", "gpu")}
+                       | {"alive": running(rec), "end_reason": end_reason_of(rec)})
+    return out
+
+
+def resume(state: State, jid: str, launcher: str = "systemd", run=subprocess.run) -> dict:
+    rec = read_json(state.rec(jid))
+    spec = read_json(state.argv(jid))
+    if not rec or not spec:
+        raise JobError("そのジョブの記録が無い")
+    if end_reason_of(rec) == "completed":
+        raise JobError("そのジョブは正常に終わっている（再開しない）")
+    if running(rec):
+        raise JobError("そのジョブは動いている（重複を拒否）", 3)
+    now_in = _input_hashes(spec["inputs"])
+    if now_in != spec.get("inputs_sha256", now_in):
+        raise JobError("入力のファイルが前の投入から変わった（再開しない。新しいジョブとして run で投入する）", 3)
+    if spec.get("snapshot", True):
+        # 同じ写しで動かす：作業の場所が変わっていても、前の投入と同じ内容を動かす
+        run_cwd = spec.get("run_cwd")
+        if not run_cwd or not os.path.isdir(run_cwd):
+            raise JobError("前の投入の写しが無い（再開しない）")
+        return _relaunch(state, jid, rec, spec, run_cwd, launcher, run)
+    return run_job(state, spec["argv"], spec["cwd"], spec["label"], spec["gpu"], spec["gpu_wait"], spec["cpu_quota"],
+                   spec["mem"], spec["timeout"], spec["threads"], spec["inputs"], launcher, run, snapshot=False)
+
+
+def _relaunch(state: State, jid: str, rec: dict, spec: dict, run_cwd: str, launcher: str, run) -> dict:
+    """同じ ID・同じ写しで起動し直す（resume）。"""
+    if launcher == "direct" and os.environ.get(DIRECT_ENV) != "1":
+        raise JobError("--launcher direct は試験の専用")
+    with _flock(state.submit_lock(jid)):
+        rec = read_json(state.rec(jid))            # 鍵の中で読み直す（2 本の resume の競合。C の軽微 1）
+        if rec is None:
+            raise JobError("そのジョブの記録が読めない")
+        if running(rec):
+            raise JobError("そのジョブは動いている（重複を拒否）", 3)
+        if launcher == "systemd":
+            act = systemd_active(jid, run)
+            if act is None:
+                raise JobError("ジョブの状態を確かめられない（systemd に問い合わせられない）")
+            if act:
+                raise JobError("同じジョブが動いている（重複を拒否）", 3)
+        write_json(state.rec(jid), {**rec, "status": "submitted", "submitted_at": iso(), "previous_end": end_reason_of(rec),
+                                    "resumed": True, "resume_count": int(rec.get("resume_count") or 0) + 1,
+                                    "pid": None, "proc_start": None, "end_reason": None, "exit_code": None})
+        wrapper = [sys.executable, "-I", SELF, "--state", state.d, "--role", state.role, "_exec", jid]
+        if launcher == "systemd":
+            run(["systemctl", "--user", "reset-failed", jid], capture_output=True, text=True)
+            p = run(systemd_argv(jid, wrapper, run_cwd, spec["cpu_quota"], spec["mem"], spec["timeout"], spec["threads"],
+                                 {**os.environ, **(spec.get("run_env") or {})}), capture_output=True, text=True)
+            if p.returncode != 0:
+                write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "launch-failed"})
+                raise JobError("systemd-run が失敗した", 1)
+            return {"id": jid, "unit": jid, "launched": "systemd", "resumed": True}
+        env = dict(os.environ, **(spec.get("run_env") or {}), **{v: str(spec["threads"]) for v in THREAD_VARS})
+        proc = subprocess.Popen(wrapper, cwd=run_cwd, env=env, start_new_session=True)
+        st = None
+        for _ in range(50):
+            st = _proc_start(proc.pid)
+            if st:
+                break
+            time.sleep(0.01)
+        cur = read_json(state.rec(jid)) or {}
+        if cur.get("status") == "submitted":
+            write_json(state.rec(jid), {**cur, "status": "running", "pid": proc.pid, "proc_start": st})
+        return {"id": jid, "pid": proc.pid, "launched": "direct", "resumed": True, "_proc": proc}
+
+
+# ---------------------------------------------------------------- 入口
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        sys.stderr.write(json.dumps({"error": "引数の誤り（使い方は --help）"}, ensure_ascii=False) + "\n")
+        raise SystemExit(2)
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = _Parser(prog="job")
+    p.add_argument("--state", required=True, help="全体の状態の場所（設定の deploy.state）")
+    p.add_argument("--role", required=True, help="役割（ジョブの記録は <state>/<役割>/jobs/）")
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=_Parser)
+    r = sub.add_parser("run")
+    r.add_argument("--label", default="job")
+    r.add_argument("--gpu", action="store_true")
+    r.add_argument("--gpu-wait", type=float, default=0.0)
+    r.add_argument("--cpu-quota")
+    r.add_argument("--mem")
+    r.add_argument("--timeout")
+    r.add_argument("--threads", type=int, default=1)
+    r.add_argument("--input", action="append", default=[])
+    r.add_argument("--launcher", choices=["systemd", "direct"], default="systemd")
+    r.add_argument("--no-snapshot", action="store_true", help="ソースの写しを作らない（明示。記録に残る）")
+    r.add_argument("--snapshot-max", type=int, default=SNAPSHOT_MAX)
+    r.add_argument("--fresh", action="store_true", help="前の実行の写しがあっても作り直す（前の写しは名前を変えて残す）")
+    r.add_argument("--allow-live-source", action="store_true",
+                   help="editable install が作業のツリーを指していても動かす（写しが効かない。記録に残る）")
+    r.add_argument("command", nargs=argparse.REMAINDER)
+    s = sub.add_parser("stop")
+    s.add_argument("--unit")
+    s.add_argument("--pid", type=int)
+    sub.add_parser("status")
+    rs = sub.add_parser("resume")
+    rs.add_argument("id")
+    rs.add_argument("--launcher", choices=["systemd", "direct"], default="systemd")
+    e = sub.add_parser("_exec")
+    e.add_argument("id")
+    try:
+        a = p.parse_args(argv)
+    except SystemExit as ex:
+        return int(ex.code or 0)
+    try:
+        st = State(a.state, a.role)
+        if a.cmd == "run":
+            cmd = a.command[1:] if a.command[:1] == ["--"] else a.command
+            if a.threads < 1:
+                raise JobError("--threads は 1 以上")
+            res = run_job(st, cmd, os.getcwd(), a.label, a.gpu, a.gpu_wait, a.cpu_quota, a.mem, a.timeout,
+                          a.threads, a.input, a.launcher, snapshot=not a.no_snapshot, snapshot_max=a.snapshot_max,
+                          fresh=a.fresh, allow_live_source=a.allow_live_source)
+            res.pop("_proc", None)
+        elif a.cmd == "stop":
+            res = stop(st, a.unit, a.pid)
+        elif a.cmd == "status":
+            res = {"jobs": status(st)}
+        elif a.cmd == "resume":
+            res = resume(st, a.id, a.launcher)
+            res.pop("_proc", None)
+        else:
+            return exec_job(st, a.id)
+    except JobError as ex:
+        sys.stderr.write(json.dumps({"error": str(ex)}, ensure_ascii=False) + "\n")
+        return ex.code
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
