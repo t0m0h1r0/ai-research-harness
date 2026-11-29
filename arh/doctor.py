@@ -246,6 +246,15 @@ def is_rc_server(argv: list[str]) -> bool:
     return bool(args) and args[0] in ("remote-control", "rc")
 
 
+def count_rc_servers(proc_root: str = "/proc") -> int:
+    """動いている Remote Control のサーバの数。プロセスの一覧を読めなければ -1（0 と区別する。判定の R-SAFE-1）。"""
+    try:
+        os.listdir(proc_root)
+    except OSError:
+        return -1
+    return sum(1 for a in scan_processes(proc_root) if is_rc_server(a))
+
+
 def check_existing_env(procs: list[list[str]], claude_home: str, explicit_home: bool = False) -> Check:
     """既に動いている研究の環境（R-DEP-8）。あれば WARN：deploy は明示の指示なしに変更しない。
     確かめられないとき（登録を読めない、生存が不明、指定の場所が無い）は UNKNOWN。"""
