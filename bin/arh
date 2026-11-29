@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""arh の起動の命令。道具の絶対の場所から `python3 -I <道具>/bin/arh <命令> …` で起動する。
+
+-I（カレントのディレクトリ・PYTHONPATH を読み込みの経路に入れない）でも動くように、このファイルの場所から
+道具の根（bin の親）を求めて、読み込みの経路の先頭に足す。検査される側・作業の場所の同名のパッケージに
+差し替えられない（R-SEC-7a と同じ考え）。
+"""
+import os
+import sys
+
+ROOT = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+sys.path.insert(0, ROOT)
+
+from arh.__main__ import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())
