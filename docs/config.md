@@ -33,7 +33,22 @@
 - `memory`：`"per-role"` だけ（自動の記憶を役割ごとに分ける。実現は役割ごとの OS の利用者。R-SEC-2）。
 - `queue`：起こす条件のキューの一覧。各項目 `{repo, labels_all, kind?}` は「`repo` の開いている Issue・PR のうち、`labels_all` を全て持つもの」。どれか 1 つに当たれば候補になる。状態（`status:blocked` など）による除外の規則は、判定の道具（#5）が持つ。
 - `wake`：`queue`、`job_done`、`resume_after_limit`、`heartbeat`、`manual` の組。`heartbeat` を入れたら期間 `heartbeat` が要る（逆も）。**B・D は `heartbeat` を持たない**（Fable を確認だけで起こさない。R-ORC-3）。
+- `gpu`：その役割が GPU のジョブを投入してよいか（GPU の排他の対象になる）。A（実験）、C・E（独立の再現・ビット一致・性能の確認）が true。
 - `write`：書いてよい場所（研究のリポジトリの中のパス）。最終の境界は OS の利用者の権限（M4）。
 
 ## 二重の管理（R-CFG-6）
 役割のモデルの構成は、研究の規約（`docs/operations.md` 2 節）にも書かれている。機械が読む値の正本はこのプロファイルとし、規約との一致は今後の `arh doctor` で検査する案（要求仕様の 14 節 5。決めるのは F・B）。
+
+## 後の段階で足す項目（今は未知の項目として誤りになる）
+要求仕様が「設定で変えられる」とする値の置き場所の予定。足すときは、この表を消して `SCHEMA` と試験に移す。
+
+| 項目（予定の場所） | 意味 | 段階 |
+| --- | --- | --- |
+| `dispatch.doing_stale` | 長い `status:doing` の注意のしきい値（今の既定 48h） | M2（#11） |
+| `dispatch.retry_max`・`retry_backoff`・`resume_after` | 再試行の上限と間隔、未完了の再開の間隔 | M2（#11 で追加） |
+| `dispatch.unknown_report_after` | 「不明」が続いたら報告する回数・時間（R-ORC-5） | M2 |
+| `dispatch.session_stale` | セッションの停滞のしきい値（`arh sessions --stale` の既定 2h） | M2 |
+| `dispatch.lease_ttl` | 稼働の権利の期限（`lease_branch` と組で要る） | M4 |
+| `dispatch.restart_max` | 異常終了の後の再起動の回数の上限 | M3 |
+| `roles.<r>.cpu_max`・`memory_max`、ジョブの既定の上限 | 役割・ジョブごとの CPU・メモリの上限（R-RES-2） | M4 |
+| `dependencies.pin_exceptions` | 未固定を許す項目と理由（R-DEP-5） | M1（#16 で追加） |

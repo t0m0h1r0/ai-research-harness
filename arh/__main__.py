@@ -55,6 +55,7 @@ def cmd_sessions(a: argparse.Namespace) -> int:
         now = t
     roles = [r.strip().lower() for r in a.roles.split(",")] if a.roles else None
     explicit = _load_map(a.map) if a.map else None
+    named = None
     stale = _duration(a.stale)
     if stale is None:
         print("--stale の形が読めない（例 2h、90min）", file=sys.stderr)
@@ -63,10 +64,9 @@ def cmd_sessions(a: argparse.Namespace) -> int:
         cfg = config.load(a.profile, a.local)
         roles = roles or sorted(cfg["roles"])
         named = {r: {"session_name": v["session_name"]} for r, v in cfg["roles"].items() if "session_name" in v}
-        if named and explicit is None:
-            explicit = named
     results, errors = sessionstate.detect(os.path.expanduser(a.claude_home), now, roles,
-                                          explicit=explicit, stale=stale)
+                                          explicit=explicit, stale=stale,
+                                          overrides=named if explicit is None else None)
     problems = list(errors)
     if not results:
         problems.append("役割が 1 つも見つからない（--roles か --map で期待する役割を指定する）")

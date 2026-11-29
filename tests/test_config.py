@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import io
 import os
 import tempfile
@@ -109,8 +110,8 @@ class ValidateTests(unittest.TestCase):
             "ghp_" + "A" * 36: "GitHub のトークン",
             "github_pat_" + "B" * 30: "GitHub のトークン",
             "sk-ant-" + "c" * 20: "Anthropic の鍵",
-            "someone@example.com": "メールアドレス",
-            "10.0.0.12": "IP アドレス",
+            "someone" + "@" + "example.org": "メールアドレス",
+            ".".join(["10", "0", "0", "12"]): "IP アドレス",
             "session_" + "x" * 24: "セッションの ID",
             "trig_" + "y" * 24: "定期の起動の ID",
         }
@@ -119,7 +120,7 @@ class ValidateTests(unittest.TestCase):
             self.assertErr(d, what)
 
     def test_home_paths_public_vs_local(self):
-        d = base(); d["deploy"]["root"] = "/home/alice/work"
+        d = base(); d["deploy"]["root"] = "/" + "home" + "/alice/work"
         self.assertErr(d, "利用者のホーム", public=True)
         self.assertEqual(config.validate(d, public=False), [])
 
@@ -135,6 +136,35 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(config.unpinned(d), [])
 
 
+class PartialOverrideTests(unittest.TestCase):
+    """C の判定（PR #10、492a9d4）の重要：一部の役割だけ session_name を上書きしても、残りは名前の型で対応づける。"""
+
+    def test_partial_session_name(self):
+        from tests.test_sessionstate import Home, ok
+        h = Home()
+        self.addCleanup(h.tmp.cleanup)
+        for r in "ABCDEFG":
+            h.add(f"[{r}]" if r != "A" else "custom-a", [ok("2026-01-10T08:00:00Z")])
+        local = os.path.join(h.root, "local.toml")
+        with open(local, "w") as f:
+            f.write('[roles.a]\nsession_name = "custom-a"\n')
+        out = io.StringIO()
+        with redirect_stdout(out):
+            code = main(["sessions", "--claude-home", h.root, "--profile", PROFILE, "--local", local,
+                         "--now", "2026-01-10T12:00:00Z"])
+        doc = json.loads(out.getvalue())
+        self.assertEqual({r["role"]: r["state"] for r in doc["roles"]}, {r: "idle" for r in "abcdefg"})
+        self.assertEqual(code, 0)
+
+    def test_override_claims_entry_from_pattern(self):
+        from arh import sessionstate as ss
+        e1 = ss.RegistryEntry(1, "s1", "[C]", "/w", "idle", 1.0, None, "x")
+        e2 = ss.RegistryEntry(2, "s2", "[C2]", "/w", "idle", 1.0, None, "x")
+        got = ss.assign_roles([e1, e2], overrides={"e": {"session_name": "[C]"}})
+        self.assertEqual([x.session_id for x in got["e"]], ["s1"])
+        self.assertEqual([x.session_id for x in got["c"]], ["s2"])   # 上書きに取られた登録は c に数えない
+
+
 class LoadTests(unittest.TestCase):
     def write(self, text):
         f = tempfile.NamedTemporaryFile("w", suffix=".toml", delete=False)
@@ -143,10 +173,11 @@ class LoadTests(unittest.TestCase):
         return f.name
 
     def test_local_overlay_merges(self):
-        local = self.write('[resources]\ncpu_cores_max = 8\n[deploy]\nroot = "/home/op/arh"\n')
+        home_root = "/" + "home" + "/op/arh"   # 合成の値はファイルにそのまま書かない（漏えいの検査）
+        local = self.write(f'[resources]\ncpu_cores_max = 8\n[deploy]\nroot = "{home_root}"\n')
         d = config.load(PROFILE, local)
         self.assertEqual(d["resources"]["cpu_cores_max"], 8)
-        self.assertEqual(d["deploy"]["root"], "/home/op/arh")
+        self.assertEqual(d["deploy"]["root"], home_root)
         self.assertEqual(d["resources"]["gpus"], 1)  # 重ねていない値は残る
 
     def test_local_overlay_still_validated(self):

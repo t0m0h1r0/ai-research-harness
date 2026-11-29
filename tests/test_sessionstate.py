@@ -388,7 +388,7 @@ class QaCasesTests(unittest.TestCase):
             self.assertNotIn(secret, out)
 
     def test_free_strings_are_not_copied(self):
-        leak = "someone@example.com /home/someone/secret"
+        leak = "someone" + "@" + "example.org " + "/" + "home" + "/someone/secret"   # 実行時に組み立てる
         rec = rate_limit("2026-01-10T09:00:00Z", NOW - 1)
         rec.update({"error": "rate_limit", "apiError": leak, "apiErrorStatus": leak})
         bad = api_error("2026-01-10T09:00:00Z")

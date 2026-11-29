@@ -109,6 +109,7 @@ workdir = "c"
 memory = "per-role"
 runtime = "audit"
 write = []                             # main に入れない。audit/ のブランチだけ
+gpu = true                             # 独立の再現・ビット一致・性能の確認で GPU のジョブを投入する
 queue = [
   { repo = "research", labels_all = ["owner:c"] },
   { repo = "research", labels_all = ["needs:c"] },
@@ -140,6 +141,7 @@ workdir = "e"
 memory = "per-role"
 runtime = "qa"
 write = []                             # qa/ のブランチだけ
+gpu = true                             # 性能の測定の基盤の確認などで GPU のジョブを投入する
 queue = [
   { repo = "research", labels_all = ["owner:e"] },
   { repo = "research", labels_all = ["needs:e"] },
