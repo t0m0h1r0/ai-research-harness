@@ -345,7 +345,11 @@ class ReviewCasesTests(unittest.TestCase):
         os.makedirs(fake_std)
         with open(os.path.join(fake_std, "json.py"), "w") as f:
             f.write("import sys\nprint('fake')\nsys.exit(0)\n")
-        local_env = dict(env, ARH_LEAKCHECK=tool, XDG_CONFIG_HOME=_LOCAL_DIR.name, PYTHONPATH=fake_std)
+        tool_local = os.path.join(_LOCAL_DIR.name, "tool-local")
+        os.makedirs(tool_local, exist_ok=True)
+        shutil.copy(LOCAL, os.path.join(tool_local, "leak-local.toml"))
+        local_env = dict(env, ARH_LEAKCHECK=tool, ARH_TOOL=os.path.dirname(os.path.dirname(tool)),
+                         ARH_TOOL_LOCAL=tool_local, PYTHONPATH=fake_std)
         cfg_dir = os.path.join(_LOCAL_DIR.name, ".config", "arh")
         os.makedirs(cfg_dir, exist_ok=True)
         shutil.copy(LOCAL, os.path.join(cfg_dir, "leak-local.toml"))
@@ -354,6 +358,10 @@ class ReviewCasesTests(unittest.TestCase):
         self.assertNotIn("fake", p.stdout)
         p = subprocess.run(["sh", hook], cwd=self.r.dir, input=line, capture_output=True, text=True,
                            env=dict(env, ARH_LEAKCHECK="/nonexistent/leakcheck.py"))
+        self.assertEqual(p.returncode, 2)
+        # 禁止の値の一覧が無い → 検査できない
+        p = subprocess.run(["sh", hook], cwd=self.r.dir, input=line, capture_output=True, text=True,
+                           env=dict(local_env, ARH_TOOL_LOCAL=os.path.join(_LOCAL_DIR.name, "none")))
         self.assertEqual(p.returncode, 2)
 
     def test_non_utf8_diff_is_checked(self):
@@ -683,6 +691,60 @@ class LargeChangeTests(BinaryPolicyTests):
             code, out = self.push()
         self.assertEqual(code, 1)
         self.assertIn("too-large-not-checked", out)
+
+
+class HookPinTests(unittest.TestCase):
+    """#28：フックが道具の固定の版と変更の無いことを確かめる。"""
+
+    def setUp(self):
+        import shutil
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        src = os.path.dirname(os.path.dirname(os.path.abspath(lk.__file__)))
+        self.tool = os.path.join(self.tmp.name, "tool")
+        self.tool_repo = GitRepo()
+        self.addCleanup(self.tool_repo.tmp.cleanup)
+        os.makedirs(os.path.join(self.tool_repo.dir, "arh", "hooks"))
+        for rel in ("arh/__init__.py", "arh/leakcheck.py", "arh/leak_rules.toml", "arh/hooks/pre-push"):
+            shutil.copy(os.path.join(src, rel), os.path.join(self.tool_repo.dir, rel))
+            self.tool_repo.git("add", rel)
+        self.tool_repo.git("commit", "-q", "-m", "tool", env={"GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+                           "GIT_AUTHOR_EMAIL": J(["1+t", AT, "users.noreply.github.com"]),
+                           "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])})
+        self.local = os.path.join(self.tmp.name, "tool-local")
+        os.makedirs(self.local)
+        shutil.copy(LOCAL, os.path.join(self.local, "leak-local.toml"))
+        self.pin = self.tool_repo.git("rev-parse", "HEAD").strip()
+        with open(os.path.join(self.local, "pin"), "w") as f:
+            f.write(self.pin + "\n")
+        self.target = GitRepo()
+        self.addCleanup(self.target.tmp.cleanup)
+        self.target.commit("a.txt", "clean\n")
+
+    def hook(self):
+        env = dict(os.environ, ARH_TOOL=self.tool_repo.dir, ARH_TOOL_LOCAL=self.local)
+        env.pop("ARH_LEAKCHECK", None)
+        h = self.target.git("rev-parse", "HEAD").strip()
+        line = f"refs/heads/main {h} refs/heads/main {'0' * 40}\n"
+        return subprocess.run(["sh", os.path.join(self.tool_repo.dir, "arh", "hooks", "pre-push")],
+                              cwd=self.target.dir, input=line, capture_output=True, text=True, env=env)
+
+    def test_pinned_clean_tool_runs(self):
+        self.assertEqual(self.hook().returncode, 0)
+
+    def test_wrong_pin_or_modified_tool_stops(self):
+        with open(os.path.join(self.local, "pin"), "w") as f:
+            f.write("0" * 40 + "\n")
+        p = self.hook()
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("固定のコミットと違う", p.stderr)
+        with open(os.path.join(self.local, "pin"), "w") as f:
+            f.write(self.pin + "\n")
+        with open(os.path.join(self.tool_repo.dir, "arh", "leakcheck.py"), "a") as f:
+            f.write("\n# changed\n")
+        p = self.hook()
+        self.assertEqual(p.returncode, 2)
+        self.assertIn("変更がある", p.stderr)
 
 
 class TextAndFileTests(unittest.TestCase):

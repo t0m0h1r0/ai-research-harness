@@ -1,10 +1,20 @@
 #!/bin/sh
-# 漏えいの検査の pre-push のフックのひな形（#17）。デプロイが役割のクローンの .git/hooks/pre-push に置く。
-# ARH_LEAKCHECK は道具の絶対の場所（検査される側のリポジトリの外。デプロイが書き込む）。
-# -I：カレントのディレクトリ・PYTHONPATH を読み込みの経路に入れない（対象のリポジトリが道具を差し替えられない）。
-ARH_LEAKCHECK="${ARH_LEAKCHECK:-/opt/arh/arh/leakcheck.py}"
-if [ ! -r "$ARH_LEAKCHECK" ]; then
-  echo '{"mode": "pre-push", "error": "漏えいの検査の道具が見つからない（検査できない）"}' >&2
-  exit 2
+# 漏えいの検査の pre-push のフックのひな形（#17・#28）。各クローンの .git/hooks/pre-push に置く
+# （worktree は共通の .git/hooks を使う）。環境の変数が無くても、下の既定で動く。
+#   ARH_TOOL       道具の取得の場所（既定 /opt/arh-tool。検査される側のリポジトリの外）
+#   ARH_TOOL_LOCAL 道具のローカルの設定の場所（既定 /opt/arh-tool-local。禁止の値の一覧 leak-local.toml と、固定のコミット pin）
+# 道具が見つからない・固定のコミットと違う・変更がある・禁止の値の一覧が無い ときは、検査できないとして止める（終了 2）。
+# -I：カレントのディレクトリ・PYTHONPATH を読み込みの経路に入れない（検査される側が道具を差し替えられない）。
+ARH_TOOL="${ARH_TOOL:-/opt/arh-tool}"
+ARH_TOOL_LOCAL="${ARH_TOOL_LOCAL:-/opt/arh-tool-local}"
+ARH_LEAKCHECK="${ARH_LEAKCHECK:-$ARH_TOOL/arh/leakcheck.py}"
+fail() { printf '{"mode": "pre-push", "error": "%s"}\n' "$1" >&2; exit 2; }
+[ -r "$ARH_LEAKCHECK" ] || fail "漏えいの検査の道具が見つからない（検査できない）"
+[ -r "$ARH_TOOL_LOCAL/leak-local.toml" ] || fail "禁止の値の一覧が無い（検査できない）"
+if [ -r "$ARH_TOOL_LOCAL/pin" ]; then
+  pin=$(cat "$ARH_TOOL_LOCAL/pin")
+  head=$(git -C "$ARH_TOOL" rev-parse HEAD 2>/dev/null) || fail "道具の版を確かめられない"
+  [ "$head" = "$pin" ] || fail "道具の版が固定のコミットと違う"
+  [ -z "$(git -C "$ARH_TOOL" status --porcelain 2>/dev/null)" ] || fail "道具に変更がある（固定の版のままでない）"
 fi
-exec python3 -I "$ARH_LEAKCHECK" --repo "$(git rev-parse --show-toplevel)" pre-push
+exec python3 -I "$ARH_LEAKCHECK" --local "$ARH_TOOL_LOCAL/leak-local.toml" --repo "$(git rev-parse --show-toplevel)" pre-push
