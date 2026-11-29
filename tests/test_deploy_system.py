@@ -49,9 +49,11 @@ class NetTests(unittest.TestCase):
     def test_net_is_in_place_and_refuses_outside(self):
         for name in ("_create", "_mkdirs", "_touch"):
             self.assertTrue(getattr(getattr(dp, name), "net", False), name)
-        with self.assertRaises(AssertionError):
-            dp._mkdirs("/arh-should-not-exist-xyz")                   # 書く前に止まる
-        self.assertFalse(os.path.exists("/arh-should-not-exist-xyz"))
+        # 網が壊れていても何も作れない場所で確かめる（procfs には root でも作れない。E の判定 PR #44 の Minor 1）
+        target = "/proc/arh-should-not-exist-xyz"
+        with self.assertRaises(AssertionError):        # 網が止めたときだけ合格（網が壊れれば OSError で失敗する。E の判定 PR #46）
+            dp._mkdirs(target)
+        self.assertFalse(os.path.exists(target))
 
 
 class SystemDeployTests(unittest.TestCase):
@@ -90,7 +92,8 @@ class SystemDeployTests(unittest.TestCase):
         self.assertTrue(all(s["ok"] for s in rep["steps"]))
 
     def test_plans_touching_homes_claude_home_or_live_work_are_refused(self):
-        for homes in (["/var/lib/arh"], ["/etc"], ["/srv/arh/basilisk-cupy/a"]):   # 含む・その中・中に含まれる
+        for homes in (["/var/lib/arh"], ["/etc"], ["/srv/arh/basilisk-cupy/a"],
+                      ["/var/lib/arh/basilisk-cupy/a/out/deeper"]):        # 含む・その中・同じ・計画の物の中にある
             with self.subTest(homes=homes):
                 with self.assertRaises(dp.DeployError) as cm:
                     self.run_system(apply=True, homes=homes)
@@ -104,6 +107,18 @@ class SystemDeployTests(unittest.TestCase):
         with self.assertRaises(dp.DeployError) as cm:
             self.run_system(apply=True)
         self.assertTrue(any("生きているセッション" in p for p in cm.exception.problems))
+        self.assertEqual(self.files(), ["etc"])
+
+    def test_home_symlink_into_target_and_missing_claude_home(self):
+        link = os.path.join(self.tmp.name, "home-link")                  # ホームが展開先へのリンク
+        os.symlink("/var/lib/arh", link)
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_system(apply=True, homes=[link])
+        self.assertTrue(any("リンクの先" in p for p in cm.exception.problems))
+        with self.assertRaises(dp.DeployError) as cm:                    # ~/.claude が無い
+            dp.deploy(PROFILE, None, None, claude_home=os.path.join(self.tmp.name, "no-claude"), run_doctor=False,
+                      system=True, apply=True, system_root=self.root, homes_fn=lambda: [])
+        self.assertTrue(any("~/.claude が無い" in p for p in cm.exception.problems))
         self.assertEqual(self.files(), ["etc"])
 
     def test_apply_to_real_root_requires_root(self):

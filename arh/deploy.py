@@ -111,7 +111,15 @@ def system_overlaps(items: list[Item], root: str, claude_home: str, homes: list[
     """本物の計算機への展開で、計画の物が、利用者のホーム・~/.claude・生きている作業の場所に触れないか
     （同じ・その中・それを含む。F の条件 #37）。確かめられなければ止める。"""
     problems = []
-    protected = [("利用者のホーム", h) for h in homes if h and h not in ("/", "/nonexistent")]
+    protected = []
+    for h in homes:
+        if h and h not in ("/", "/nonexistent"):
+            protected.append(("利用者のホーム", h))
+            if _real(h) != h:   # ホームがリンク（展開先を指しうる）なら、実体でも比べる（E の判定 PR #44 の Minor 3）
+                protected.append(("利用者のホーム（リンクの先）", _real(h)))
+    if not os.path.isdir(_real(claude_home)):
+        # 起動した利用者と違う利用者（sudo で HOME が変わるなど）のセッションを守れないので止める（E の判定 PR #44 の Minor 3）
+        problems.append("~/.claude が無い（起動した利用者が違う可能性。研究のセッションの ~/.claude を --claude-home で指定する）")
     protected.append(("~/.claude（会話の履歴・記憶）", _real(claude_home)))
     entries, errors = _ss.load_registry(_real(claude_home))
     if os.path.isdir(os.path.join(_real(claude_home), "sessions")):
