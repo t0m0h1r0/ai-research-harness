@@ -47,7 +47,8 @@ LOCK_REPORT_AFTER = 12 * 3600   # 役割の鍵がこれより長く使われ続�
 PENDING_MAX = 4096          # 判定が渡す起動の理由の大きさの上限
 LOCK_BUSY = 75              # 本体が役割の鍵を取れなかった（attach などが使用中）。記録・保留を変えない
 RATE_LIMIT_MAX = 3          # 利用枠で続けて終わった回数の上限（超えたら保留。時計のずれ・枠の違いで起こし続けない）
-RATE_LIMIT_FALLBACK = 5 * 3600   # 利用枠の解除の時刻が出力に無いとき、終わりの時刻からこの時間を解除とみなす（5 時間の窓）
+RATE_LIMIT_FALLBACK = 5 * 3600
+RATE_LIMIT_WINDOW_MAX = 7 * 86400   # 利用枠の最長の窓（7 日）。これより先の解除の時刻は使わない（E の判定 PR #30 の Minor 1）   # 利用枠の解除の時刻が出力に無いとき、終わりの時刻からこの時間を解除とみなす（5 時間の窓）
 ACTIVE_STATES = ("active", "activating", "deactivating", "reloading", "refreshing")
 INACTIVE_STATES = ("inactive", "failed")
 
@@ -230,7 +231,8 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
         # 解除の時刻までは起こさない（R-REC-2。C の判定 PR #30）。時刻が無ければ終わりの時刻 + 5 時間とみなす
         ra = _queue._parse_ts(str(lr.get("resets_at") or ""))
         ended = _queue._parse_ts(str(lr.get("ended_at") or ""))
-        if ra is None or (ended is not None and ra <= ended):   # 無い・終わり以前の解除の時刻は使わない（E の M2）
+        if ra is None or (ended is not None and (ra <= ended or ra > ended + RATE_LIMIT_WINDOW_MAX)):
+            # 無い・終わり以前・7 日より先の解除の時刻は使わない（E の判定 PR #30）
             ra = None if ended is None else ended + RATE_LIMIT_FALLBACK
             lr["resets_at"] = None if ra is None else iso(ra)
         sessions[r] = {"state": "rate_limited", "reset_passed": None if ra is None else now >= ra}
@@ -256,7 +258,7 @@ def build_state(paths: Paths, roles: list[str],
     for r in roles:
         try:
             _role_state(paths, r, active, now, st, sessions)
-        except (TypeError, ValueError, AttributeError, KeyError):
+        except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
             st["roles"].pop(r, None)                # 1 つの役割の壊れた記録で全体を止めない：その役割だけ不明
             sessions[r] = {"state": "unknown"}
     return st, sessions
@@ -512,15 +514,15 @@ def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str
     try:
         prev_limits = int(prev.get("consecutive_rate_limits", 0))
         prev_failures = int(prev.get("consecutive_failures", 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         prev_limits, prev_failures = RATE_LIMIT_MAX, 0
         problems.append("前回の記録の回数を読めない")
     limits = prev_limits + 1 if end == "rate_limited" else 0
     if end == "rate_limited" and limits >= RATE_LIMIT_MAX and not problems:
         problems.append(f"利用枠で {limits} 回続けて止まった（解除の時刻の報告と合わない可能性。運用者が確かめる）")
     resets = chk["resets_at"]
-    if resets is not None and resets <= now:
-        resets = None             # 既に過ぎた解除の時刻は使わない（毎周期の起こし直しを防ぐ。代わりは終わり + 5 時間）
+    if resets is not None and (resets <= now or resets > now + RATE_LIMIT_WINDOW_MAX):
+        resets = None             # 既に過ぎた・7 日より先の解除の時刻は使わない（代わりは終わり + 5 時間）
     if problems:
         end = "failed"
         write_json(paths.hold(r), {"at": end_now, "problems": problems}, mode=0o644)   # 運用者が確かめるまで起こさない
@@ -660,14 +662,19 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
             if sessions.get(r, {}).get("via") == "lock":
                 try:
                     with open(p) as f:
-                        since = float(f.read().strip())
-                except (OSError, ValueError):
-                    since = now
+                        d = json.load(f)
+                    since = float(d["since"]) if isinstance(d, dict) else float(d)
+                    reported = float(d["reported"]) if isinstance(d, dict) and d.get("reported") is not None else None
+                except (OSError, ValueError, TypeError, KeyError, OverflowError):
+                    since, reported = now, None
                     if not dry_run:
-                        write_json(p, now)
-                if now - since >= LOCK_REPORT_AFTER:
+                        write_json(p, {"since": now, "reported": None})
+                # 1 回知らせ、その後は 12 時間おき（周期ごとに重ねない。C の判定 PR #30 の軽微）
+                if now - since >= LOCK_REPORT_AFTER and (reported is None or now - reported >= LOCK_REPORT_AFTER):
                     notes.append({"role": r, "problem": f"役割の鍵が {int((now - since) // 3600)} 時間使われ続けている",
                                   "notify": cfg["dispatch"].get("anomaly_role")})
+                    if not dry_run:
+                        write_json(p, {"since": since, "reported": now})
             elif os.path.exists(p) and not dry_run:
                 os.unlink(p)
         rep["notifications"] = notes
