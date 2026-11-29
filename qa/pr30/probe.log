@@ -1,0 +1,17 @@
+model in this profile for role a: claude-opus-5-5
+== 1. output of an unexpected shape (hold expected whenever the run can not be verified)
+control: normal                                      end_reason=completed problems=0            hold=False record=ended
+rate limit with resetsAt in milliseconds             record end CRASHED (ValueError)            hold=False record=running
+wrong model, and 'message' is a string               record end CRASHED (AttributeError)        hold=False record=running
+wrong model reported as a list                       record end CRASHED (TypeError)             hold=False record=running
+'modelUsage' is a list                               record end CRASHED (AttributeError)        hold=False record=running
+init without the 'tools' and 'mcp_servers' fields    end_reason=completed problems=0            hold=False record=ended
+init lists the skills 'loop' and 'schedule'          end_reason=completed problems=0            hold=False record=ended
+== 2. what bounds relaunching (queue unchanged; one cycle per 5 min)
+rate limit, reset time in the future (control)                           claude launched 1 times in 8 cycles | end_reason=rate_limited failures=0 hold=False
+rate limit that persists, the reported reset time already past           claude launched 24 times in 24 cycles | end_reason=rate_limited failures=0 hold=False
+failure every time (control: the retry limit)                            claude launched 3 times in 24 cycles | end_reason=failed failures=3 hold=False
+== 3. a damaged record (written by the privileged step or by an operator)
+dispatch for ALL roles CRASHED (ValueError)
+== 4. after a crashed record end (wrong model, 'message' a string): later cycles
+further launches in 24 hourly cycles: 1 | hold=False (the run with the wrong model was never held)
