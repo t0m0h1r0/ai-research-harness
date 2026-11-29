@@ -18,6 +18,7 @@ from __future__ import annotations
 import grp
 import os
 import pwd
+import re
 import stat
 import subprocess
 import sys
@@ -231,7 +232,7 @@ def _tree_bad(top: str, label: str, root_uid: int) -> list[str]:
 
 
 def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr/bin/python3", tool: str = TOOL,
-                **_) -> None:
+                python_given: str | None = None, **_) -> None:
     """unit の + の段は root で <道具>/bin/arh を解釈系で動かし、<config> を読む。道具の木の全体・解釈系・<config> の全体と、
     それぞれの上の階層が root の所有で、群・ほかの利用者が書けないことを確かめる（違えば止める：書ければ root への経路。
     C・E の判定 PR #40）。読むだけなので dry-run でも同じ。"""
@@ -242,7 +243,7 @@ def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr
     bad += _tree_bad(tool, "道具", uid) + [f"道具の上の階層 {x}" for x in _parents_real(tool, uid)]
     # 解釈系は実体の絶対パスに解き、unit にはその実体を書く（途中のリンク・ディレクトリのリンクを張り替えられても、
     # unit が指すのは確かめた実体：C・E の判定 PR #40）。実体とその上の全ての階層（リンクでないこと）を確かめる
-    exe = real_python(python)
+    exe = python      # run_admin の入口で 1 回だけ解いた実体（C・E の判定 PR #43：解き直すと確かめた後の張り替えが入る）
     try:
         st_ = os.lstat(exe)
         if st_.st_uid != uid or st_.st_mode & 0o022:
@@ -250,7 +251,19 @@ def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr
     except OSError:
         bad.append(f"解釈系 {exe}：無い")
     bad += [f"解釈系の上の階層 {x}" for x in _parents_real(exe, uid)]
-    if _is_venv_python(python):
+    for d in _interp_dirs(exe):   # 標準ライブラリと site-packages（.pth は root の実行に入る。E の判定 PR #43 の Minor 1）
+        try:
+            ds = os.lstat(d)
+        except OSError:
+            continue
+        if stat.S_ISLNK(ds.st_mode) or ds.st_uid != uid or ds.st_mode & 0o022:
+            bad.append(f"解釈系の {d}：root の所有でない、書ける、またはリンク")
+        for n in (os.listdir(d) if os.path.isdir(d) and not stat.S_ISLNK(ds.st_mode) else []):
+            if n.endswith(".pth"):
+                fs = os.lstat(os.path.join(d, n))
+                if stat.S_ISLNK(fs.st_mode) or fs.st_uid != uid or fs.st_mode & 0o022:
+                    bad.append(f"解釈系の {os.path.join(d, n)}：root の所有でない、書ける、またはリンク")
+    if _is_venv_python(python_given or python):
         # 仮想環境の python は実体にすると環境が変わり、site-packages（.pth）も root の実行に入る：使わない
         bad.append(f"解釈系 {python}：仮想環境の python は使わない（系の python を指定する）")
     conf = cfg["deploy"]["config"]
@@ -264,6 +277,18 @@ def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr
 def real_python(python: str) -> str:
     """unit に書く解釈系：実体の絶対パス。"""
     return os.path.realpath(python)
+
+
+def _interp_dirs(exe: str) -> list[str]:
+    """解釈系の実体から割り出す、標準ライブラリと site-packages の場所（実行せずに）。"""
+    m = re.match(r"^python(\d+)\.(\d+)$", os.path.basename(exe))
+    if not m:
+        return []
+    ver = f"python{m.group(1)}.{m.group(2)}"
+    prefix = os.path.dirname(os.path.dirname(exe))
+    return [os.path.join(prefix, "lib", ver), os.path.join(prefix, "lib", ver, "site-packages"),
+            os.path.join(prefix, "lib", f"python{m.group(1)}", "dist-packages"),
+            os.path.join(prefix, "local", "lib", ver, "dist-packages")]
 
 
 def _is_venv_python(python: str) -> bool:
@@ -291,7 +316,8 @@ def _parents_real(path: str, root_uid: int) -> list[str]:
 
 # ---------------------------------------------------------------- units
 
-def unit_text(cfg: dict, python: str = "/usr/bin/python3", tool: str = TOOL, runtime_max: str = "6h") -> str:
+def unit_text(cfg: dict, python: str | None = None, tool: str = TOOL, runtime_max: str = "6h") -> str:
+    """python は run_admin が 1 回だけ解いた実体（指定が無ければ既定の /usr/bin/python3 をここで解く）。"""
     dep = cfg["deploy"]
     conf = dep["config"]
     with open(TEMPLATE, encoding="utf-8") as f:
@@ -299,7 +325,7 @@ def unit_text(cfg: dict, python: str = "/usr/bin/python3", tool: str = TOOL, run
     local = os.path.join(conf, "local.toml")
     t = t.replace("User=@ROLE_USER@", "User=arh-%i").replace("--owner @ROLE_USER@", "--owner arh-%i")
     t = t.replace("WorkingDirectory=@ROLE_WORKDIR@\n", "")         # 役割ごとの drop-in に書く
-    reps = {"@PYTHON@": real_python(python), "@TOOL@": tool, "@PROFILE@": os.path.join(conf, "profile.toml"),
+    reps = {"@PYTHON@": python or real_python("/usr/bin/python3"), "@TOOL@": tool, "@PROFILE@": os.path.join(conf, "profile.toml"),
             "@LOCAL@": local, "@STATE@": dep["state"], "@CONFIG@": conf, "@RUNTIME_MAX@": runtime_max}
     for k, v in reps.items():
         t = t.replace(k, v)
@@ -318,12 +344,12 @@ def _fill(text: str, reps: dict[str, str]) -> str:
     return text
 
 
-def scheduling_texts(cfg: dict, python: str = "/usr/bin/python3", tool: str = TOOL, no_lease: bool = False,
+def scheduling_texts(cfg: dict, python: str | None = None, tool: str = TOOL, no_lease: bool = False,
                      **_) -> dict[str, str]:
     """判定の unit・timer と polkit の規則（scheduling の段）。"""
     dep = cfg["deploy"]
     conf = dep["config"]
-    reps = {"@PYTHON@": real_python(python), "@TOOL@": tool, "@PROFILE@": os.path.join(conf, "profile.toml"),
+    reps = {"@PYTHON@": python or real_python("/usr/bin/python3"), "@TOOL@": tool, "@PROFILE@": os.path.join(conf, "profile.toml"),
             "@LOCAL@": os.path.join(conf, "local.toml"), "@STATE@": dep["state"], "@CONFIG@": conf,
             "@INTERVAL@": cfg["dispatch"]["interval"],
             # 稼働の権利（M4）は未実装：単一のホストの試験であることの明示（--no-lease）が無ければ、判定は拒む
@@ -394,7 +420,7 @@ def _put(sysx: Sys, real: str, text: str, dry: bool, plan: Plan) -> bool:
     return True
 
 
-def stage_units(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr/bin/python3", tool: str = TOOL,
+def stage_units(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str | None = None, tool: str = TOOL,
                 runtime_max: str = "6h", **_) -> None:
     changed = _put(sysx, f"{UNIT_DIR}/arh-role@.service", unit_text(cfg, python, tool, runtime_max), dry, plan)
     for r in sorted(cfg["roles"]):
@@ -413,6 +439,9 @@ def run_admin(cfg: dict, dry_run: bool = False, sysx: Sys | None = None, require
     if sysx.root != "/" and not sysx.fake and not dry_run:
         # 代わりの根はパスだけを置き換える。命令（useradd など）は本物の計算機に走るので、dry-run だけ（E の判定 PR #40）
         raise AdminError(["--root が / でないときは --dry-run だけ（命令は本物の計算機に対して動くため）"])
+    # 解釈系は入口で 1 回だけ実体に解き、その値を全ての段に渡す（確かめた物と unit に書く物を同じにする。C・E の判定 PR #43）
+    given = unit_kw.get("python") or "/usr/bin/python3"
+    unit_kw = {**unit_kw, "python": real_python(given), "python_given": given}
     report: dict[str, Any] = {"dry_run": dry_run, "stages": []}
     stages = (("os-users", stage_users), ("ownership", stage_ownership), ("trust", stage_trust), ("units", stage_units),
               ("scheduling", stage_scheduling))
