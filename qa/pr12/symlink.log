@@ -1,0 +1,2 @@
+1. 'out' replaced by a symlink: victim dir mode 0755 -> 0o700, victim/stream.jsonl now 0 bytes
+2. a symlink at the temporary name of record.json: the other file now begins with '{\n  "x": 1\n}'
