@@ -402,5 +402,154 @@ class EReviewTests(Base):
         self.assertEqual(cm.exception.code, 3)
 
 
+def commit_all(d, env, msg="c"):
+    subprocess.run(["git", "-C", d, "add", "-A"], check=True, env=env)
+    subprocess.run(["git", "-C", d, "commit", "-qm", msg], check=True, env=env)
+
+
+class Review2Tests(Base):
+    """C（19:33）・E（19:34）の判定（PR #32、f5a091c）の再現。"""
+
+    def repo(self):
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "s.txt"), "v1\n")
+        commit_all(self.cwd, env)
+        return env
+
+    def test_rerun_keeps_previous_results_and_fresh_keeps_old_snapshot(self):
+        self.repo()
+        cmd = ["sh", "-c", 'echo r >> result.txt; echo o >> "$ARH_JOB_OUTPUT/out.txt"; exit 4']
+        a = jb.run_job(self.st, cmd, self.cwd, label="re", launcher="direct")
+        self.procs.append(a["_proc"])
+        a["_proc"].wait(timeout=10)
+        with self.assertRaises(jb.JobError) as cm:                # 前の写し（結果）があれば黙って作り直さない
+            jb.run_job(self.st, cmd, self.cwd, label="re", launcher="direct")
+        self.assertEqual(cm.exception.code, 3)
+        self.assertTrue(os.path.exists(os.path.join(self.st.src(a["id"]), "result.txt")))
+        b = jb.run_job(self.st, cmd, self.cwd, label="re", launcher="direct", fresh=True)
+        self.procs.append(b["_proc"])
+        b["_proc"].wait(timeout=10)
+        prev = [n for n in os.listdir(self.st.jobs) if n.startswith(os.path.basename(self.st.src(a["id"])) + ".prev-")]
+        self.assertEqual(len(prev), 1)                            # 前の写しは名前を変えて残す
+        self.assertTrue(os.path.exists(os.path.join(self.st.jobs, prev[0], "result.txt")))
+        with open(os.path.join(self.st.out(a["id"]), "out.txt")) as f:
+            self.assertEqual(f.read().splitlines(), ["o", "o"])    # 出力の置き場所は消さない
+
+    def test_pythonpath_and_absolute_argv_use_the_snapshot(self):
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "lib", "m.py"), "V = 1\n")
+        write(os.path.join(self.cwd, "s.py"), "import m, os\nopen(os.environ['OUT'], 'w').write(f'{m.V}\\n')\n")
+        commit_all(self.cwd, env)
+        out = os.path.join(self.tmp.name, "o.txt")
+        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(self.cwd, "lib"), "OUT": out}):
+            res = jb.run_job(self.st, ["sh", "-c", f"sleep 1; {PY} {os.path.join(self.cwd, 's.py')}"], self.cwd,
+                             label="pp", launcher="direct")
+        self.procs.append(res["_proc"])
+        write(os.path.join(self.cwd, "lib", "m.py"), "V = 2\n")             # 投入の後にライブラリを書き換える
+        self.procs[-1].wait(timeout=15)
+        with open(out) as f:
+            self.assertEqual(f.read().strip(), "1")                         # 写しのライブラリが動く
+        cmd = [PY, os.path.join(self.cwd, "s.py")]                          # コマンドの絶対のパスも写しに
+        with mock.patch.dict(os.environ, {"PYTHONPATH": os.path.join(self.cwd, "lib"), "OUT": out}):
+            jb.run_job(self.st, cmd, self.cwd, label="abs", launcher="direct")
+        spec = jb.read_json(self.st.argv(jb.unit_name("abs", jb.job_key(cmd, self.cwd, [], jb.Source(self.cwd))[0])))
+        self.assertTrue(spec["run_argv"][1].startswith(self.st.jobs))
+        self.assertTrue(spec["run_env"]["PYTHONPATH"].startswith(self.st.jobs))
+
+    def test_editable_install_pointing_to_tree_refused_unless_allowed(self):
+        self.repo()
+        venv = os.path.join(self.tmp.name, "venv")
+        write(os.path.join(venv, "lib", "python3.13", "site-packages", "__editable__.pkg.pth"),
+              os.path.realpath(self.cwd) + "\n")
+        with mock.patch.dict(os.environ, {"VIRTUAL_ENV": venv}):
+            with self.assertRaises(jb.JobError):
+                jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="ed", launcher="direct")
+            res = jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="ed", launcher="direct",
+                             allow_live_source=True)
+        self.procs.append(res["_proc"])
+        res["_proc"].wait(timeout=10)
+        self.assertTrue(self.rec(res["id"])["live_source"])
+
+    def test_two_relaunches_second_refused_inside_lock(self):
+        def run(argv, **k):
+            if argv[:3] == ["systemctl", "--user", "is-active"]:
+                return subprocess.CompletedProcess(argv, 3, "inactive\n", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        bad = self.run_direct([PY, "-c", "import sys;sys.exit(4)"], label="rl")
+        bad["_proc"].wait(timeout=10)
+        rec, spec = self.rec(bad["id"]), jb.read_json(self.st.argv(bad["id"]))
+        jb._relaunch(self.st, bad["id"], rec, spec, self.cwd, "systemd", run)
+        with self.assertRaises(jb.JobError) as cm:                # 古い rec を渡しても、鍵の中で読み直して拒む
+            jb._relaunch(self.st, bad["id"], rec, spec, self.cwd, "systemd", run)
+        self.assertEqual(cm.exception.code, 3)
+        self.assertEqual(self.rec(bad["id"])["status"], "submitted")
+
+    def test_resume_with_relative_input_from_another_place(self):
+        write(os.path.join(self.cwd, "in.dat"), "i1")
+        res = self.run_direct([PY, "-c", "import sys;sys.exit(4)"], label="ri", inputs=["in.dat"])
+        res["_proc"].wait(timeout=10)
+        old = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, old)
+        r = jb.resume(self.st, res["id"], launcher="direct")      # 記録の絶対のパスで読む
+        self.procs.append(r["_proc"])
+        r["_proc"].wait(timeout=10)
+
+    def test_inputs_changed_while_waiting_or_running(self):
+        inp = os.path.join(self.tmp.name, "ref.dat")
+        write(inp, "v1")
+        hold = self.run_direct([PY, "-c", "import time;time.sleep(30)"], label="gpu-a", gpu=True)
+        self.assertTrue(wait_for(lambda: (self.rec(hold["id"]) or {}).get("phase") == "running"))
+        marker = os.path.join(self.tmp.name, "ran")
+        b = self.run_direct([PY, "-c", f"open({marker!r},'w')"], label="gpu-b", gpu=True, gpu_wait=15, inputs=[inp])
+        write(inp, "v2")                                          # GPU を待つ間に入力が変わる
+        os.killpg(hold["_proc"].pid, signal.SIGKILL)
+        hold["_proc"].wait()
+        b["_proc"].wait(timeout=20)
+        self.assertEqual(self.rec(b["id"])["end_reason"], "inputs-changed")
+        self.assertFalse(os.path.exists(marker))                  # 動かさない
+        c = self.run_direct([PY, "-c", "import time;time.sleep(1.5)"], label="mid", inputs=[inp])
+        self.assertTrue(wait_for(lambda: (self.rec(c["id"]) or {}).get("phase") == "running"))
+        write(inp, "v3")                                          # 実行の途中で変わる
+        c["_proc"].wait(timeout=10)
+        r = self.rec(c["id"])
+        self.assertEqual((r["end_reason"], r["inputs_changed_during_run"]), ("completed", True))
+
+    def test_untracked_change_during_copy_is_refused(self):
+        env = self.repo()
+        write(os.path.join(self.cwd, "u.txt"), "u1")
+        real = jb.shutil.copy2
+
+        def copy2(src, dst, **k):                                 # 要約の後、コピーの時には内容が変わっている
+            r = real(src, dst, **k)
+            with open(dst, "w") as f:
+                f.write("u2")
+            return r
+        with mock.patch.object(jb.shutil, "copy2", copy2):
+            with self.assertRaises(jb.JobError):
+                jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="cp", launcher="direct")
+        self.assertFalse(any(n.endswith(".src") for n in os.listdir(self.st.jobs)))   # 半端な写しは消す
+
+    def test_export_ignore_and_external_diff_do_not_change_the_snapshot(self):
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "keep.txt"), "k1\n")
+        write(os.path.join(self.cwd, ".gitattributes"), "keep.txt export-ignore\n")
+        commit_all(self.cwd, env)
+        subprocess.run(["git", "-C", self.cwd, "config", "diff.external", "/bin/false"], check=True, env=env)
+        write(os.path.join(self.cwd, "keep.txt"), "k2\n")
+        out = os.path.join(self.tmp.name, "k.txt")
+        res = jb.run_job(self.st, ["sh", "-c", f"cat keep.txt > {out}"], self.cwd, label="ea", launcher="direct")
+        self.procs.append(res["_proc"])
+        res["_proc"].wait(timeout=10)
+        with open(out) as f:
+            self.assertEqual(f.read(), "k2\n")                  # export-ignore でも写し、差分も当たる
+
+    def test_record_readable_by_dispatcher_argv_private(self):
+        res = self.run_direct([PY, "-c", "pass"], label="mode")
+        res["_proc"].wait(timeout=10)
+        self.assertEqual(oct(os.stat(self.st.rec(res["id"])).st_mode & 0o777), "0o644")
+        self.assertEqual(oct(os.stat(self.st.argv(res["id"])).st_mode & 0o777), "0o600")
+
+
 if __name__ == "__main__":
     unittest.main()

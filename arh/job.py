@@ -14,8 +14,12 @@
   ARH_JOB_DIRECT_FOR_TESTS=1 が無ければ拒む。上限を適用できないので、上限の指定があれば拒む）。
 - **ソースの写し**（R-JOB-2）：投入の時に、git の作業のツリーの写し（コミット・未コミットの差分・無視されていない未追跡の
   ファイル）を <state>/<役割>/jobs/<ID>.src/ に作り、**写しの中で実行する**（投入の後に作業の場所を書き換えても、動く内容は
-  変わらない）。結果を元の作業の場所に書きたいジョブは、環境の変数 ARH_JOB_ORIGIN（元の作業の場所）を使う。git でない場所は、
+  変わらない）。PYTHONPATH とコマンドの絶対のパスのうち作業のツリーを指すものは写しに置き換える。仮想環境の editable install が
+  作業のツリーを指していれば拒む（--allow-live-source の明示で動かし、記録に残す）。**同じジョブの写しが既にあれば拒む**
+  （結果・途中の保存を消さない。続けるなら resume、作り直すなら --fresh：前の写しは名前を変えて残す）。
+  出力は環境の変数 ARH_JOB_OUTPUT（<ID>.out/、消さない）に書く。元の作業の場所は ARH_JOB_ORIGIN。git でない場所は、
   `--no-snapshot` の明示が無ければ拒む。写しの大きさは --snapshot-max（既定 2 GiB）まで。
+- 入力（--input）は、投入の時と、実行の直前（GPU の鍵を取った後）に確かめる。違えば動かさない（inputs-changed）。
 - **同じジョブの重複の拒否**：ジョブの要約 = コマンド・作業の場所・写しの内容（コミット・差分・未追跡のファイル）・入力のファイルの内容。
   同じ要約のジョブが動いていれば拒む（終了の状態 3）。投入の直後（本体が記録を書く前）も動作中とみなす。
   記録が読めない・systemd に問い合わせられない場合は拒む（終了 2）。異常終了・中断の後の再投入は拒まない。
@@ -40,7 +44,6 @@ import shutil
 import signal
 import subprocess
 import sys
-import tarfile
 import time
 from datetime import datetime, timezone
 
@@ -65,7 +68,7 @@ def iso(t: float | None = None) -> str:
     return datetime.fromtimestamp(time.time() if t is None else t, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def write_json(path: str, data, mode: int = 0o640) -> None:
+def write_json(path: str, data, mode: int = 0o644) -> None:   # 記録は判定も読む（識別の情報を入れない）。.argv は別に 0600
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.tmp-{os.getpid()}"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
@@ -113,58 +116,158 @@ class Source:
         self.top, self.rel = top, os.path.relpath(os.path.realpath(cwd), os.path.realpath(top))
         if self.rel.startswith(".."):
             raise JobError("作業の場所がリポジトリの外")
-        self.diff = _git_bytes(top, "diff", "--binary", "HEAD")
+        # 利用者の diff.external・textconv に従わない（写しが作業のツリーと黙って違う形にならない。E の Minor 2）
+        self.diff = _git_bytes(top, "diff", "--binary", "--no-ext-diff", "--no-textconv", "HEAD")
         raw = _git_bytes(top, "ls-files", "--others", "--exclude-standard", "-z")
         if self.diff is None or raw is None:
             raise JobError("作業のツリーの状態を読めない")
         self.untracked = sorted(x for x in raw.decode("utf-8", "surrogateescape").split("\0") if x)
+        total = len(self.diff)
+        self.untracked_hash: dict[str, bytes] = {}
+        for rel in self.untracked:
+            path = os.path.join(top, rel)
+            if not os.path.islink(path):
+                try:
+                    total += os.path.getsize(path)
+                except OSError:
+                    raise JobError("未追跡のファイルを読めない") from None
+                if total > max_bytes:
+                    raise JobError("写しが大きすぎる（--snapshot-max。大きいデータは --input か元の場所で読む）")
+            self.untracked_hash[rel] = _entry_hash(path)
+        self.max_bytes, self.size = max_bytes, total
+        self.digest = self._digest(self.untracked_hash)
+
+    def _digest(self, untracked_hash: dict[str, bytes]) -> str:
         h = hashlib.sha256()
         h.update(self.commit.encode())
         h.update(hashlib.sha256(self.diff).digest())
-        total = len(self.diff)
         for rel in self.untracked:
-            path = os.path.join(top, rel)
             h.update(rel.encode("utf-8", "surrogateescape"))
-            if os.path.islink(path):
-                h.update(b"L" + os.readlink(path).encode("utf-8", "surrogateescape"))
-                continue
-            try:
-                total += os.path.getsize(path)
-                if total > max_bytes:
-                    raise JobError("写しが大きすぎる（--snapshot-max。大きいデータは --input か元の場所で読む）")
-                with open(path, "rb") as f:
-                    h.update(hashlib.sha256(f.read()).digest())
-            except OSError:
-                raise JobError("未追跡のファイルを読めない") from None
-        self.max_bytes, self.digest, self.size = max_bytes, h.hexdigest(), total
+            h.update(untracked_hash[rel])
+        return h.hexdigest()
 
     def summary(self) -> dict:
         return {"commit": self.commit, "diff_sha256": hashlib.sha256(self.diff).hexdigest(),
                 "untracked": len(self.untracked), "digest": self.digest}
 
+    def _extract_commit(self, dest: str) -> None:
+        """コミットの中身を dest に書き出す。`git archive` は .gitattributes の export-ignore・export-subst で中身を変えるので
+        使わない（E の Minor 2）。ls-tree と cat-file --batch で、コミットの通りに書く。サブモジュールは写さない。"""
+        raw = _git_bytes(self.top, "ls-tree", "-r", "-z", "--full-tree", self.commit)
+        if raw is None:
+            raise JobError("コミットの中身を読めない")
+        entries = []
+        for item in raw.split(b"\0"):
+            if not item:
+                continue
+            meta, path = item.split(b"\t", 1)
+            mode, kind, sha = meta.split(b" ")
+            rel = path.decode("utf-8", "surrogateescape")
+            if os.path.isabs(rel) or ".." in rel.split("/"):
+                raise JobError("コミットに安全でないパスがある")
+            if kind == b"commit":
+                self.submodules += 1
+                continue
+            entries.append((mode, sha, rel))
+        p = subprocess.Popen(["git", "-C", self.top, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        try:
+            p.stdin.write(b"".join(sha + b"\n" for _, sha, _ in entries))
+            p.stdin.close()
+            total = self.size
+            for mode, sha, rel in entries:
+                head = p.stdout.readline().split()
+                size = int(head[2])
+                total += size
+                if total > self.max_bytes:
+                    raise JobError("写しが大きすぎる（--snapshot-max）")
+                data = p.stdout.read(size)
+                p.stdout.read(1)
+                dst = os.path.join(dest, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                if mode == b"120000":
+                    os.symlink(data.decode("utf-8", "surrogateescape"), dst)
+                    continue
+                fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o755 if mode == b"100755" else 0o644)
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+        finally:
+            p.stdout.close()
+            p.wait()
+
     def make(self, dest: str) -> str:
-        """dest に写しを作り、実行の場所（dest の下の元と同じ相対の場所）を返す。"""
+        """dest（無いこと）に写しを作り、実行の場所（dest の下の元と同じ相対の場所）を返す。既にある写しは消さない。"""
         if os.path.lexists(dest):
-            shutil.rmtree(dest)
+            raise JobError("写しの場所が既にある（消さない）")
         os.makedirs(dest, mode=0o700)
-        tar = _git_bytes(self.top, "archive", "--format=tar", self.commit)
-        if tar is None or len(tar) + self.size > self.max_bytes:
-            shutil.rmtree(dest)
-            raise JobError("コミットの写しを作れない（または大きすぎる）")
-        import io
-        with tarfile.open(fileobj=io.BytesIO(tar)) as t:
-            t.extractall(dest, filter="data")
-        if self.diff:
-            p = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=dest, input=self.diff,
-                               capture_output=True, env=dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(dest)))
-            if p.returncode != 0:
-                shutil.rmtree(dest)
-                raise JobError("未コミットの差分を写しに当てられない")
-        for rel in self.untracked:
-            src, dst = os.path.join(self.top, rel), os.path.join(dest, rel)
-            os.makedirs(os.path.dirname(dst), exist_ok=True)
-            shutil.copy2(src, dst, follow_symlinks=False)
+        self.submodules = 0
+        try:
+            self._extract_commit(dest)
+            if self.diff:
+                p = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=dest, input=self.diff,
+                                   capture_output=True, env=dict(os.environ, GIT_CEILING_DIRECTORIES=os.path.dirname(dest)))
+                if p.returncode != 0:
+                    raise JobError("未コミットの差分を写しに当てられない")
+            for rel in self.untracked:
+                src, dst = os.path.join(self.top, rel), os.path.join(dest, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(src, dst, follow_symlinks=False)
+            # 写した後の内容で要約し直す（要約とコピーの間に変わった未追跡のファイルを見逃さない。E の Minor 1）
+            after = {rel: _entry_hash(os.path.join(dest, rel)) for rel in self.untracked}
+            if after != self.untracked_hash:
+                raise JobError("写しを作る間に未追跡のファイルが変わった（もう一度投入する）")
+        except BaseException:
+            shutil.rmtree(dest, ignore_errors=True)
+            raise
         return os.path.join(dest, self.rel)
+
+    def under_top(self, path: str) -> bool:
+        top = os.path.realpath(self.top)
+        rp = os.path.realpath(path)
+        return rp == top or rp.startswith(top + os.sep)
+
+    def to_snapshot(self, path: str, dest: str) -> str:
+        return os.path.join(dest, os.path.relpath(os.path.realpath(path), os.path.realpath(self.top)))
+
+    def editable_installs(self, env: dict) -> int:
+        """仮想環境の editable install（.pth・.egg-link・__editable__）が、このリポジトリを指している数。
+        指していれば、写しでなく作業のツリーのコードが動く（C の判定 PR #32 の重要 2）。"""
+        venv = env.get("VIRTUAL_ENV")
+        if not venv:
+            return 0
+        import glob
+        top = os.path.realpath(self.top)
+        n = 0
+        for pat in ("lib/python*/site-packages/*.pth", "lib/python*/site-packages/*.egg-link",
+                    "lib/python*/site-packages/__editable__*"):
+            for f in glob.glob(os.path.join(venv, pat)):
+                try:
+                    with open(f, encoding="utf-8", errors="replace") as fh:
+                        if top in fh.read():
+                            n += 1
+                except OSError:
+                    continue
+        return n
+
+
+def _entry_hash(path: str) -> bytes:
+    if os.path.islink(path):
+        return b"L" + os.readlink(path).encode("utf-8", "surrogateescape")
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).digest()
+    except OSError:
+        raise JobError("未追跡のファイルを読めない") from None
+
+
+def _input_hashes(paths: list[str]) -> list[str]:
+    out = []
+    for p in paths:
+        try:
+            with open(p, "rb") as f:
+                out.append(hashlib.sha256(f.read()).hexdigest())
+        except OSError:
+            raise JobError("入力のファイルを読めない") from None
+    return out
 
 
 def _env_summary(argv0: str, env: dict) -> dict:
@@ -179,14 +282,8 @@ def job_key(argv: list[str], cwd: str, inputs: list[str], src: Source | None = N
     h.update(json.dumps(argv).encode())
     h.update(os.path.realpath(cwd).encode())
     h.update((src.digest if src else "no-snapshot").encode())
-    in_hashes = []
-    for p in inputs:
-        try:
-            with open(p, "rb") as f:
-                d = hashlib.sha256(f.read()).hexdigest()
-        except OSError:
-            raise JobError("入力のファイルを読めない") from None
-        in_hashes.append(d)
+    in_hashes = _input_hashes(inputs)
+    for d in in_hashes:
         h.update(d.encode())
     meta = {"command": os.path.basename(argv[0]), "command_sha256": hashlib.sha256(json.dumps(argv).encode()).hexdigest(),
             "commit": src.commit if src else None, "dirty": (bool(src.diff) or bool(src.untracked)) if src else None,
@@ -213,6 +310,10 @@ class State:
 
     def src(self, jid: str) -> str:
         return os.path.join(self.jobs, f"{jid}.src")
+
+    def out(self, jid: str) -> str:
+        """ジョブの出力の場所（ARH_JOB_OUTPUT）。投入し直しても消さない。"""
+        return os.path.join(self.jobs, f"{jid}.out")
 
     def submit_lock(self, jid: str) -> str:
         return os.path.join(self.jobs, ".locks", f"submit-{jid}")
@@ -296,7 +397,8 @@ def systemd_argv(unit: str, wrapper: list[str], cwd: str, cpu_quota: str | None,
 def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bool = False, gpu_wait: float = 0.0,
             cpu_quota: str | None = None, mem: str | None = None, timeout: str | None = None, threads: int = 1,
             inputs: list[str] = (), launcher: str = "systemd", run=subprocess.run, snapshot: bool = True,
-            snapshot_max: int = SNAPSHOT_MAX, reuse_src: bool = False) -> dict:
+            snapshot_max: int = SNAPSHOT_MAX, reuse_src: bool = False, fresh: bool = False,
+            allow_live_source: bool = False) -> dict:
     if not argv:
         raise JobError("コマンドが無い")
     if not LABEL_RE.match(label):
@@ -309,7 +411,12 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
     if gpu and not os.path.isfile(state.gpu_lock()):
         raise JobError("GPU の鍵のファイルが無い（デプロイが作る）")
     env = dict(os.environ)
+    inputs = [os.path.realpath(os.path.join(cwd, p)) for p in inputs]   # resume が別の場所から読めるよう絶対に（C の軽微 2）
     src = Source(cwd, snapshot_max) if snapshot else None
+    live = src.editable_installs(env) if src else 0
+    if live and not allow_live_source:
+        raise JobError("仮想環境の editable install が作業のツリーを指している（写しでなく作業のツリーのコードが動く）。"
+                       "そのまま動かすなら --allow-live-source を明示（記録に残る）")
     key, meta = job_key(argv, cwd, list(inputs), src)
     jid = unit_name(label, key)
     with _flock(state.submit_lock(jid)):     # 同じジョブの同時の投入を直列に
@@ -324,15 +431,31 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
             busy = busy or act
         if busy:
             raise JobError("同じジョブが動いている（重複を拒否）", 3)
+        run_argv, run_env = list(argv), {}
         if src is not None:
-            run_cwd = (os.path.join(state.src(jid), src.rel) if reuse_src and os.path.isdir(state.src(jid))
-                       else src.make(state.src(jid)))
+            dest = state.src(jid)
+            if os.path.lexists(dest) and not reuse_src:
+                # 前の実行の写しには結果・途中の保存がありうる：黙って消さない（C の重要 1・E の Major 1）
+                if not fresh:
+                    raise JobError("前の実行の写しがある（結果・途中の保存を含みうる）。続けるなら resume、"
+                                   "作り直すなら --fresh（前の写しは名前を変えて残す）", 3)
+                os.rename(dest, f"{dest}.prev-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')}")
+            run_cwd = os.path.join(dest, src.rel) if reuse_src and os.path.isdir(dest) else src.make(dest)
+            # 作業のツリーを指す PYTHONPATH・コマンドの絶対のパスは写しに置き換える（C の重要 2）
+            if env.get("PYTHONPATH"):
+                run_env["PYTHONPATH"] = os.pathsep.join(src.to_snapshot(x, dest) if x and src.under_top(x) else x
+                                                        for x in env["PYTHONPATH"].split(os.pathsep))
+            run_argv = [src.to_snapshot(a, dest) if os.path.isabs(a) and src.under_top(a) else a for a in argv]
         else:
             run_cwd = os.path.realpath(cwd)
+        os.makedirs(state.out(jid), mode=0o700, exist_ok=True)
+        meta["live_source"] = bool(live)
+        meta["argv_rewritten"] = run_argv != list(argv)
         os.makedirs(os.path.dirname(state.argv(jid)), exist_ok=True)
         fd = os.open(state.argv(jid), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
-            json.dump({"argv": argv, "cwd": os.path.realpath(cwd), "run_cwd": run_cwd, "label": label, "gpu": gpu,
+            json.dump({"argv": argv, "run_argv": run_argv, "run_env": run_env, "out": state.out(jid),
+                       "cwd": os.path.realpath(cwd), "run_cwd": run_cwd, "label": label, "gpu": gpu,
                        "gpu_wait": gpu_wait, "cpu_quota": cpu_quota, "mem": mem, "timeout": timeout, "threads": threads,
                        "inputs": list(inputs), "snapshot": snapshot, "inputs_sha256": meta["inputs_sha256"]}, f)
         write_json(state.rec(jid), {"id": jid, "key": key, "label": label, "status": "submitted", "submitted_at": iso(),
@@ -342,13 +465,13 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
         wrapper = [sys.executable, "-I", SELF, "--state", state.d, "--role", state.role, "_exec", jid]
         if launcher == "systemd":
             run(["systemctl", "--user", "reset-failed", jid], capture_output=True, text=True)
-            p = run(systemd_argv(jid, wrapper, run_cwd, cpu_quota, mem, timeout, threads, env), capture_output=True,
-                    text=True)
+            p = run(systemd_argv(jid, wrapper, run_cwd, cpu_quota, mem, timeout, threads, {**env, **run_env}),
+                    capture_output=True, text=True)
             if p.returncode != 0:
                 write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "launch-failed"})
                 raise JobError("systemd-run が失敗した", 1)
             return {"id": jid, "unit": jid, "launched": "systemd"}
-        env = dict(env, **{v: str(threads) for v in THREAD_VARS})
+        env = dict(env, **run_env, **{v: str(threads) for v in THREAD_VARS})
         proc = subprocess.Popen(wrapper, cwd=run_cwd, env=env, start_new_session=True)
         # 投入の排他の中で、包むプロセスの pid を先に記録する（本体が記録を書く前の重複の確認のすき間を無くす）
         st = None
@@ -413,10 +536,19 @@ def exec_job(state: State, jid: str) -> int:
         if not got:
             write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "gpu-busy", "ended_at": iso()})
             return 3
+        # 実行の直前（GPU の鍵を取った後）に入力を確かめ直す：待ちの間に変わっていれば動かさない（E の Major 2）
+        try:
+            now_in = _input_hashes(spec.get("inputs") or [])
+        except JobError:
+            now_in = None
+        if now_in != spec.get("inputs_sha256", now_in):
+            write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "inputs-changed", "ended_at": iso()})
+            return 3
         write_json(state.rec(jid), {**rec, "status": "running", "phase": "running", "started_at": iso()})
         try:
-            child = subprocess.Popen(spec["argv"], cwd=spec.get("run_cwd") or spec["cwd"],
-                                     env=dict(os.environ, ARH_JOB_ORIGIN=spec["cwd"]))
+            child = subprocess.Popen(spec.get("run_argv") or spec["argv"], cwd=spec.get("run_cwd") or spec["cwd"],
+                                     env=dict(os.environ, **(spec.get("run_env") or {}), ARH_JOB_ORIGIN=spec["cwd"],
+                                              ARH_JOB_OUTPUT=spec.get("out") or ""))
         except OSError:
             write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "failed",
                                         "exit_code": None, "ended_at": iso()})
@@ -430,8 +562,12 @@ def exec_job(state: State, jid: str) -> int:
         signal.signal(signal.SIGTERM, forward)
         code = child.wait()
         reason = "completed" if code == 0 else ("killed" if code < 0 else "failed")
+        try:
+            changed = _input_hashes(spec.get("inputs") or []) != spec.get("inputs_sha256", [])
+        except JobError:
+            changed = True
         write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": reason,
-                                    "exit_code": code, "ended_at": iso()})
+                                    "exit_code": code, "ended_at": iso(), "inputs_changed_during_run": changed})
         return 0 if code == 0 else 1
     finally:
         if lock and got:
@@ -497,13 +633,7 @@ def resume(state: State, jid: str, launcher: str = "systemd", run=subprocess.run
         raise JobError("そのジョブは正常に終わっている（再開しない）")
     if running(rec):
         raise JobError("そのジョブは動いている（重複を拒否）", 3)
-    now_in = []
-    for p in spec["inputs"]:
-        try:
-            with open(p, "rb") as f:
-                now_in.append(hashlib.sha256(f.read()).hexdigest())
-        except OSError:
-            raise JobError("入力のファイルを読めない") from None
+    now_in = _input_hashes(spec["inputs"])
     if now_in != spec.get("inputs_sha256", now_in):
         raise JobError("入力のファイルが前の投入から変わった（再開しない。新しいジョブとして run で投入する）", 3)
     if spec.get("snapshot", True):
@@ -521,6 +651,11 @@ def _relaunch(state: State, jid: str, rec: dict, spec: dict, run_cwd: str, launc
     if launcher == "direct" and os.environ.get(DIRECT_ENV) != "1":
         raise JobError("--launcher direct は試験の専用")
     with _flock(state.submit_lock(jid)):
+        rec = read_json(state.rec(jid))            # 鍵の中で読み直す（2 本の resume の競合。C の軽微 1）
+        if rec is None:
+            raise JobError("そのジョブの記録が読めない")
+        if running(rec):
+            raise JobError("そのジョブは動いている（重複を拒否）", 3)
         if launcher == "systemd":
             act = systemd_active(jid, run)
             if act is None:
@@ -534,12 +669,12 @@ def _relaunch(state: State, jid: str, rec: dict, spec: dict, run_cwd: str, launc
         if launcher == "systemd":
             run(["systemctl", "--user", "reset-failed", jid], capture_output=True, text=True)
             p = run(systemd_argv(jid, wrapper, run_cwd, spec["cpu_quota"], spec["mem"], spec["timeout"], spec["threads"],
-                                 dict(os.environ)), capture_output=True, text=True)
+                                 {**os.environ, **(spec.get("run_env") or {})}), capture_output=True, text=True)
             if p.returncode != 0:
                 write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "launch-failed"})
                 raise JobError("systemd-run が失敗した", 1)
             return {"id": jid, "unit": jid, "launched": "systemd", "resumed": True}
-        env = dict(os.environ, **{v: str(spec["threads"]) for v in THREAD_VARS})
+        env = dict(os.environ, **(spec.get("run_env") or {}), **{v: str(spec["threads"]) for v in THREAD_VARS})
         proc = subprocess.Popen(wrapper, cwd=run_cwd, env=env, start_new_session=True)
         st = None
         for _ in range(50):
@@ -578,6 +713,9 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--launcher", choices=["systemd", "direct"], default="systemd")
     r.add_argument("--no-snapshot", action="store_true", help="ソースの写しを作らない（明示。記録に残る）")
     r.add_argument("--snapshot-max", type=int, default=SNAPSHOT_MAX)
+    r.add_argument("--fresh", action="store_true", help="前の実行の写しがあっても作り直す（前の写しは名前を変えて残す）")
+    r.add_argument("--allow-live-source", action="store_true",
+                   help="editable install が作業のツリーを指していても動かす（写しが効かない。記録に残る）")
     r.add_argument("command", nargs=argparse.REMAINDER)
     s = sub.add_parser("stop")
     s.add_argument("--unit")
@@ -599,7 +737,8 @@ def main(argv: list[str] | None = None) -> int:
             if a.threads < 1:
                 raise JobError("--threads は 1 以上")
             res = run_job(st, cmd, os.getcwd(), a.label, a.gpu, a.gpu_wait, a.cpu_quota, a.mem, a.timeout,
-                          a.threads, a.input, a.launcher, snapshot=not a.no_snapshot, snapshot_max=a.snapshot_max)
+                          a.threads, a.input, a.launcher, snapshot=not a.no_snapshot, snapshot_max=a.snapshot_max,
+                          fresh=a.fresh, allow_live_source=a.allow_live_source)
             res.pop("_proc", None)
         elif a.cmd == "stop":
             res = stop(st, a.unit, a.pid)
