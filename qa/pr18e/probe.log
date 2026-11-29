@@ -1,0 +1,12 @@
+== 1. a modification of a large indented JSON (every 10th number changed), token on one changed line
+  80004 lines: exit 1 in 0.1 s
+ 320004 lines: exit 1 in 0.3 s
+== 2. is --timeout honoured?
+1.5e6 added lines (25 MB), --timeout 2: exit 0 after 9.9 s
+one line of  50000 letters, --timeout 2: exit 0 after 2.2 s
+one line of 100000 letters, --timeout 2: exit 0 after 8.8 s
+one line of 200000 letters, --timeout 2: exit 0 after 34.6 s
+== 3. moved / replaced lines
+token replaces a line                        exit 1
+second copy of a token line already there    exit 1
+lines only reordered                         exit 0
