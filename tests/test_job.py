@@ -559,6 +559,9 @@ class Review2Tests(Base):
                     ["taskset", "1", py], []):
             self.assertFalse(jb.interpreters(cmd, self.cwd)[1], cmd)   # 先頭が python の解釈系でなければ未確認
         self.assertTrue(jb.interpreters(["timeout", "60", "python3", "x"], self.cwd)[1])
+        for var in ("PATH=/tmp", "PYTHONPATH=/tmp", "PYTHONHOME=/tmp", "VIRTUAL_ENV=/tmp"):   # 解釈系・経路を変える前置き
+            self.assertFalse(jb.interpreters(["env", var, "python3", "x"], self.cwd)[1], var)
+        self.assertTrue(jb.interpreters(["env", "FOO=1", "python3", "x"], self.cwd)[1])
 
     def test_python_named_script_is_not_executed_at_submit(self):
         # E の判定（PR #42 の Minor 1）：sys.path を聞く（実行する）のは、名前が python・python3・python3.N の物だけ
@@ -617,6 +620,11 @@ class Review2Tests(Base):
         self.assertTrue(os.path.exists(os.path.join(self.st.out(a["id"]), "out.txt")))
         self.assertFalse([n for n in os.listdir(self.st.jobs) if ".prev-" in n])           # 改名の跡が残らない
         self.assertEqual(jb.unit_name("fr", jb.job_key(cmd, self.cwd, [], jb.Source(self.cwd))[0]), a["id"])   # 同じジョブ
+
+    def test_no_snapshot_is_recorded_as_unchecked(self):
+        res = self.run_direct([PY, "-c", "pass"], label="ns")          # --no-snapshot（run_direct の既定）
+        res["_proc"].wait(timeout=10)
+        self.assertIs(self.rec(res["id"])["interpreters_checked_all"], False)
 
     def test_relative_command_missing_in_snapshot_refused(self):
         env = git_repo(self.cwd)

@@ -301,6 +301,7 @@ SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
 WRAPPERS = {"timeout": 1, "nice": 0, "nohup": 0, "stdbuf": 0, "ionice": 0, "time": 0, "exec": 0}   # 飛ばす前置き（位置の引数の数）
 WRAPPER_OPTS = {"timeout": {"-s", "--signal", "-k", "--kill-after"}, "nice": {"-n", "--adjustment"},
                 "ionice": {"-c", "--class", "-n", "--classdata", "-p", "--pid"}, "stdbuf": {"-i", "-o", "-e"}}  # 値を取るオプション
+ENV_CHANGES_INTERP = ("PATH", "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")   # env で前置きすると、確かめた物と違う解釈系・経路になる
 PYTHON_NAME = re.compile(r"^python(3(\.\d+)?)?$")   # sys.path を聞く（実行する）のは、この名前の解釈系だけ
 
 
@@ -329,6 +330,8 @@ def interpreters(argv: list[str], cwd: str) -> tuple[list[str], bool]:
         if base == "env":
             i = 1
             while i < len(rest) and (rest[i].startswith("-") or "=" in rest[i]):
+                if "=" in rest[i] and rest[i].split("=", 1)[0] in ENV_CHANGES_INTERP:
+                    complete = False   # 解釈系の選び方・読み込みの経路を変える（E の判定 PR #45 の Minor 1）
                 if rest[i] in ("-S", "--split-string") and i + 1 < len(rest):
                     rest = ["env"] + words_of(rest[i + 1]) + rest[i + 2:]   # 変数の代入などを、続けて env として読む
                     i = None
@@ -604,7 +607,8 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
             run_cwd = os.path.realpath(cwd)
         os.makedirs(state.out(jid), mode=0o700, exist_ok=True)
         meta["live_source"] = bool(live)
-        meta["interpreters_checked_all"] = checked_all   # False = シェルの文字列などで中を調べきれていない（未確認）
+        # False = シェルの文字列・前置きの変数などで中を調べきれていない、または --no-snapshot で確かめていない（未確認）
+        meta["interpreters_checked_all"] = checked_all and src is not None
         meta["argv_rewritten"] = run_argv != list(argv)
         rewritten = [i for i, (a0, a1) in enumerate(zip(argv, run_argv)) if a0 != a1]
         os.makedirs(os.path.dirname(state.argv(jid)), exist_ok=True)
