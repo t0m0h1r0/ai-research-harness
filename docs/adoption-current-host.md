@@ -30,11 +30,12 @@ forbidden = [
 ## 3. push の前のフック（各セッションが、自分のクローンに 1 回）
 自分のクローン（の中の任意の場所）で、次の 1 行を実行する。worktree は元のクローンと同じフックを使うので、元のクローンで 1 回でよい。
 ```sh
-H="$(git rev-parse --git-common-dir)/hooks/pre-push"; if [ -e "$H" ]; then echo "既に pre-push のフックがある（上書きしない。F に相談）"; else install -m 755 /opt/arh-tool/arh/hooks/pre-push "$H" && echo "入れた"; fi
+H="$(git rev-parse --git-common-dir)/hooks/pre-push"; if [ -n "$(git config --get core.hooksPath)" ]; then echo "core.hooksPath が設定されている（入れてもフックが使われない。F に相談）"; elif [ -e "$H" ]; then echo "既に pre-push のフックがある（上書きしない。F に相談）"; else install -m 755 /opt/arh-tool/arh/hooks/pre-push "$H" && echo "入れた"; fi
 ```
+- **`core.hooksPath` が設定されたクローン**（どの階層の設定でも）では、git は `.git/hooks` のフックを使わず、検査なしで push が通る。1 行はその場合に入れずに止める（E の判定 PR #29 の Minor 1）。F に相談する（設定を外すか、その場所にフックを置くかを決める）。
 - 既にフックがあるクローンは上書きしない（中身を確かめて F に相談）。
 - 以後の `git push` は、検出（終了 1）か検査できない（終了 2）で止まる。**`--no-verify` で通さない。** 誤検出なら、F に知らせて規則か許可の一覧を直す（目で確かめた二進のファイルは `binary_allow` に足す：`docs/verification/leakcheck.md`）。
-- 確かめ方：`git push --dry-run` でフックが動き、`{"mode": "pre-push", … "findings": []}` が出る。
+- 確かめ方：`git push --dry-run` でフックが動き、`{"mode": "pre-push", … "findings": []}` が出る（何も出なければフックが使われていない。`core.hooksPath` を確かめる）。
 - worktree：元のクローンの `.git/hooks` に入れれば、全ての linked worktree からの push にも効く（試験で、worktree からの清潔な push が通り、汚れた push が止まることを確かめた）。
 
 ## 4. 投稿の前（Issue・PR・コメント）
@@ -42,7 +43,11 @@ H="$(git rev-parse --git-common-dir)/hooks/pre-push"; if [ -e "$H" ]; then echo 
 ```sh
 python3 -I /opt/arh-tool/arh/leakcheck.py --local /opt/arh-tool-local/leak-local.toml text 本文.md >/dev/null && gh issue comment <番号> --body-file 本文.md
 ```
-- PR の作成：`… text 本文.md >/dev/null && gh pr create … --body-file 本文.md`。PR の本文の編集・Issue の作成も同じ形。
+- **題名も公開される**ので、Issue・PR の作成と題名の編集では、題名も検査する（標準入力で `text -` に渡す。E の判定 PR #29 の Minor 2）：
+```sh
+LK="python3 -I /opt/arh-tool/arh/leakcheck.py --local /opt/arh-tool-local/leak-local.toml"; T="題名"; printf '%s\n' "$T" | $LK text - >/dev/null && $LK text 本文.md >/dev/null && gh pr create --title "$T" --body-file 本文.md
+```
+  （`printf … | $LK text -` のパイプは入力を渡すだけで、終了の状態は `$LK` のもの。`&&` は `$LK` の終了の状態で止まる）。Issue の作成は `gh issue create --title "$T" --body-file 本文.md`。PR の本文の編集も本文の検査の後に。
 - 検出のときは、出力（場所と規則の名前だけ。値は出ない）を見て本文を直す：`python3 -I /opt/arh-tool/arh/leakcheck.py --local /opt/arh-tool-local/leak-local.toml text 本文.md`。
 
 ## 5. 終了の状態
