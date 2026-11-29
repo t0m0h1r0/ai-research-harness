@@ -107,11 +107,11 @@ def load_forbidden(local: str | None) -> list[str]:
 
 
 def forbidden_rule(values: list[str]) -> Rule | None:
-    """ローカルの禁止の値：大文字と小文字を区別した、語の境界つきの一致。"""
+    """ローカルの禁止の値：大文字と小文字を区別した、**部分の一致**（前後の文字で打ち消されない）。"""
     if not values:
         return None
     alts = "|".join(re.escape(v) for v in sorted(set(values), key=len, reverse=True))
-    return Rule("forbidden-value", re.compile(rf"(?<![A-Za-z0-9_])(?:{alts})(?![A-Za-z0-9_])"))
+    return Rule("forbidden-value", re.compile(alts))
 
 
 def hostname_rule(host: str | None = None) -> Rule | None:
@@ -162,12 +162,12 @@ def scan_files(paths: Iterable[str], rules: list[Rule]) -> list[Finding]:
 
 def _git(args: list[str], cwd: str) -> str:
     try:
-        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, timeout=300)
+        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired):
         raise CheckError("git を実行できない") from None
     if p.returncode != 0:
-        raise CheckError(f"git {args[0]} が失敗した")
-    return p.stdout
+        raise CheckError(f"git {next((a for a in args if not a.startswith('-') and '=' not in a), '')} が失敗した")
+    return p.stdout.decode("utf-8", "replace")  # UTF-8 でない内容も、置き換えて検査する
 
 
 AUTHOR_RULE = "commit-identity"
@@ -219,7 +219,7 @@ def scan_commits(commits: list[str], rules: list[Rule], cwd: str) -> list[Findin
         out += [Finding(f"commit {short}:message:{f.where.rsplit(':', 1)[1]}", f.rule)
                 for f in scan_text(body, rules, "m")]
         diff = _git(["-c", "core.quotePath=false", "show", "--format=", "--unified=0", "--no-color",
-                     "--no-ext-diff", "--no-renames", c], cwd)
+                     "--no-ext-diff", "--no-textconv", "--no-renames", c], cwd)
         cur = "?"
         ln = 0
         in_header = False
@@ -314,12 +314,22 @@ def history(cwd: str, rev: str, max_n: int | None, rules: list[Rule]) -> dict:
 
 # ---------------------------------------------------------------- 入口
 
+class _Parser(argparse.ArgumentParser):
+    """引数の誤りの文に、引数の中身（値を含みうる）を出さない。"""
+
+    def error(self, message):  # noqa: D401
+        sys.stderr.write(json.dumps({"mode": None, "error": "引数の誤り（使い方は --help）"}, ensure_ascii=False) + "\n")
+        raise SystemExit(2)
+
+
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(prog="python3 -m arh.leakcheck")
+    p = _Parser(prog="leakcheck")
     p.add_argument("--local", help=f"禁止の値の一覧（既定 {DEFAULT_LOCAL}）")
     p.add_argument("--rules", default=RULES_PATH, help=argparse.SUPPRESS)
-    p.add_argument("--repo", default=".", help="git のリポジトリ（push・history）")
-    sub = p.add_subparsers(dest="mode", required=True)
+    p.add_argument("--repo", default=".", help="git のリポジトリ（push・pre-push・history）")
+    p.add_argument("--allow-no-local", action="store_true",
+                   help="push・pre-push で、ローカルの禁止の値の一覧が無くても検査を続ける（明示の指定だけ）")
+    sub = p.add_subparsers(dest="mode", required=True, parser_class=_Parser)
     t = sub.add_parser("text")
     t.add_argument("file", nargs="?", default="-")
     fl = sub.add_parser("files")
@@ -330,7 +340,10 @@ def main(argv: list[str] | None = None) -> int:
     hs = sub.add_parser("history")
     hs.add_argument("--rev", default="--remotes")
     hs.add_argument("--max", type=int)
-    a = p.parse_args(argv)
+    try:
+        a = p.parse_args(argv)
+    except SystemExit as e:
+        return int(e.code or 0)
     try:
         return _run(a)
     except CheckError as e:
@@ -350,6 +363,9 @@ def _run(a: argparse.Namespace) -> int:
             rules.append(extra)
     note = (f"ローカルの禁止の値 {len(forbidden)} 件" if forbidden
             else "ローカルの禁止の値の一覧なし（ホストの名前と規則の形だけを検査した）")
+    if not forbidden and a.mode in ("push", "pre-push") and not a.allow_no_local:
+        # 公開の前の関門では、この計算機に固有の値の検査の未実施を「通す」にしない（R-SAFE-1）
+        raise CheckError("ローカルの禁止の値の一覧が無い（--local で指定するか、--allow-no-local で明示して省く）")
     if a.mode == "text":
         if a.file == "-":
             text = sys.stdin.read()
@@ -376,4 +392,6 @@ def _run(a: argparse.Namespace) -> int:
 
 
 if __name__ == "__main__":
+    # 推奨の起動：python3 -I <道具の絶対の場所>/arh/leakcheck.py …
+    # （-I：カレントのディレクトリ・PYTHONPATH を読み込みの経路に入れない。検査される側が道具を差し替えられない）
     sys.exit(main())

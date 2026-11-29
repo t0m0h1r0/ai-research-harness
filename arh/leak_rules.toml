@@ -1,16 +1,27 @@
 # 漏えいの検査の規則（#17、要求仕様 R-SEC-7・8 の 9.1 節）。public：規則の形だけを書く。
 # 禁止の値そのもの（ホスト名・作業の根のパスなど）は、リポジトリの外のローカルの設定に置く（arh/leakcheck.py の説明）。
 # 各規則：name（出力に出す名前）、pattern（Python の正規表現）、allow（一致しても許す正規表現。一致した文字列の全体に当てる）。
+#
+# 境界：秘密・識別子の型は、前後の `_`・英数字で打ち消されない（ファイル名・変数名の中に埋まった値も検出する）。
+# `\b` は `_` を語の一部と数えるので使わない。誤検出は allow で扱う。
 
 schema_version = 1
 
 [[rule]]
 name = "github-token"
-pattern = '\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}'
+pattern = '(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}'
 
 [[rule]]
 name = "anthropic-key"
-pattern = '\bsk-ant-[A-Za-z0-9_-]{10,}'
+pattern = 'sk-ant-[A-Za-z0-9_-]{10,}'
+
+[[rule]]
+name = "aws-access-key"
+pattern = '(?:AKIA|ASIA)[0-9A-Z]{16}'
+
+[[rule]]
+name = "jwt"
+pattern = 'eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}'
 
 [[rule]]
 name = "private-key"
@@ -24,39 +35,40 @@ allow = ['^(?:\d+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com$', '^noreply@gith
 
 [[rule]]
 name = "session-id"
-pattern = '\b(?:session|cse)_[0-9A-Za-z]{16,}\b'
+pattern = '(?:session|cse)_[0-9A-Za-z]{16,}'
 
 [[rule]]
 name = "trigger-id"
-pattern = '\btrig_[0-9A-Za-z]{16,}\b'
+pattern = 'trig_[0-9A-Za-z]{16,}'
 
 [[rule]]
 name = "environment-id"
-pattern = '\benv_[0-9A-Za-z]{16,}\b'
+pattern = 'env_[0-9A-Za-z]{16,}'
 
 [[rule]]
 name = "tool-use-id"
-pattern = '\btoolu_[0-9A-Za-z]{16,}\b'
+pattern = 'toolu_[0-9A-Za-z]{16,}'
 
 [[rule]]
 name = "uuid"
-pattern = '\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b'
+pattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 # 例の値（全て 0）だけを許す
 allow = ['^0{8}-0{4}-0{4}-0{4}-0{12}$']
 
 [[rule]]
 name = "ipv4"
-pattern = '\b(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}\b'
+pattern = '(?<![\d.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?!\d)(?!\.\d)'
 # 文書用（RFC 5737）・ループバック・0.0.0.0 だけを許す
 allow = ['^192\.0\.2\.\d+$', '^198\.51\.100\.\d+$', '^203\.0\.113\.\d+$', '^127\.0\.0\.1$', '^0\.0\.0\.0$']
 
 [[rule]]
 name = "home-path"
-pattern = '(?<![\w.-])/(?:root|home/[A-Za-z0-9._-]+)(?=/|\b)'
+# 英数字・`.` の直後に来るホームの形は、別のパスの一部として除く。`_`・`-` の直後は検出する
+pattern = '(?<![A-Za-z0-9.])/(?:root|home/[A-Za-z0-9._-]+)(?![A-Za-z0-9])'
 
 [[rule]]
 name = "pid"
-pattern = '\b(?:pid|PID)\s*[=:：#]?\s*\d{3,7}\b'
+pattern = '(?<![A-Za-z])(?:pid|PID)\s*[=:：#]?\s*\d{3,7}(?!\d)'
 
 [[rule]]
 name = "transcript-line"

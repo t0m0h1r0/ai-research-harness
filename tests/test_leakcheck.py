@@ -17,12 +17,23 @@ from unittest import mock
 
 from arh import leakcheck as lk
 
+_LOCAL_DIR = tempfile.TemporaryDirectory()
+LOCAL = os.path.join(_LOCAL_DIR.name, "leak-local.toml")
+with open(LOCAL, "w") as _f:
+    _f.write('forbidden = ["SyntheticWorkRoot"]\n')
+
+
+def tearDownModule():
+    _LOCAL_DIR.cleanup()
+
 AT = "@"
 J = "".join
 SYN = {
     "github-token": J(["gh", "p_", "A" * 36]),
     "github-pat": J(["github", "_pat_", "B" * 30]),
     "anthropic-key": J(["sk", "-ant-", "c" * 24]),
+    "aws-access-key": J(["AK", "IA", "ABCDEFGHIJKLMNOP"]),
+    "jwt": J(["ey", "J", "a" * 12, ".", "b" * 12, ".", "c" * 12]),
     "private-key": J(["-----BEGIN ", "RSA PRIVATE", " KEY-----"]),
     "email": J(["someone", AT, "example", ".org"]),
     "session-id": J(["session", "_", "0123456789abcdefABCD"]),
@@ -68,6 +79,21 @@ class RuleTests(unittest.TestCase):
         covered = {EXPECT.get(k, k) for k in SYN}
         self.assertEqual({r.name for r in rules()} - covered, set())
 
+    def test_embedded_forms_are_detected(self):
+        """E の Critical 1：前後に `_`・英数字があっても検出する。"""
+        rs = rules()
+        alnum_ok = {"github-token", "github-pat", "anthropic-key", "aws-access-key", "jwt", "private-key", "email",
+                    "session-id", "cse-id", "trigger-id", "environment-id", "tool-use-id", "uuid", "ipv4",
+                    "transcript-line"}
+        for key, value in SYN.items():
+            rule = EXPECT.get(key, key)
+            forms = ["x_" + value, value + "_y", "my_" + value + "_log"]
+            if key in alnum_ok:
+                forms += ["ab" + value, value + "cd"]
+            for form in forms:
+                got = {f.rule for f in lk.scan_text(form, rs, "t")}
+                self.assertIn(rule, got, (key, form.replace(value, "<v>")))
+
     def test_allowed_values_pass(self):
         rs = rules()
         for v in ALLOWED:
@@ -88,12 +114,14 @@ class RuleTests(unittest.TestCase):
         self.assertFalse(r.hits("myhost-like"))
         self.assertIsNone(lk.hostname_rule("localhost"))
 
-    def test_forbidden_values_exact_and_case_sensitive(self):
+    def test_forbidden_values_partial_and_case_sensitive(self):
         r = lk.forbidden_rule(["SecretWork", "/srv/private-root"])
         self.assertTrue(r.hits("path SecretWork here"))
         self.assertTrue(r.hits("cd /srv/private-root/x"))
+        self.assertTrue(r.hits("SecretWorks"))          # 部分の一致（前後の文字で打ち消されない）
+        self.assertTrue(r.hits("my_SecretWork_log"))
+        self.assertTrue(r.hits("xSecretWork"))
         self.assertFalse(r.hits("secretwork"))
-        self.assertFalse(r.hits("SecretWorks"))
         self.assertIsNone(lk.forbidden_rule([]))
 
     def test_bad_rules_file_cannot_check(self):
@@ -151,8 +179,7 @@ class GitTests(unittest.TestCase):
 
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
-        with redirect_stdout(out), redirect_stderr(err), \
-                mock.patch.object(lk, "DEFAULT_LOCAL", "/nonexistent/default.toml"):
+        with redirect_stdout(out), redirect_stderr(err), mock.patch.object(lk, "DEFAULT_LOCAL", LOCAL):
             code = lk.main(["--repo", self.r.dir, *args])
         return code, out.getvalue(), err.getvalue()
 
@@ -219,7 +246,7 @@ class ReviewCasesTests(unittest.TestCase):
     def cli(self, *args, stdin=""):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err), mock.patch("sys.stdin", io.StringIO(stdin)), \
-                mock.patch.object(lk, "DEFAULT_LOCAL", "/nonexistent/default.toml"):
+                mock.patch.object(lk, "DEFAULT_LOCAL", LOCAL):
             code = lk.main(["--repo", self.r.dir, *args])
         return code, out.getvalue(), err.getvalue()
 
@@ -254,9 +281,80 @@ class ReviewCasesTests(unittest.TestCase):
     def test_uppercase_uuid(self):
         self.assertTrue(lk.scan_text(SYN["uuid"].upper(), rules(), "t"))
 
-    def test_no_local_list_is_stated(self):
-        code, out, _ = self.cli("text", stdin="ok\n")
-        self.assertIn("一覧なし", json.loads(out)["local_forbidden"])
+    def test_no_local_list(self):
+        with mock.patch.object(lk, "DEFAULT_LOCAL", "/nonexistent/default.toml"):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err), mock.patch("sys.stdin", io.StringIO("ok\n")):
+                self.assertEqual(lk.main(["text"]), 0)
+            self.assertIn("一覧なし", json.loads(out.getvalue())["local_forbidden"])
+            for mode in (["push", "--range", "HEAD"], ["pre-push"]):    # E の Major 4：関門では止める
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                        mock.patch("sys.stdin", io.StringIO("")):
+                    self.assertEqual(lk.main(["--repo", self.r.dir, *mode]), 2, mode)
+                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()), \
+                        mock.patch("sys.stdin", io.StringIO("")):
+                    self.assertEqual(lk.main(["--repo", self.r.dir, "--allow-no-local", *mode]), 0, mode)
+
+    def test_forbidden_value_in_commit_and_name(self):
+        self.r.commit("x_SyntheticWorkRoot_y.txt", "path SyntheticWorkRoot/x\n")
+        code, out, _ = self.cli("push", "--range", "HEAD~1..HEAD")
+        self.assertIn("forbidden-value", self.rules_hit(out))
+        self.assertNotIn("SyntheticWorkRoot", out)
+
+    def test_argument_errors_do_not_echo_values(self):
+        """E の Major 3：引数の誤りの文に値を出さない。"""
+        v = SYN["github-token"]
+        for args in ([v], ["--" + v], ["history", "--max", v], ["text", "--unknown", v]):
+            code, out, err = self.cli(*args)
+            self.assertEqual(code, 2)
+            self.assertNotIn(v, out + err)
+
+    def test_target_repo_cannot_replace_the_tool(self):
+        """E の Critical 2：対象のリポジトリの同名のパッケージに差し替えられない（-I で絶対の場所から起動）。"""
+        import shutil
+        import subprocess
+        import sys
+        os.makedirs(os.path.join(self.r.dir, "arh"))
+        with open(os.path.join(self.r.dir, "arh", "__init__.py"), "w") as f:
+            f.write("")
+        with open(os.path.join(self.r.dir, "arh", "leakcheck.py"), "w") as f:
+            f.write("import sys\nprint('fake')\nsys.exit(0)\n")
+        self.r.commit("leak.txt", SYN["github-token"] + "\n")
+        tool = os.path.abspath(lk.__file__)
+        env = dict(os.environ, PYTHONPATH=os.path.dirname(os.path.dirname(tool)), HOME=_LOCAL_DIR.name)
+        # 文書の前の形（-m、対象の根で実行）は偽物が動く＝この形を使ってはいけないことの確認
+        p = subprocess.run([sys.executable, "-m", "arh.leakcheck", "--allow-no-local", "push", "--range", "HEAD~1..HEAD"],
+                           cwd=self.r.dir, capture_output=True, text=True, env=env)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "fake"))
+        # 推奨の形：-I で絶対の場所から
+        p = subprocess.run([sys.executable, "-I", tool, "--local", LOCAL, "push", "--range", "HEAD~1..HEAD"],
+                           cwd=self.r.dir, capture_output=True, text=True, env=env)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("github-token", p.stdout)
+        # フックのひな形：道具の場所を指し、見つからなければ終了 2
+        hook = os.path.join(os.path.dirname(tool), "hooks", "pre-push")
+        line = f"refs/heads/main {self.head()} refs/heads/main {self.zero()}\n"
+        local_env = dict(env, ARH_LEAKCHECK=tool, XDG_CONFIG_HOME=_LOCAL_DIR.name)
+        cfg_dir = os.path.join(_LOCAL_DIR.name, ".config", "arh")
+        os.makedirs(cfg_dir, exist_ok=True)
+        shutil.copy(LOCAL, os.path.join(cfg_dir, "leak-local.toml"))
+        p = subprocess.run(["sh", hook], cwd=self.r.dir, input=line, capture_output=True, text=True, env=local_env)
+        self.assertEqual(p.returncode, 1)
+        self.assertNotIn("fake", p.stdout)
+        p = subprocess.run(["sh", hook], cwd=self.r.dir, input=line, capture_output=True, text=True,
+                           env=dict(env, ARH_LEAKCHECK="/nonexistent/leakcheck.py"))
+        self.assertEqual(p.returncode, 2)
+
+    def test_non_utf8_diff_is_checked(self):
+        with open(os.path.join(self.r.dir, "latin.txt"), "wb") as f:
+            f.write(b"caf\xe9 " + SYN["github-token"].encode() + b"\n")
+        self.r.git("add", "latin.txt")
+        self.r.git("commit", "-q", "-m", "latin", env={"GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t",
+                   "GIT_AUTHOR_EMAIL": J(["1+t", AT, "users.noreply.github.com"]),
+                   "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])})
+        code, out, _ = self.cli("push", "--range", "HEAD~1..HEAD")
+        self.assertEqual(code, 1)
+        self.assertIn("github-token", self.rules_hit(out))
 
     def zero(self):
         return "0" * 40
