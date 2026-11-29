@@ -1,0 +1,2 @@
+holder that stays (flock <lock> cmd) unit started  0 times in 52 cycles (body exit -), claude calls 0 | last judge: running | notices about a: 2
+shell form (exec 9<; flock -n 9)   unit started 52 times in 52 cycles (body exit [75]), claude calls 0 | last judge: queue-changed | notices about a: 0

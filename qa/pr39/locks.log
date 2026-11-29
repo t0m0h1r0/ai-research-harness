@@ -1,0 +1,5 @@
+held by a process that stays (python flock)                        lock_held=True  | a real attempt finds it held: True
+flock(1) wrapping a command:  flock <lock> sleep                   lock_held=True  | a real attempt finds it held: True
+the shell form:  exec 9<lock; flock -n 9; <long command>           lock_held=False | a real attempt finds it held: True
+locked by a parent that exits, the child keeps the descriptor      lock_held=True  | a real attempt finds it held: True
+pid namespace of this probe is the initial one: False

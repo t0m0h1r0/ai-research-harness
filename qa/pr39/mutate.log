@@ -1,0 +1,9 @@
+SURVIVED role deny: launch tools and skills removed
+SURVIVED role deny: remote MCP server removed
+SURVIVED role deny: schedule skill removed
+SURVIVED initial record compared again
+SURVIVED gpu lock not deployed
+killed   missing role lock not unknown
+SURVIVED non-flock locks counted
+killed   missing dispatch lock not refused
+SURVIVED (control: no-op, must survive)
