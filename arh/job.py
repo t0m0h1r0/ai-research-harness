@@ -297,6 +297,40 @@ class Source:
         return n
 
 
+SHELLS = ("sh", "bash", "dash", "zsh", "ksh")
+
+
+def interpreters(argv: list[str], cwd: str) -> list[str]:
+    """調べる解釈系の候補（絶対のパス、または PATH で引く名前）。`env …` と `sh -c "…"` を経る呼び方の中も見る
+    （E の判定 PR #32 の Minor）。シェルの文字列は語に分け、名前が python で始まる語を全て候補にする（安全側）。"""
+    import shlex
+
+    def norm(a: str) -> str:
+        return os.path.abspath(os.path.join(cwd, a)) if ("/" in a and not os.path.isabs(a)) else a
+
+    out: list[str] = []
+    rest = list(argv)
+    while rest:
+        base = os.path.basename(rest[0])
+        if base == "env":
+            i = 1
+            while i < len(rest) and (rest[i].startswith("-") or "=" in rest[i]):
+                i += 2 if rest[i] in ("-u", "--unset", "-C", "--chdir", "-S", "--split-string") else 1
+            rest = rest[i:]
+            continue
+        if base in SHELLS and "-c" in rest[1:]:
+            i = rest.index("-c")
+            try:
+                words = shlex.split(rest[i + 1]) if i + 1 < len(rest) else []
+            except ValueError:
+                words = rest[i + 1].split() if i + 1 < len(rest) else []
+            out += [norm(w) for w in words if os.path.basename(w).startswith("python")]
+            break
+        out.append(norm(rest[0]))
+        break
+    return out
+
+
 def venv_of(exe: str, env: dict | None = None) -> str | None:
     """解釈系（絶対のパス、または PATH で引ける名前）の仮想環境の場所（pyvenv.cfg のある所）。無ければ None。"""
     if not exe:
@@ -478,7 +512,7 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
     # 解釈系（argv[0]）は環境であってソースでない：相対のパスは作業の場所から解いて調べる（C の軽微。cwd="/" で黙って空にならない）
     a0 = argv[0]
     abs0 = os.path.abspath(os.path.join(cwd, a0)) if ("/" in a0 and not os.path.isabs(a0)) else a0
-    live = src.editable_installs(env, [abs0] + list(argv[1:])) if src else 0
+    live = sum(src.editable_installs(env, [c]) for c in interpreters(argv, cwd)) if src else 0
     if live and not allow_live_source:
         raise JobError("仮想環境の editable install が作業のツリーを指している（写しでなく作業のツリーのコードが動く）。"
                        "そのまま動かすなら --allow-live-source を明示（記録に残る）")
@@ -499,27 +533,39 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
         run_argv, run_env = list(argv), {}
         if src is not None:
             dest = state.src(jid)
+            renamed: list[tuple[str, str]] = []
             if os.path.lexists(dest) and not reuse_src:
                 # 前の実行の写しには結果・途中の保存がありうる：黙って消さない（C の重要 1・E の Major 1）
                 if not fresh:
                     raise JobError("前の実行の写しがある（結果・途中の保存を含みうる）。続けるなら resume、"
                                    "作り直すなら --fresh（前の写しは名前を変えて残す）", 3)
                 stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
-                os.rename(dest, f"{dest}.prev-{stamp}")
-                if os.path.lexists(state.out(jid)):   # 出力の場所も名前を変えて残す（E の判定 PR #32 の Minor）
-                    os.rename(state.out(jid), f"{state.out(jid)}.prev-{stamp}")
-            run_cwd = os.path.join(dest, src.rel) if reuse_src and os.path.isdir(dest) else src.make(dest)
-            # 作業のツリーを指す PYTHONPATH・コマンドの絶対のパスは写しに置き換える（C の重要 2）
-            if env.get("PYTHONPATH"):
-                run_env["PYTHONPATH"] = os.pathsep.join(src.to_snapshot(x, dest) if x and src.under_top(x) else x
-                                                        for x in env["PYTHONPATH"].split(os.pathsep))
-            run_argv = [src.to_snapshot(a, dest) if os.path.isabs(a) and src.under_top(a) else a for a in argv]
-            if venv_of(abs0, env):
-                run_argv[0] = abs0      # 仮想環境の解釈系は元の場所のまま（作業のツリーの中の .venv は無視され、写しに無い）
-            elif "/" in a0 and not os.path.exists(run_argv[0] if os.path.isabs(run_argv[0])
-                                                  else os.path.join(run_cwd, run_argv[0])):
-                shutil.rmtree(dest, ignore_errors=True)
-                raise JobError("コマンドの実行の物が写しに無い（無視されたファイルなど）。仮想環境の解釈系なら pyvenv.cfg の場所を確かめる")
+                for old in (dest, state.out(jid)):   # 出力の場所も名前を変えて残す（E の判定 PR #32 の Minor）
+                    if os.path.lexists(old):
+                        os.rename(old, f"{old}.prev-{stamp}")
+                        renamed.append((old, f"{old}.prev-{stamp}"))
+            try:
+                run_cwd = os.path.join(dest, src.rel) if reuse_src and os.path.isdir(dest) else src.make(dest)
+                # 作業のツリーを指す PYTHONPATH・コマンドの絶対のパスは写しに置き換える（C の重要 2）
+                if env.get("PYTHONPATH"):
+                    run_env["PYTHONPATH"] = os.pathsep.join(src.to_snapshot(x, dest) if x and src.under_top(x) else x
+                                                            for x in env["PYTHONPATH"].split(os.pathsep))
+                run_argv = [src.to_snapshot(a, dest) if os.path.isabs(a) and src.under_top(a) else a for a in argv]
+                if venv_of(abs0, env):
+                    run_argv[0] = abs0      # 仮想環境の解釈系は元の場所のまま（作業のツリーの中の .venv は無視され、写しに無い）
+                elif "/" in a0 and not os.path.exists(run_argv[0] if os.path.isabs(run_argv[0])
+                                                      else os.path.join(run_cwd, run_argv[0])):
+                    shutil.rmtree(dest, ignore_errors=True)
+                    raise JobError("コマンドの実行の物が写しに無い（無視されたファイルなど）。仮想環境の解釈系なら pyvenv.cfg の場所を確かめる")
+            except JobError:
+                # --fresh の途中で拒んだ：作りかけの写しを消し、前の写しと出力を元の名前に戻す（E の判定 PR #32 の Minor）
+                if renamed:
+                    if os.path.lexists(dest):
+                        shutil.rmtree(dest, ignore_errors=True)
+                    for old, moved in renamed:
+                        if not os.path.lexists(old):
+                            os.rename(moved, old)
+                raise
         else:
             run_cwd = os.path.realpath(cwd)
         os.makedirs(state.out(jid), mode=0o700, exist_ok=True)

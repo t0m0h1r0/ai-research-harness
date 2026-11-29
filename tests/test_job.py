@@ -520,6 +520,53 @@ class Review2Tests(Base):
                 jb.run_job(self.st, [os.path.join(self.cwd, ".venv", "bin", "python"), "c.py"], self.cwd,
                            label="ve", launcher="direct")
 
+    def editable_venv(self):
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "c.py"), "print('ok')\n")
+        commit_all(self.cwd, env)
+        venv = os.path.join(self.tmp.name, "venv")
+        write(os.path.join(venv, "pyvenv.cfg"), "home = /usr/bin\n")
+        os.makedirs(os.path.join(venv, "bin"))
+        os.symlink(PY, os.path.join(venv, "bin", "python"))
+        write(os.path.join(venv, "lib", "python3.13", "site-packages", "__editable__.pkg.pth"),
+              os.path.realpath(self.cwd) + "\n")
+        return os.path.join(venv, "bin", "python")
+
+    def test_editable_detected_through_env_and_shell(self):
+        # E の判定（PR #32、7fd7448 の Minor）：env・sh -c を経る呼び方の中の解釈系も調べる
+        py = self.editable_venv()
+        for k, cmd in enumerate((["env", "FOO=1", "-u", "BAR", py, "c.py"], ["sh", "-c", f"cd . && {py} c.py"],
+                                 ["bash", "-c", f"exec {py} c.py"])):
+            with self.subTest(cmd=cmd[0]), mock.patch.dict(os.environ, {"VIRTUAL_ENV": ""}):
+                with self.assertRaises(jb.JobError):
+                    jb.run_job(self.st, cmd, self.cwd, label=f"w{k}", launcher="direct")
+        self.assertEqual(jb.interpreters(["env", "A=1", "python3", "x"], self.cwd), ["python3"])
+        self.assertEqual(jb.interpreters(["sh", "-c", "echo hi"], self.cwd), [])
+
+    def test_fresh_refused_midway_restores_previous(self):
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "s.txt"), "v1\n")
+        commit_all(self.cwd, env)
+        write(os.path.join(self.cwd, "u.txt"), "u1")                # 1 回目の前から置く（同じジョブにする）
+        cmd = ["sh", "-c", 'echo r > result.txt; echo o > "$ARH_JOB_OUTPUT/out.txt"']
+        a = jb.run_job(self.st, cmd, self.cwd, label="fr", launcher="direct")
+        self.procs.append(a["_proc"])
+        a["_proc"].wait(timeout=10)
+        real = jb.shutil.copy2
+
+        def copy2(src, dst, **k):                                   # 写す間に未追跡のファイルが変わる → 拒む
+            r = real(src, dst, **k)
+            with open(dst, "w") as f:
+                f.write("u2")
+            return r
+        with mock.patch.object(jb.shutil, "copy2", copy2):
+            with self.assertRaises(jb.JobError):
+                jb.run_job(self.st, cmd, self.cwd, label="fr", launcher="direct", fresh=True)
+        self.assertTrue(os.path.exists(os.path.join(self.st.src(a["id"]), "result.txt")))   # 元の名前に戻る
+        self.assertTrue(os.path.exists(os.path.join(self.st.out(a["id"]), "out.txt")))
+        self.assertFalse([n for n in os.listdir(self.st.jobs) if ".prev-" in n])           # 改名の跡が残らない
+        self.assertEqual(jb.unit_name("fr", jb.job_key(cmd, self.cwd, [], jb.Source(self.cwd))[0]), a["id"])   # 同じジョブ
+
     def test_relative_command_missing_in_snapshot_refused(self):
         env = git_repo(self.cwd)
         write(os.path.join(self.cwd, ".gitignore"), "tools/\n")
