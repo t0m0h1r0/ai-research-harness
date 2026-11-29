@@ -2,6 +2,7 @@
 
   python3 -m arh config-check <profile.toml> [--local local.toml]
   python3 -m arh doctor [--profile <profile.toml>] [--local …] [--json] [--offline]
+  python3 -m arh deploy --profile <profile.toml> [--local …] --prefix <dir> [--dry-run]
   python3 -m arh sessions [--claude-home DIR] [--roles a,b] [--map FILE]
                           [--include-ids] [--output FILE] [--now ISO]
 
@@ -20,7 +21,7 @@ import os
 import sys
 import time
 
-from . import config, doctor, sessionstate
+from . import config, deploy, doctor, sessionstate
 
 
 def _duration(text: str) -> float | None:
@@ -116,6 +117,18 @@ def cmd_doctor(a: argparse.Namespace) -> int:
     return 0 if summ["ok"] else 1
 
 
+def cmd_deploy(a: argparse.Namespace) -> int:
+    try:
+        rep = deploy.deploy(a.profile, a.local, os.path.abspath(a.prefix), dry_run=a.dry_run,
+                            claude_home=a.claude_home, run_doctor=not a.skip_doctor)
+        code = 0
+    except deploy.DeployError as e:
+        rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": e.step, "problems": e.problems}
+        code = 1
+    print(json.dumps(rep, ensure_ascii=False, indent=2))
+    return code
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="arh")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -141,6 +154,14 @@ def main(argv: list[str] | None = None) -> int:
     dr.add_argument("--json", action="store_true")
     dr.add_argument("--offline", action="store_true", help="GitHub への問い合わせをしない")
     dr.set_defaults(func=cmd_doctor)
+    dp = sub.add_parser("deploy", help="展開（今は --prefix の下だけ。管理者の権限の段は無い）")
+    dp.add_argument("--profile", required=True)
+    dp.add_argument("--local")
+    dp.add_argument("--prefix", required=True, help="展開先の親（試験用の一時のディレクトリ）")
+    dp.add_argument("--dry-run", action="store_true", help="検査と計画だけ（何も書かない）")
+    dp.add_argument("--skip-doctor", action="store_true", help="前提の検査を省く（試験用）")
+    dp.add_argument("--claude-home", default="~/.claude")
+    dp.set_defaults(func=cmd_deploy)
     a = p.parse_args(argv)
     try:
         return a.func(a)
