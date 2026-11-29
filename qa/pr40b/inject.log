@@ -1,0 +1,14 @@
+== no change
+   tests: Ran 12 tests in 0.417s OK | commands that reached the real programs' paths: 0
+== run_admin guard removed
+   tests: Ran 12 tests in 0.435s FAILED (failures=1) | commands that reached the real programs' paths: 0
+== both guards removed
+   tests: Ran 12 tests in 0.420s FAILED (failures=1) | commands that reached the real programs' paths: 0
+== both guards removed + a test that forgets the fake
+   tests: Ran 13 tests in 0.444s FAILED (failures=2) | commands that reached the real programs' paths: 0
+== default runner bound at class definition again (form before cf812b3)
+   tests: Ran 12 tests in 0.417s FAILED (failures=1) | commands that reached the real programs' paths: 1
+     REAL-COMMAND-REACHED /usr/sbin/useradd should-not-run
+== the net of setUpModule not started
+   tests: Ran 12 tests in 0.427s FAILED (failures=1) | commands that reached the real programs' paths: 1
+     REAL-COMMAND-REACHED /usr/sbin/useradd should-not-run

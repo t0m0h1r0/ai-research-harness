@@ -1,0 +1,27 @@
+== 1. no local override, deploy under umask 077
+   local.toml mode 644, read by another user: exit 1
+   profile.toml mode 644, read by another user: exit 1
+   ExecStartPre against that layout: exit 0
+== 2. --root that is not /
+   --root '<temp>'     exit 2, commands 0
+   --root '//'         exit 2, commands 0
+   --root '/.'         exit 2, commands 0
+   --root ''           exit 2, commands 0
+== 3. trust stage
+   as it should be                                                trust done   unit placed: True
+   profile.toml owned by another user                             trust failed unit placed: False
+   config dir 0777                                                trust failed unit placed: False
+   tool module owned by another user                              trust failed unit placed: False
+   LINK: tool named through a root-owned link to a writable place trust failed unit placed: False
+   LINK: same, files root-owned, only the parent is another user's trust done   unit placed: True
+   LINK: a module inside the tool is a link to another user's file trust done   unit placed: True
+   LINK: --python is a link inside another user's directory       trust done   unit placed: True
+   LINK: config/profile.toml is a link to another user's file     trust done   unit placed: True
+== 4. existing users
+   uid 0 alias          ok=False commands=0
+   primary group root   ok=False commands=0
+--- exit 0; real commands reached: 0
+== 1b. the same, in a directory every user can traverse (section 1's read failures: the probe's parent directory, not the layout)
+   local.toml mode 644, read by another user: exit 0
+   profile.toml mode 644, read by another user: exit 0
+--- exit 0; real commands reached: 0
