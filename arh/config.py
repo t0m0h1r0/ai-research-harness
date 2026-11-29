@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import tomllib
 from dataclasses import dataclass
@@ -101,7 +102,7 @@ ROLE = {
     "model": F(str, True, _model),
     "effort": F(str, True, _enum(EFFORTS)),
     "fallback": F(str, True, _enum({"none"})),        # 代替のモデルは使わない（R-ORC-7）
-    "workdir": F(str, True),
+    "workdir": F(str, True, _str(re.compile(r"^[a-z0-9][a-z0-9_-]{0,30}$"), "単一の名前（英小文字・数字・_・-）")),
     "memory": F(str, True, _enum({"per-role"})),       # 記憶は役割ごと（R-SEC-2）
     "runtime": F(str, True),                           # 使う実行の環境の名前（[runtimes] のキー）
     "write": F(list, True, _list_of(str)),
@@ -156,6 +157,8 @@ SCHEMA = {
         "python": F(str, True, _str(re.compile(r"^3\.\d+$"), "例 3.13")),
         "claude_code": F(str, True),                   # 版。"unpinned" は検査で「未固定」
         "reference_solver": F(dict, False),
+        "pin_exceptions": F(dict, False, lambda v: None if all(isinstance(x, str) and x.strip() for x in v.values())
+                            else "値は理由の文（空でない文字列）"),   # 未固定を許す項目と理由（R-DEP-5）
     }),
     "runtimes": (True, "map", RUNTIME),
     "secrets": (False, "map", {
@@ -246,6 +249,19 @@ def validate(d: dict, public: bool = True) -> list[str]:
     repos = d["repositories"]
     if d["project"]["rules_repo"] not in repos:
         errors.append("project.rules_repo: repositories に無い")
+    wds = [role["workdir"] for role in d["roles"].values()]
+    if len(set(wds)) != len(wds):
+        errors.append("roles.*.workdir: 役割どうしで同じ作業の場所を指している（役割ごとに分ける）")
+    dep = d["deploy"]
+    norm = {k: os.path.normpath(dep[k]) for k in ("root", "state", "config")}
+    for a in norm:
+        for b in norm:
+            if a < b and (norm[a] == norm[b] or norm[a].startswith(norm[b].rstrip("/") + "/")
+                          or norm[b].startswith(norm[a].rstrip("/") + "/")):
+                errors.append(f"deploy.{a}・deploy.{b}: 同じか、一方が他方を含む（分ける）")
+    for k, v in norm.items():
+        if not os.path.isabs(dep[k]) or ".." in dep[k].split("/"):
+            errors.append(f"deploy.{k}: 絶対パスで、.. を含まない形にする")
     for r in d["roles"]:
         if not ROLE_KEY.match(r):
             errors.append(f"roles.{r}: 役割のキーは英小文字 1 字")

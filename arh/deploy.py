@@ -1,0 +1,459 @@
+"""デプロイの単一の入口（#14、R-DEP-10）。今の段階は --prefix の下への展開だけ（管理者の権限の段は作らない）。
+
+全ての段（stages）を順に報告する：preflight → dependencies → os-users → repositories → layout → auth →
+scheduling → verification → start。**未実装の段は status=not-implemented と出し、黙って飛ばさない。**
+動作の確認（verification、R-DEP-9）は (a)〜(f) を PASS・FAIL・MISSING・NOT RUN で記録し、
+全てが PASS のときだけ研究を開始できる（R-DEP-6）。今の版では研究を開始しない（start は未実装）。
+
+以下は layout の段の中の手順（steps）：
+
+段（R-DEP-1 の一部）
+  1 preflight  前提の検査（arh doctor）。FAIL・UNKNOWN があれば止める（R-DEP-6）
+  2 prefix     展開先の検査：既存の作業の場所（生きているセッションの作業の場所、~/.claude、ホーム）と重ならない（R-DEP-8）
+  3 plan       作る物の一覧（ディレクトリと、設定から生成するファイル）
+  4 inspect    全ての物を、書く前に検査する：無い → 作る／同じ → 何もしない／違う → 衝突
+               衝突が 1 つでもあれば、何も書かずに止めて報告する（R-DEP-2・3）
+  5 apply      作るだけ（既存の物を上書き・削除しない）。ファイルは一時の名前に書いてから置き換える
+  6 verify     もう一度検査して、全てが「同じ」であること
+途中で止まった後の再実行は、4 の検査で、作り終えた物が「同じ」になるので、続きから完了する（R-DEP-4）。
+
+まだ作らない段：OS の利用者の作成、リポジトリの取得、実行の環境、systemd の登録、研究の開始（#9 の後の別の Issue）。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import stat
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from . import config as _config
+from . import doctor as _doctor
+from . import sessionstate as _ss
+
+CREATE, SAME, CONFLICT = "create", "same", "conflict"
+
+# 役割の Claude Code の設定に入れる拒否の規則（要求仕様 R-JOB-3：名前の一致による停止を使わない）
+DENY_BASH = ["Bash(pkill:*)", "Bash(killall:*)"]
+
+
+@dataclass(frozen=True)
+class Item:
+    kind: str            # "dir" か "file"
+    path: str            # 展開先の絶対パス
+    mode: int
+    content: bytes | None = None
+    note: str = ""
+
+
+class DeployError(Exception):
+    def __init__(self, step: str, problems: list[str]):
+        super().__init__(f"{step}: " + "；".join(problems))
+        self.step, self.problems = step, problems
+
+
+# ---------------------------------------------------------------- 2 展開先
+
+def _real(p: str) -> str:
+    return os.path.realpath(os.path.expanduser(p))
+
+
+def _overlaps(a: str, b: str) -> bool:
+    a, b = _real(a), _real(b)
+    return a == b or a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/")
+
+
+def check_prefix(prefix: str, claude_home: str = "~/.claude", home: str = "~") -> list[str]:
+    """展開先が、既存の作業の場所と重ならないか。問題の一覧（空なら良い）。"""
+    problems = []
+    if not os.path.isabs(prefix):
+        problems.append("--prefix は絶対パスにする")
+        return problems
+    rp = _real(prefix)
+    if rp == "/":
+        problems.append("--prefix に / は使えない")
+    protected = [("~/.claude（会話の履歴・記憶）", claude_home)]
+    entries, errors = _ss.load_registry(_real(claude_home))
+
+    def alive(e):
+        try:
+            return _ss.entry_alive(e)
+        except (OverflowError, ValueError):   # 巨大な pid など（E の Minor 3）
+            return None
+    if os.path.isdir(_real(claude_home)) and os.path.isdir(os.path.join(_real(claude_home), "sessions")):
+        unknown = [e for e in entries if e.pid is None or alive(e) is None]
+        if errors or unknown:
+            problems.append(f"セッションの登録を確かめられない（読めない {len(errors)} 個、生存が不明 {len(unknown)} 個）。"
+                            "生きている作業の場所と重ならないことを確かめられないので止める")
+    for e in entries:
+        if alive(e) is True:
+            if not e.cwd:
+                problems.append("作業の場所の分からない生きているセッションがある（重ならないことを確かめられないので止める）")
+                continue
+            protected.append(("生きているセッションの作業の場所", e.cwd))
+    for label, p in protected:
+        if _overlaps(rp, p):
+            problems.append(f"{label}と重なる")
+    if _real(home) == rp or _real(home).startswith(rp.rstrip("/") + "/"):
+        problems.append("ホームディレクトリを含む")
+    return sorted(set(problems))
+
+
+# ---------------------------------------------------------------- 3 計画
+
+def under(prefix: str, abs_path: str) -> str:
+    return os.path.join(prefix, abs_path.lstrip("/"))
+
+
+def role_settings(role: dict) -> dict[str, Any]:
+    """役割の Claude Code の設定（--settings で渡す）。代替のモデルは入れない（R-ORC-7）。
+    許可の一覧（allow）と推論の設定（--effort）は、役割の起動（M2）で渡す。ここは文書にある鍵（model・permissions）だけ。"""
+    return {
+        "model": role["model"],
+        "permissions": {"deny": list(DENY_BASH)},
+    }
+
+
+def _json_bytes(d: Any) -> bytes:
+    return (json.dumps(d, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def plan(cfg: dict, prefix: str, profile_path: str, local_path: str | None) -> list[Item]:
+    dep = cfg["deploy"]
+    conf = under(prefix, dep["config"])
+    root = under(prefix, dep["root"])
+    state = under(prefix, dep["state"])
+    items: list[Item] = [
+        Item("dir", conf, 0o755),
+        Item("dir", os.path.join(conf, "roles"), 0o755),
+        Item("dir", os.path.join(conf, "secrets"), 0o750, note="認証情報は運用者が置く（ここでは作らない）"),
+        Item("dir", root, 0o755),
+        Item("dir", state, 0o755),
+        Item("dir", os.path.join(state, "locks"), 0o775),
+    ]
+    with open(profile_path, "rb") as f:
+        items.append(Item("file", os.path.join(conf, "profile.toml"), 0o644, f.read(), "プロファイルの写し"))
+    if local_path:
+        with open(local_path, "rb") as f:
+            items.append(Item("file", os.path.join(conf, "local.toml"), 0o640, f.read(), "ローカルの上書きの写し"))
+    items.append(Item("file", os.path.join(conf, "project.json"), 0o644, _json_bytes(cfg), "検証済みの設定"))
+    for r in sorted(cfg["roles"]):
+        role = cfg["roles"][r]
+        items += [
+            Item("dir", os.path.join(conf, "roles", r), 0o755),
+            Item("file", os.path.join(conf, "roles", r, "settings.json"), 0o644, _json_bytes(role_settings(role)),
+                 "役割の Claude Code の設定"),
+            Item("dir", os.path.join(root, role["workdir"]), 0o700, note="役割の作業の場所"),
+            # 役割の利用者のホーム（自動の記憶・会話の履歴の場所）。実際の配置では OS の利用者のホーム
+            Item("dir", os.path.join(prefix, "home", f"arh-{r}"), 0o700, note="役割の記憶の場所の親"),
+            Item("dir", os.path.join(prefix, "home", f"arh-{r}", ".claude"), 0o700),
+            Item("dir", os.path.join(state, r), 0o700),
+        ]
+    # 途中の親も計画に入れて権限を固定する（umask に依らない。E の Minor 1）
+    planned = {it.path for it in items}
+    parents: list[Item] = []
+    for it in list(items):
+        p = os.path.dirname(it.path)
+        chain = []
+        while p.startswith(prefix.rstrip("/") + "/") and p not in planned:
+            chain.append(p)
+            planned.add(p)
+            p = os.path.dirname(p)
+        parents += [Item("dir", q, 0o755, note="途中の親") for q in reversed(chain)]
+    items = sorted(parents + items, key=lambda it: it.path.count("/"))
+    return items
+
+
+def plan_conflicts(items: list[Item], prefix: str) -> list[str]:
+    """計画の中の重複と、役割の場所どうしの包含（E の M1）。書く前に止める。"""
+    out = []
+    seen: dict[str, Item] = {}
+    for it in items:
+        n = os.path.normpath(it.path)
+        if not n.startswith(prefix.rstrip("/") + "/"):
+            out.append(f"{os.path.relpath(n, prefix)}：展開先の外を指す")
+        if n in seen:
+            out.append(f"{os.path.relpath(n, prefix)}：計画の中で、同じ場所を 2 回作る（役割の場所の重複など）")
+        seen[n] = it
+    role_dirs = [os.path.normpath(it.path) for it in items if it.note == "役割の作業の場所"]
+    for a in role_dirs:
+        for b in role_dirs:
+            if a != b and a.startswith(b + "/"):
+                out.append(f"{os.path.relpath(a, prefix)}：ほかの役割の作業の場所の中にある")
+    return sorted(set(out))
+
+
+# ---------------------------------------------------------------- 4〜6
+
+def link_in_path(prefix: str, path: str) -> str | None:
+    """prefix から path までの途中の要素（path 自身を含む）に、シンボリックリンクがあればその相対のパス。"""
+    rel = os.path.relpath(path, prefix)
+    if rel.startswith(".."):
+        return rel
+    cur = prefix
+    if os.path.islink(cur):
+        return "."
+    for part in rel.split(os.sep):
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return os.path.relpath(cur, prefix)
+        if not os.path.exists(cur):
+            return None
+    return None
+
+
+def inspect(it: Item, prefix: str | None = None) -> tuple[str, str]:
+    if prefix is not None:
+        bad = link_in_path(prefix, os.path.dirname(it.path))
+        if bad is not None:
+            return CONFLICT, f"途中の要素がシンボリックリンク（{bad}。たどらない）"
+    try:
+        st = os.lstat(it.path)
+    except FileNotFoundError:
+        return CREATE, ""
+    except OSError as e:
+        return CONFLICT, f"検査できない（{type(e).__name__}）"
+    if stat.S_ISLNK(st.st_mode):
+        return CONFLICT, "シンボリックリンクがある（たどらない）"
+    if it.kind == "dir":
+        if not stat.S_ISDIR(st.st_mode):
+            return CONFLICT, "ディレクトリでない物がある"
+        if stat.S_IMODE(st.st_mode) != it.mode:
+            return CONFLICT, f"権限が違う（{oct(stat.S_IMODE(st.st_mode))}、期待 {oct(it.mode)}）"
+        return SAME, ""
+    if not stat.S_ISREG(st.st_mode):
+        return CONFLICT, "通常のファイルでない物がある"
+    with open(it.path, "rb") as f:
+        data = f.read()
+    if data != it.content:
+        return CONFLICT, (f"内容が違う（既存 {hashlib.sha256(data).hexdigest()[:12]}、"
+                          f"生成 {hashlib.sha256(it.content or b'').hexdigest()[:12]}）")
+    if stat.S_IMODE(st.st_mode) != it.mode:
+        return CONFLICT, f"権限が違う（{oct(stat.S_IMODE(st.st_mode))}、期待 {oct(it.mode)}）"
+    return SAME, ""
+
+
+def stale_temps(path: str) -> list[str]:
+    """強制終了で残った、自分の一時のファイル・空のディレクトリ（作った pid が生きていないもの）。"""
+    d, base = os.path.split(path)
+    out = []
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return out
+    for n in names:
+        if n.startswith(base + ".arh-tmp-"):
+            pid = n.rsplit("-", 1)[-1]
+            if pid.isdigit() and _ss.pid_alive(int(pid)) is False:
+                out.append(os.path.join(d, n))
+    return out
+
+
+def _create(it: Item) -> None:
+    if it.kind == "dir":
+        # 一時の名前で作って権限を直してから置く（mkdir と chmod の間で止まっても、目的の名前に半端な物が残らない）
+        tmp = f"{it.path}.arh-tmp-{os.getpid()}"
+        os.mkdir(tmp, 0o700)
+        try:
+            os.chmod(tmp, it.mode)
+            if os.path.lexists(it.path):
+                raise DeployError("apply", [f"{os.path.basename(it.path)}：検査の後に別の物ができた（置き換えない）"])
+            os.rename(tmp, it.path)
+        finally:
+            if os.path.isdir(tmp):
+                os.rmdir(tmp)
+        return
+    tmp = f"{it.path}.arh-tmp-{os.getpid()}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, it.mode)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(it.content or b"")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, it.mode)
+        # 作るだけ：検査の後に別の物ができていたら、置き換えずに止める
+        try:
+            os.link(tmp, it.path)
+        except FileExistsError:
+            raise DeployError("apply", [f"{os.path.basename(it.path)}：検査の後に別の物ができた（置き換えない）"]) from None
+    finally:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+
+
+DONE, FAILED_S, NOT_IMPL, SKIPPED = "done", "failed", "not-implemented", "skipped"
+PASS_V, FAIL_V, MISSING_V, NOT_RUN_V = "PASS", "FAIL", "MISSING", "NOT RUN"
+
+STAGES = [
+    ("preflight", "前提の確認（arh doctor）"),
+    ("dependencies", "依存の導入（版を固定）"),
+    ("os-users", "役割ごとの OS の利用者（管理者の権限。#20）"),
+    ("repositories", "研究のリポジトリの取得と、コミットの作者の設定（R-SEC-8）"),
+    ("layout", "作業の場所・記憶の場所・役割の設定の展開"),
+    ("auth", "認証の確認（Claude・GitHub）"),
+    ("scheduling", "起動の判定の登録（systemd の timer）"),
+    ("verification", "動作の確認（R-DEP-9）"),
+    ("start", "研究の開始・再開"),
+]
+VERIFY_ITEMS = [
+    ("a-versions", "版の一致・固定（R-DEP-5）"),
+    ("b-auth", "認証（Claude・GitHub）"),
+    ("c-separation", "権限の分離（役割の利用者・作業の場所・記憶の場所）"),
+    ("d-models", "役割ごとのモデルの一致（短い起動で応答のモデルを照合）"),
+    ("e-research-tests", "研究のリポジトリの試験（小さい組）"),
+    ("f-reproduction", "固定した小さい計算の結果の一致"),
+]
+
+
+def verify_items(cfg: dict, checks: list | None) -> list[dict[str, str]]:
+    """R-DEP-9 の (a)〜(f)。checks は preflight の doctor の結果（None = 実行していない）。"""
+    out = []
+    by = {c.name: c for c in checks} if checks is not None else None
+    for key, title in VERIFY_ITEMS:
+        res, detail = NOT_RUN_V, "未実装（試験用のホストと M1 の管理者の段の後）"
+        if key == "a-versions":
+            if by is None:
+                res, detail = NOT_RUN_V, "前提の確認を実行していない"
+            else:
+                exc = cfg["dependencies"].get("pin_exceptions", {})
+                left = [u for u in _config.unpinned(cfg) if u not in exc]
+                cv = by.get("claude:version")
+                if cv is None:
+                    res, detail = MISSING_V, "Claude Code の版の検査の結果が無い"
+                elif left or cv.result != _doctor.PASS:
+                    res = FAIL_V
+                    detail = "未固定：" + "、".join(left) if left else f"Claude Code の版：{cv.detail}"
+                else:
+                    res, detail = PASS_V, "全て固定" + (f"（例外 {len(exc)} 件）" if exc else "")
+        elif key == "b-auth":
+            if by is None:
+                res, detail = NOT_RUN_V, "前提の確認を実行していない"
+            else:
+                got = {n: by.get(n) for n in ("claude:auth", "github:auth")}
+                miss = [n for n, c in got.items() if c is None]
+                bad = [f"{n}：{c.detail}" for n, c in got.items() if c is not None and c.result != _doctor.PASS]
+                if bad:
+                    res, detail = FAIL_V, "；".join(bad)
+                elif miss:
+                    res, detail = MISSING_V, f"検査されていない：{'、'.join(miss)}（--offline など）"
+                else:
+                    res, detail = PASS_V, "Claude・GitHub とも認証済み"
+        out.append({"item": key, "title": title, "result": res, "detail": detail})
+    return out
+
+
+def deploy(profile_path: str, local_path: str | None, prefix: str, dry_run: bool = False,
+           claude_home: str = "~/.claude", home: str = "~", run_doctor: bool = True,
+           doctor_fn: Callable[..., list] | None = None,
+           create_fn: Callable[[Item], None] = _create, network: bool = True) -> dict[str, Any]:
+    """単一の入口。段の失敗は DeployError（何も書かずに止まる段は、書く前に止まる）。
+    返す報告の decision が「研究を開始しない」なら、呼び出し側は終了の状態 3 にする。"""
+    report: dict[str, Any] = {"prefix": "<PREFIX>", "dry_run": dry_run, "steps": [],
+                              "stages": [{"stage": k, "title": t, "status": NOT_IMPL, "detail": "未実装"}
+                                         for k, t in STAGES]}
+
+    def stage(key, status, detail):
+        st = next(x for x in report["stages"] if x["stage"] == key)
+        st["status"], st["detail"] = status, detail
+
+    def step(name, ok, detail):
+        report["steps"].append({"step": name, "ok": ok, "detail": detail})
+
+    # preflight
+    checks = None
+    if run_doctor:
+        checks = (doctor_fn or _doctor.run_all)(profile_path, local_path, claude_home=claude_home, network=network)
+        bad = [f"{c.name}：{c.detail}" for c in checks if c.result in (_doctor.FAIL, _doctor.UNKNOWN)]
+        step("preflight", not bad, bad or "FAIL・UNKNOWN なし")
+        if bad:
+            stage("preflight", FAILED_S, "FAIL・UNKNOWN がある")
+            raise DeployError("preflight", bad)
+        stage("preflight", DONE, f"検査 {len(checks)} 件。FAIL・UNKNOWN なし")
+    else:
+        stage("preflight", SKIPPED, "省いた（試験用の指定）")
+    cfg = _config.load(profile_path, local_path)
+    # 2 prefix
+    probs = check_prefix(prefix, claude_home, home)
+    step("prefix", not probs, probs or "既存の作業の場所と重ならない")
+    if probs:
+        raise DeployError("prefix", probs)
+    # 3 plan・4 inspect
+    items = plan(cfg, prefix, profile_path, local_path)
+    rel = lambda p: os.path.relpath(p, prefix)  # noqa: E731（報告は展開先からの相対のパス）
+    pc = plan_conflicts(items, prefix)
+    if pc:
+        step("plan", False, pc)
+        raise DeployError("plan", pc)
+    states = [(it, *inspect(it, prefix)) for it in items]
+    conflicts = [f"{rel(it.path)}：{why}" for it, s, why in states if s == CONFLICT]
+    todo = [it for it, s, _ in states if s == CREATE]
+    step("inspect", not conflicts, conflicts or f"作る {len(todo)}、同じ {len(items) - len(todo)}")
+    report["plan"] = [{"path": rel(it.path), "kind": it.kind, "mode": oct(it.mode), "state": s}
+                      for it, s, _ in states]
+    if conflicts:
+        raise DeployError("inspect", conflicts)
+    if dry_run:
+        stage("layout", SKIPPED, "dry-run（検査と計画だけ）")
+        return _finish(report, cfg, checks, dry_run=True)
+    # 5 apply（親から順に。plan の順は親が先）
+    if not os.path.isdir(prefix):
+        os.makedirs(prefix, 0o755)
+    removed = 0
+    for it in items:
+        for t in stale_temps(it.path):
+            if os.path.isdir(t) and not os.path.islink(t):
+                os.rmdir(t)  # 空でなければ失敗して止まる（中身のある物は消さない）
+            else:
+                os.unlink(t)
+            removed += 1
+    for it in todo:
+        parent = os.path.dirname(it.path)
+        bad = link_in_path(prefix, parent)
+        if bad is not None:
+            raise DeployError("apply", [f"{rel(parent)}：途中の要素がシンボリックリンク（{bad}）"])
+        if not os.path.isdir(parent):
+            os.makedirs(parent, 0o755)
+        try:
+            create_fn(it)
+        except FileExistsError:
+            raise DeployError("apply", [f"{rel(it.path)}：検査の後に別の物ができた（置き換えない）"]) from None
+        except DeployError as e:
+            raise DeployError("apply", [f"{rel(it.path)}：検査の後に別の物ができた（置き換えない）"]) from None
+        except OSError as e:   # ディスクの枯渇など：報告に絶対パスを出さない（E の Minor 2）
+            import errno as _errno
+            raise DeployError("apply", [f"{rel(it.path)}：書き込みの失敗（{_errno.errorcode.get(e.errno, 'OSError')}）"]) from None
+    step("apply", True, f"作った {len(todo)}" + (f"、残っていた一時のファイルを {removed} 個消した" if removed else ""))
+    # 6 verify
+    after = [f"{rel(it.path)}：{s} {why}" for it in items for s, why in [inspect(it, prefix)] if s != SAME]
+    step("verify", not after, after or "全て一致")
+    if after:
+        stage("layout", FAILED_S, "展開の後の検査が一致しない")
+        raise DeployError("verify", after)
+    stage("layout", DONE, f"作った {len(todo)}、同じ {len(items) - len(todo)}")
+    return _finish(report, cfg, checks)
+
+
+def _finish(report: dict, cfg: dict, checks: list | None, dry_run: bool = False) -> dict:
+    v = verify_items(cfg, checks)
+    report["verification"] = v
+    auth = next(x for x in v if x["item"] == "b-auth")
+    st = next(x for x in report["stages"] if x["stage"] == "auth")
+    st["status"], st["detail"] = (DONE if auth["result"] == PASS_V else
+                                  SKIPPED if auth["result"] == NOT_RUN_V else FAILED_S), auth["detail"]
+    vs = next(x for x in report["stages"] if x["stage"] == "verification")
+    all_pass = all(x["result"] == PASS_V for x in v)
+    vs["status"] = DONE if all_pass else FAILED_S
+    vs["detail"] = "全て PASS" if all_pass else "PASS でない項目：" + "、".join(
+        f"{x['item']}={x['result']}" for x in v if x["result"] != PASS_V)
+    start = next(x for x in report["stages"] if x["stage"] == "start")
+    start["detail"] = "未実装（--prefix の試験では研究を開始しない）"
+    report["not_implemented"] = [x["stage"] for x in report["stages"] if x["status"] == NOT_IMPL]
+    report["research_started"] = False
+    report["decision"] = ("検証が全て PASS（ただし開始の段は未実装）" if all_pass and not dry_run
+                          else "研究を開始しない（R-DEP-6：動作の確認が全て PASS でない）")
+    report["ready_to_start"] = all_pass and not dry_run and not report["not_implemented"]
+    return report
