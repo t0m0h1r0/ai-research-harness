@@ -34,6 +34,7 @@ from . import doctor as _doctor
 from . import sessionstate as _ss
 
 CREATE, SAME, CONFLICT = "create", "same", "conflict"
+DEPLOYED_MARK = ".arh-deployed"   # 展開が最後まで終わった印（<state> の下）。これがあるのに記録が無い = 記録が失われた
 
 # 役割の Claude Code の設定に入れる拒否の規則（要求仕様 R-JOB-3：名前の一致による停止を使わない）
 DENY_BASH = ["Bash(pkill:*)", "Bash(killall:*)"]
@@ -161,7 +162,7 @@ def plan(cfg: dict, prefix: str, profile_path: str, local_path: str | None) -> l
             # 役割ごとの記録の場所は root の 0755（管理者の段だけが書く）。出力は 0700、ジョブは役割の利用者の 0700（設計 0.6）
             Item("dir", os.path.join(state, r), 0o755),
             Item("dir", os.path.join(state, r, "out"), 0o700, note="本体の出力（unit の StandardOutput=append:）"),
-            Item("dir", os.path.join(state, r, "jobs"), 0o700, note="ジョブの記録（役割の利用者の所有）"),
+            Item("dir", os.path.join(state, r, "jobs"), 0o755, note="ジョブの記録（役割の利用者の所有。判定も読む）"),
             Item("init", os.path.join(state, r, "record.json"), 0o644,
                  _json_bytes({"status": "initial"}), "デプロイの直後の初期の記録（記録が無ければ判定は不明）"),
             Item("file", os.path.join(state, "locks", f"role-{r}"), 0o644, b"", "役割の排他"),
@@ -227,6 +228,9 @@ def inspect(it: Item, prefix: str | None = None) -> tuple[str, str]:
     try:
         st = os.lstat(it.path)
     except FileNotFoundError:
+        if it.kind == "init" and os.path.exists(os.path.join(os.path.dirname(os.path.dirname(it.path)), DEPLOYED_MARK)):
+            # 展開済みの場所で記録が失われた：作り直さない（設計 8.1：失った記録は不明。C の判定 PR #39）
+            return CONFLICT, "前回の実行の記録が失われている（作り直さない。運用者が確かめて role-record init で作る）"
         return CREATE, ""
     except OSError as e:
         return CONFLICT, f"検査できない（{type(e).__name__}）"
@@ -241,7 +245,10 @@ def inspect(it: Item, prefix: str | None = None) -> tuple[str, str]:
     if not stat.S_ISREG(st.st_mode):
         return CONFLICT, "通常のファイルでない物がある"
     if it.kind == "init":
-        return SAME, ""          # 既にある記録は役割が動いて変わる：中身も権限も問わない（上書きしない）
+        # 既にある記録は役割が動いて変わる：中身は問わない（上書きしない）。種類と権限は確かめる（E の判定 PR #39）
+        if stat.S_IMODE(st.st_mode) != it.mode:
+            return CONFLICT, f"権限が違う（{oct(stat.S_IMODE(st.st_mode))}、期待 {oct(it.mode)}）"
+        return SAME, ""
     with open(it.path, "rb") as f:
         data = f.read()
     if data != it.content:
@@ -450,6 +457,10 @@ def deploy(profile_path: str, local_path: str | None, prefix: str, dry_run: bool
     if after:
         stage("layout", FAILED_S, "展開の後の検査が一致しない")
         raise DeployError("verify", after)
+    mark = os.path.join(under(prefix, cfg["deploy"]["state"]), DEPLOYED_MARK)
+    if not os.path.exists(mark):   # 最後まで終わったときだけ（途中で止まった後の再実行は、記録の無さを衝突にしない）
+        with open(mark, "w"):
+            pass
     stage("layout", DONE, f"作った {len(todo)}、同じ {len(items) - len(todo)}")
     return _finish(report, cfg, checks)
 

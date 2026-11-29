@@ -197,6 +197,56 @@ class DeployTests(Base):
         self.assertNotIn(self.tmp.name, json.dumps(rep, ensure_ascii=False))
 
 
+class Layout06Tests(Base):
+    """#37・PR #39：設計 0.6 の配置、deny、初期の記録（C・E の判定 PR #39）。"""
+
+    def state(self, *p):
+        return os.path.join(self.prefix, "var/lib/arh/basilisk-cupy", *p)
+
+    def test_lock_files_and_role_places(self):
+        self.run_deploy()
+        for name in ["dispatch", "gpu"] + [f"role-{r}" for r in ("a", "b", "c", "d", "e", "f", "g")]:
+            st = os.stat(self.state("locks", name))
+            self.assertEqual((stat.S_ISREG(st.st_mode), stat.S_IMODE(st.st_mode)), (True, 0o644), name)
+        self.assertEqual(stat.S_IMODE(os.stat(self.state("locks")).st_mode), 0o755)
+        self.assertEqual(stat.S_IMODE(os.stat(self.state("a", "out")).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(self.state("a", "jobs")).st_mode), 0o755)   # 判定も読む
+        with open(self.state("a", "record.json")) as f:
+            self.assertEqual(json.load(f), {"status": "initial"})
+
+    def test_deny_matches_dispatch_detection(self):
+        from arh import dispatch as dispatch_
+        deny = set(dp.role_settings({"model": "m"})["permissions"]["deny"])
+        self.assertTrue(set(dispatch_.FORBIDDEN_TOOLS) <= deny)
+        for pre in dispatch_.FORBIDDEN_TOOL_PREFIXES:
+            self.assertIn(pre.rstrip("_"), deny)
+        self.assertTrue(set(dispatch_.DENY_SKILLS) <= deny)
+        self.assertTrue({"Bash(pkill:*)", "Bash(killall:*)"} <= deny)
+        self.run_deploy()
+        with open(os.path.join(self.prefix, "etc/arh/basilisk-cupy/roles/a/settings.json")) as f:
+            self.assertEqual(set(json.load(f)["permissions"]["deny"]), deny)
+
+    def test_initial_record_content_not_compared_but_mode_is(self):
+        self.run_deploy()
+        with open(self.state("a", "record.json"), "w") as f:          # 役割が動いて記録が変わった
+            f.write('{"status": "ended"}\n')
+        rep = self.run_deploy()
+        self.assertTrue(all(s["ok"] for s in rep["steps"]))
+        with open(self.state("a", "record.json")) as f:
+            self.assertEqual(json.load(f), {"status": "ended"})          # 上書きしない
+        os.chmod(self.state("a", "record.json"), 0o666)
+        with self.assertRaises(dp.DeployError):                          # 権限は確かめる
+            self.run_deploy()
+
+    def test_lost_record_after_deploy_is_not_recreated(self):
+        self.run_deploy()
+        os.unlink(self.state("a", "record.json"))
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_deploy()
+        self.assertTrue(any("失われている" in p for p in cm.exception.problems))
+        self.assertFalse(os.path.exists(self.state("a", "record.json")))
+
+
 class ReviewCasesTests(Base):
     """C の判定（PR #16、38cfb11）。"""
 

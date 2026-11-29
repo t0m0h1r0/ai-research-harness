@@ -45,6 +45,8 @@ DENY_SKILLS = ("Skill(loop)", "Skill(schedule)")
 UNKNOWN_REPORT_AFTER = 3     # 不明が続いたら報告する回数（R-ORC-5）
 LOCK_REPORT_AFTER = 12 * 3600   # 役割の鍵がこれより長く使われ続けたら知らせる（ほかの役割が持ち続ける場合。E の判定 PR #12）
 PENDING_MAX = 4096          # 判定が渡す起動の理由の大きさの上限
+LOCK_WAIT = 1.0             # 本体が役割の鍵を待つ時間（判定が確かめるために一瞬取るのと衝突しないため）
+BUSY_REPORT_AFTER = 3       # 本体が鍵を取れずに 75 で終わった回数がこれに達したら不明（3 周で報告に届く）
 LOCK_BUSY = 75              # 本体が役割の鍵を取れなかった（attach などが使用中）。記録・保留を変えない
 RATE_LIMIT_MAX = 3          # 利用枠で続けて終わった回数の上限（超えたら保留。時計のずれ・枠の違いで起こし続けない）
 RATE_LIMIT_FALLBACK = 5 * 3600   # 利用枠の解除の時刻が出力に無いとき、終わりの時刻からこの時間を解除とみなす（5 時間の窓）
@@ -64,7 +66,7 @@ class LockMissing(Exception):
 
 
 @contextmanager
-def try_lock(path: str) -> Iterator[bool]:
+def try_lock(path: str, wait: float = 0.0) -> Iterator[bool]:
     """非ブロックの flock。取れたら True（終わったら解放）、ほかが持っていれば False。鍵のファイルが無ければ LockMissing
     （鍵のディレクトリは root の 0755 で、判定・役割の利用者は作れない。作ろうとして権限の誤りで落ちない）。"""
     try:   # 鍵のファイルは root の 0644（判定・役割の利用者も読み取りの開き方で flock を取れる）
@@ -72,11 +74,16 @@ def try_lock(path: str) -> Iterator[bool]:
     except FileNotFoundError:
         raise LockMissing(os.path.basename(path)) from None
     try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            yield False
-            return
+        end = time.monotonic() + wait
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    yield False
+                    return
+                time.sleep(0.05)
         try:
             yield True
         finally:
@@ -85,21 +92,10 @@ def try_lock(path: str) -> Iterator[bool]:
         os.close(fd)
 
 
-def lock_held(path: str, proc_locks: str = "/proc/locks") -> bool | None:
-    """鍵が使われているか。鍵のファイルが無ければ None（確かめられない）。
-    **鍵を取らずに確かめる**（/proc/locks の flock の保持者を、鍵のファイルの装置と inode で照合）：確かめるために
-    一瞬でも鍵を取ると、その瞬間に起動した役割の本体が「使用中」と見て 75 で終わってしまう。/proc/locks を
-    読めないときだけ、一瞬取って確かめる。"""
-    try:
-        st = os.stat(path, follow_symlinks=False)
-    except FileNotFoundError:
-        return None
-    key = f" {os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino} "
-    try:
-        with open(proc_locks, encoding="ascii", errors="replace") as f:
-            return any(" FLOCK " in ln and key in ln for ln in f)
-    except OSError:
-        pass
+def lock_held(path: str) -> bool | None:
+    """鍵が使われているか。鍵のファイルが無ければ None（確かめられない）。一瞬だけ鍵を取って確かめる
+    （/proc/locks には出ない保持がある：シェルの `exec 9<鍵; flock -n 9` の形など。C・E の判定 PR #39）。
+    確かめる瞬間に起動した本体と衝突しないよう、本体の側は鍵を LOCK_WAIT 秒まで待って取る。"""
     try:
         with try_lock(path) as got:
             return not got
@@ -238,6 +234,14 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
         return
     if not os.path.isdir(os.path.dirname(paths.stream(r))):
         # 出力の場所が無いと unit は開始の段より前に失敗し、記録が変わらないので、周期ごとに起こし直してしまう
+        sessions[r] = {"state": "unknown"}
+        return
+    try:
+        busy = int(rec.get("busy_count", 0))
+    except (TypeError, ValueError, OverflowError):
+        busy = BUSY_REPORT_AFTER
+    if busy >= BUSY_REPORT_AFTER:
+        # 起こしても本体が鍵を取れずに 75 で終わり続けている：判定の確かめ方で見えない保持がある。起こさない（3 周で報告）
         sessions[r] = {"state": "unknown"}
         return
     if rec.get("status") == "initial":
@@ -508,8 +512,14 @@ def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str
         # ExecStopPost を動かす。役割の利用者は記録を書けない）。記録・保留・失敗の回数を変えない
         return {"role": r, "started": False, "reason": "この起動の開始の記録が無い（起動しなかった）。記録は変えない"}
     if returncode == LOCK_BUSY and not lines and isinstance(rec.get("before"), dict):
-        # 本体が役割の鍵を取れなかった（attach などが使用中）：何も動いていない。開始の前の記録に戻す
-        write_json(paths.role_record(r), rec["before"], mode=0o644)
+        # 本体が役割の鍵を取れなかった（attach などが使用中）：何も動いていない。開始の前の記録に戻す。
+        # 続けば判定が見落としている保持がある（E の判定 PR #39）ので、回数を数え、BUSY_REPORT_AFTER 回で不明にする
+        before = dict(rec["before"])
+        try:
+            busy = int(before.get("busy_count", 0)) + 1
+        except (TypeError, ValueError, OverflowError):
+            busy = BUSY_REPORT_AFTER
+        write_json(paths.role_record(r), {**before, "busy_count": busy}, mode=0o644)
         return {"role": r, "started": False, "reason": "役割の鍵が使用中（記録を開始の前に戻した）"}
     prev = rec.get("last_run") if isinstance(rec.get("last_run"), dict) else {}
     end_now = iso(now)
@@ -591,7 +601,7 @@ def role_body(cfg: dict, r: str, paths: Paths, config_dir: str, stderr_path: str
     if not os.path.isfile(paths.lock(f"role-{r}")):
         print("arh: 役割の鍵のファイルが無い（デプロイが作る）", file=sys.stderr)
         return 2
-    with try_lock(paths.lock(f"role-{r}")) as got:
+    with try_lock(paths.lock(f"role-{r}"), wait=LOCK_WAIT) as got:
         if not got:
             print("arh: 同じ役割が既に起動中（二重の起動を拒否）", file=sys.stderr)
             return LOCK_BUSY
@@ -613,7 +623,7 @@ def role_run(cfg: dict, r: str, paths: Paths, config_dir: str, reason: str, sign
     役割の排他が取れなければ何もしない（二重の起動の拒否）。"""
     if not os.path.isfile(paths.lock(f"role-{r}")):
         return {"role": r, "started": False, "reason": "役割の鍵のファイルが無い（デプロイが作る）"}
-    with try_lock(paths.lock(f"role-{r}")) as got:
+    with try_lock(paths.lock(f"role-{r}"), wait=LOCK_WAIT) as got:
         if not got:
             return {"role": r, "started": False, "reason": "同じ役割が既に起動中（二重の起動を拒否）"}
         write_json(paths.pending(r), {"reason": reason, "signature": signature}, mode=0o644)

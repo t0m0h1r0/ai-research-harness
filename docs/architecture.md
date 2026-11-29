@@ -60,8 +60,9 @@ GitHub：研究のリポジトリ（Issue・PR・ラベル = キュー）
 5. 起動するなら `systemctl start arh-role@<r>.service`。理由を記録する。
 
 役割の起動（利用者 `arh-<r>`、作業の場所 `<root>/<r>`、`Type=oneshot`、`RuntimeMaxSec`・`CPUQuota`・`MemoryMax`）：
+本体（`arh role-run`）は役割の鍵を**1 秒まで待って**取ってから claude を動かす（判定が確かめるために一瞬取るのと衝突しないため。取れなければ 75。`flock -n` に当たる形を待ちつきにした：C の判定 PR #39）。
 ```
-flock -n <state>/locks/role-<r> \
+flock -w 1 <state>/locks/role-<r> \
   claude -p "<定型の起動の指示>" --resume <前回の会話の ID> --strict-mcp-config \
     --model <完全な ID> --effort <設定> \
     --settings <config>/roles/<r>/settings.json --permission-mode dontAsk \
