@@ -1,0 +1,7 @@
+== 1. the source is edited while the job waits for the GPU (clean commit at submission)
+record: end=completed dirty=False | what actually ran: version-TWO | a copy of the source kept: False
+== 2. the wrapper is killed (-9), the computation goes on
+computation still alive: True | a second GPU job: completed
+the SAME job again: accepted (the first computation still alive: True)
+== 3. a damaged record of a running job (direct launcher)
+same job while it runs: accepted
