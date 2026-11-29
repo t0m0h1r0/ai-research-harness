@@ -363,6 +363,28 @@ class AdminTests(unittest.TestCase):
         rep, st = self.trust(real)
         self.assertTrue(any("リンク先の場所が書ける" in x for x in st["problems"]))
 
+    def test_python_lib_parent_zip_and_dir_links_refused(self):
+        prefix = os.path.join(self.tmp.name, "py313b")
+        real = self.py_at(os.path.join(prefix, "bin"), "python3.13")
+        lib = os.path.join(prefix, "lib")
+        os.makedirs(os.path.join(lib, "python3.13"))
+        os.chmod(lib, 0o777)                                       # <prefix>/lib が書ける（木ごと差し替え）
+        rep, st = self.trust(real)
+        self.assertTrue(any("標準ライブラリの上の階層" in x for x in st["problems"]))
+        os.chmod(lib, 0o755)
+        with open(os.path.join(lib, "python313.zip"), "w") as f:
+            f.write("")
+        os.chmod(os.path.join(lib, "python313.zip"), 0o666)        # 標準ライブラリより前の zip が書ける
+        rep, st = self.trust(real)
+        self.assertTrue(any("python313.zip" in x for x in st["problems"]))
+        os.unlink(os.path.join(lib, "python313.zip"))
+        w = os.path.join(self.tmp.name, "wpkg")
+        os.makedirs(w)
+        os.chmod(w, 0o777)
+        os.symlink(w, os.path.join(lib, "python3.13", "json"))     # 標準ライブラリの中のディレクトリへのリンク
+        rep, st = self.trust(real)
+        self.assertTrue(any("ディレクトリへのリンク" in x for x in st["problems"]))
+
     def test_writable_parent_of_deploy_root_refused(self):
         self.admin()
         parent = self.p(os.path.dirname(self.c["deploy"]["root"]))

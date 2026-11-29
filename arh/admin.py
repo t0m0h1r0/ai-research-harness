@@ -262,6 +262,17 @@ def stage_trust(cfg: dict, sysx: Sys, dry: bool, plan: Plan, python: str = "/usr
         bad.append(f"解釈系 {exe}：版の番号を割り出せない（python3.N の実体を指定する）")
     else:
         bad += _stdlib_bad(dirs[0], uid)
+        # 標準ライブラリの場所の上の階層（<prefix>/lib が書ければ木ごと差し替えられる）と、sys.path で標準ライブラリより前の
+        # zip（<prefix>/lib/pythonXY.zip）も確かめる（E の判定 PR #46 の Minor）
+        bad += [f"解釈系の標準ライブラリの上の階層 {x}" for x in _parents_real(dirs[0], uid)]
+        m = re.match(r"^python(\d+)\.(\d+)$", os.path.basename(exe))
+        zp = os.path.join(os.path.dirname(dirs[0]), f"python{m.group(1)}{m.group(2)}.zip")
+        try:
+            zs = os.lstat(zp)
+            if stat.S_ISLNK(zs.st_mode) or zs.st_uid != uid or zs.st_mode & 0o022:
+                bad.append(f"解釈系の {zp}：root の所有でない、書ける、またはリンク")
+        except FileNotFoundError:
+            pass
     for d in dirs:   # 標準ライブラリと site-packages（.pth は root の実行に入る。E の判定 PR #43 の Minor 1）
         try:
             ds = os.lstat(d)
@@ -305,6 +316,9 @@ def _stdlib_bad(top: str, uid: int) -> list[str]:
                 if stat.S_ISLNK(s_.st_mode):
                     t = os.path.realpath(p)
                     s_ = os.stat(t)
+                    if stat.S_ISDIR(s_.st_mode):   # ディレクトリへのリンクは中を確かめられない：拒む（系の python には無い）
+                        bad.append(f"解釈系の標準ライブラリの {os.path.relpath(p, top)}：ディレクトリへのリンク")
+                        continue
                     ps = os.stat(os.path.dirname(t))
                     if ps.st_uid != uid or ps.st_mode & 0o022:
                         bad.append(f"解釈系の標準ライブラリの {os.path.relpath(p, top)}：リンク先の場所が書ける")

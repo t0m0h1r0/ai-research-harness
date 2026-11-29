@@ -51,7 +51,7 @@ class NetTests(unittest.TestCase):
             self.assertTrue(getattr(getattr(dp, name), "net", False), name)
         # 網が壊れていても何も作れない場所で確かめる（procfs には root でも作れない。E の判定 PR #44 の Minor 1）
         target = "/proc/arh-should-not-exist-xyz"
-        with self.assertRaises((AssertionError, OSError)):
+        with self.assertRaises(AssertionError):        # 網が止めたときだけ合格（網が壊れれば OSError で失敗する。E の判定 PR #46）
             dp._mkdirs(target)
         self.assertFalse(os.path.exists(target))
 
