@@ -259,6 +259,53 @@ class ReviewCases4542225Tests(unittest.TestCase):
         self.assertEqual(doc["anomalies"][0]["kind"], "stale")
 
 
+class QaMinorsFb5ea31Tests(unittest.TestCase):
+    """C・E の判定（PR #11、fb5ea31）の軽微・Minor。"""
+
+    def setUp(self):
+        self.r = reads([it("research", 1, "owner:a", "status:ready")])
+        self.sig = role(J(self.r), "a")["signature"]
+
+    def test_unlisted_session_state_is_unknown(self):
+        doc = J(self.r, sessions={"a": {"state": "paused"}})
+        self.assertEqual((role(doc, "a")["wake"], role(doc, "a")["reason_kind"]), (None, "session-unknown"))
+
+    def test_timeout_counts_for_retry_and_limit(self):
+        doc = J(self.r, state={"roles": {"a": last(self.sig, end="timeout", ended="2026-01-10T11:55:00Z",
+                                                   consecutive_failures=1)}})
+        self.assertEqual(role(doc, "a")["reason_kind"], "retry-wait")
+        doc = J(self.r, state={"roles": {"a": last(self.sig, end="timeout", ended="2026-01-09T00:00:00Z",
+                                                   consecutive_failures=3)}})
+        self.assertEqual(role(doc, "a")["reason_kind"], "retry-limit")
+
+    def test_backlog_is_wait_not_anomaly(self):
+        doc = J(reads([it("research", 2, "owner:a", "status:backlog")]))
+        self.assertIs(role(doc, "a")["wake"], False)
+        self.assertEqual(doc["anomalies"], [])
+        self.assertIs(role(doc, "f")["wake"], False)
+
+    def test_kind_filter(self):
+        c = cfg()
+        c["roles"]["a"]["queue"] = [{"repo": "research", "labels_all": ["owner:a"], "kind": ["pr"]}]
+        r = reads([it("research", 3, "owner:a", "status:ready", kind="issue")])
+        self.assertEqual(role(q.judge(c, r, IDLE, now=NOW), "a")["work"], [])
+        r = reads([it("research", 3, "owner:a", "status:ready", kind="pr")])
+        self.assertEqual(len(role(q.judge(c, r, IDLE, now=NOW), "a")["work"]), 1)
+
+    def test_doing_stale_units(self):
+        c = cfg()
+        c["dispatch"]["doing_stale"] = "90min"
+        item = it("research", 4, "owner:a", "status:doing", updated="2026-01-10T10:20:00Z")   # 100 分前
+        self.assertEqual(q.judge(c, reads([item]), IDLE, now=NOW)["anomalies"][0]["kind"], "stale")
+        c["dispatch"]["doing_stale"] = "2h"
+        self.assertEqual(q.judge(c, reads([item]), IDLE, now=NOW)["anomalies"], [])
+
+    def test_multiple_priorities_are_structural_anomaly(self):
+        doc = J(reads([it("research", 5, "owner:a", "status:ready", "priority:p0", "priority:p2")]))
+        self.assertEqual(role(doc, "a")["excluded_anomalous"], 1)
+        self.assertIn("優先度のラベルが複数", doc["anomalies"][0]["problem"])
+
+
 class SignatureTests(unittest.TestCase):
     def test_signature_changes_with_labels_or_update(self):
         a = q.signature([it("r", 1, "status:ready")])

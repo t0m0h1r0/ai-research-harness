@@ -17,7 +17,7 @@
 | # | 条件 | 扱い |
 | --- | --- | --- |
 | Q1 | `type:epic` | 除く |
-| Q2 | **構造の不整合**（担当のラベルが無い・複数、状態のラベルが無い・複数・未知） | **どの役割の根拠にもしない**（`excluded_anomalous` に数える）。`anomalies`（`kind=structural`）に出し、`dispatch.anomaly_role`（F）を起こす根拠にする |
+| Q2 | **構造の不整合**（担当のラベルが無い・複数、状態のラベルが無い・複数・未知、**優先度のラベルが複数**） | **どの役割の根拠にもしない**（`excluded_anomalous` に数える）。`anomalies`（`kind=structural`）に出し、`dispatch.anomaly_role`（F）を起こす根拠にする |
 | Q3 | `status:blocked`・`status:backlog` | 除く（待ち） |
 | Q4 | `status:doing`(1)・`decision`(2)・`review`(3)・`ready`(4) | 仕事。並びは（状態の順、優先度 p0→p1→p2→なし、リポジトリ、番号）＝規約の 6 節 |
 | — | `status:doing` のまま 48 時間更新が無い | 注意（`kind=stale`）として出すが、仕事からは除かない（再開の対象） |
@@ -27,7 +27,7 @@
 | # | 条件 | `wake` / `reason_kind` |
 | --- | --- | --- |
 | W1 | 役割のキューのリポジトリのどれかを読めない（ほかのリポジトリに仕事があっても） | `null` / `unread` |
-| W2 | セッションの状態を確かめていない（`--no-sessions`）・不明・登録が無い | `null` / `session-unknown` |
+| W2 | セッションの状態を確かめていない（`--no-sessions`）・不明・登録が無い・**列挙に無い値**（起こしてよい状態 idle・running・rate_limited・failed 以外。R-SAFE-1） | `null` / `session-unknown` |
 | W3 | セッションが動作中 | `false` / `running` |
 | W3′ | 利用枠で停止して、解除の前か解除の時刻が不明 | `false` / `rate-limited` |
 | W2′ | 同じ役割の生きたセッションが複数 | `null` / `session-duplicate`（`notifications` で F に知らせる） |
