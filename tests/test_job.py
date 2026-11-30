@@ -200,23 +200,25 @@ class StopTests(Base):
         jid = "arh-job-calc-0123456789ab"
         jb.write_json(self.st.rec(jid), {"id": jid, "status": "running"})
 
-        def run_for(active):
+        def run_for(state):
             def run(argv, **k):
                 if argv[2] == "stop":
                     raise subprocess.TimeoutExpired(argv, k.get("timeout") or 0)
                 if argv[2] == "is-active":
-                    return subprocess.CompletedProcess(argv, 0 if active else 3, "active\n" if active else "inactive\n", "")
+                    return subprocess.CompletedProcess(argv, 0 if state == "active" else 3, state + "\n", "")
                 return subprocess.CompletedProcess(argv, 0, "", "")
             return run
-        r = jb.stop(self.st, unit=jid, run=run_for(False))
+        r = jb.stop(self.st, unit=jid, run=run_for("inactive"))
         self.assertIn("時間切れ", r["note"])
         self.assertTrue(os.path.exists(self.st.stop_mark(jid)))        # 印は残す（後で stopped と読める）
-        with self.assertRaises(jb.JobError):
-            jb.stop(self.st, unit=jid, run=run_for(True))
-        self.assertTrue(os.path.exists(self.st.stop_mark(jid)))
+        for state, word in (("active", "動作中"), ("deactivating", "動作中"), ("", "不明")):   # 止まる途中は止まっていない
+            with self.subTest(state=state), self.assertRaises(jb.JobError) as cm:
+                jb.stop(self.st, unit=jid, run=run_for(state))
+            self.assertIn(word, str(cm.exception))
+            self.assertTrue(os.path.exists(self.st.stop_mark(jid)))
 
     def test_systemd_run_timeout_with_active_unit_is_launched(self):
-        def run_for(active):
+        def run_for(state):
             def run(argv, **k):
                 if argv[0] == "systemd-run":
                     raise subprocess.TimeoutExpired(argv, k.get("timeout") or 0)
@@ -224,17 +226,27 @@ class StopTests(Base):
                     if run.first:                                      # 投入の前の重複の確かめ：動いていない
                         run.first = False
                         return subprocess.CompletedProcess(argv, 3, "inactive\n", "")
-                    return subprocess.CompletedProcess(argv, 0 if active else 3, "active\n" if active else "inactive\n", "")
+                    return subprocess.CompletedProcess(argv, 0 if state == "active" else 3, state + "\n", "")
                 return subprocess.CompletedProcess(argv, 0, "", "")
             run.first = True
             return run
-        r = jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="slowrun", launcher="systemd", run=run_for(True),
+        r = jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="slowrun", launcher="systemd", run=run_for("active"),
                        snapshot=False)
         self.assertEqual(r["launched"], "systemd")                     # launch-failed と書かない
         self.assertNotEqual(self.rec(r["id"]).get("end_reason"), "launch-failed")
         with self.assertRaises(jb.JobError):
-            jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="slowrun2", launcher="systemd", run=run_for(False),
+            jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="slowrun2", launcher="systemd",
+                       run=run_for("inactive"), snapshot=False)
+        jid = jb.unit_name("slowrun2", jb.job_key([PY, "-c", "pass"], self.cwd, [])[0])
+        self.assertEqual(self.rec(jid)["end_reason"], "launch-failed")
+        # 状態が分からない：起動したかもしれないので「不明」と記録し、終わりにしない（C の軽微 2、PR #78）
+        with self.assertRaises(jb.JobError) as cm:
+            jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="slowrun3", launcher="systemd", run=run_for(""),
                        snapshot=False)
+        self.assertIn("分からない", str(cm.exception))
+        jid = jb.unit_name("slowrun3", jb.job_key([PY, "-c", "pass"], self.cwd, [])[0])
+        rec = self.rec(jid)
+        self.assertEqual((rec["launch"], rec["status"], rec.get("end_reason")), ("unknown", "submitted", None))
 
     def test_stop_by_unit_name_validated(self):
         seen = []

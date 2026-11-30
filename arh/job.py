@@ -564,6 +564,22 @@ def systemd_active(unit: str, run=subprocess.run) -> bool | None:
 
 # ---------------------------------------------------------------- 起動
 
+
+def _launch_result(state: "State", jid: str, p: subprocess.CompletedProcess, run) -> None:
+    """systemd-run の結果。時間切れなら unit の状態を確かめる：動いていれば起動した（C の軽微 3、PR #74）、
+    **分からなければ「不明」と記録して、終わりにしない**（起動したかもしれない。C の軽微 2、PR #78）。"""
+    if p.returncode == 0:
+        return
+    if p.returncode == TIMED_OUT:
+        act = systemd_active(jid, run)
+        if act:
+            return
+        if act is None:
+            write_json(state.rec(jid), {**read_json(state.rec(jid)), "launch": "unknown"})
+            raise JobError("systemd-run が時間切れで、unit の状態が分からない（起動したかもしれないので、記録は終わりにしない）", 1)
+    write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "launch-failed"})
+    raise JobError("systemd-run が失敗した" + ("（時間切れ）" if p.returncode == TIMED_OUT else ""), 1)
+
 def unit_name(label: str, key: str) -> str:
     return f"arh-job-{label}-{key[:12]}"
 
@@ -691,11 +707,7 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
         if launcher == "systemd":
             _quiet(run, ["systemctl", "--user", "reset-failed", jid])
             p = _call(run, systemd_argv(jid, wrapper, run_cwd, cpu_quota, mem, timeout, threads, {**env, **run_env}))
-            if p.returncode == TIMED_OUT and systemd_active(jid, run):
-                pass        # systemd-run は時間切れだったが、unit は起動している（launch-failed と書かない：C の軽微 3）
-            elif p.returncode != 0:
-                write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "launch-failed"})
-                raise JobError("systemd-run が失敗した" + ("（時間切れ）" if p.returncode == TIMED_OUT else ""), 1)
+            _launch_result(state, jid, p, run)
             return {"id": jid, "unit": jid, "launched": "systemd", "rewritten_args": rewritten}
         env = dict(env, **run_env, **{v: str(threads) for v in THREAD_VARS})
         proc = subprocess.Popen(wrapper, cwd=run_cwd, env=env, start_new_session=True)
@@ -966,11 +978,7 @@ def _relaunch(state: State, jid: str, rec: dict, spec: dict, run_cwd: str, launc
             _quiet(run, ["systemctl", "--user", "reset-failed", jid])
             p = _call(run, systemd_argv(jid, wrapper, run_cwd, spec["cpu_quota"], spec["mem"], spec["timeout"],
                                         spec["threads"], {**os.environ, **(spec.get("run_env") or {})}))
-            if p.returncode == TIMED_OUT and systemd_active(jid, run):
-                pass        # systemd-run は時間切れだったが、unit は起動している（launch-failed と書かない：C の軽微 3）
-            elif p.returncode != 0:
-                write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "launch-failed"})
-                raise JobError("systemd-run が失敗した" + ("（時間切れ）" if p.returncode == TIMED_OUT else ""), 1)
+            _launch_result(state, jid, p, run)
             return {"id": jid, "unit": jid, "launched": "systemd", "resumed": True}
         env = dict(os.environ, **(spec.get("run_env") or {}), **{v: str(spec["threads"]) for v in THREAD_VARS})
         proc = subprocess.Popen(wrapper, cwd=run_cwd, env=env, start_new_session=True)

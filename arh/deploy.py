@@ -671,6 +671,7 @@ def _shielded(fn, *a):
 
 
 DISPATCH_WAIT = 300.0      # 動いている判定の 1 回の終わりを待つ上限（秒）
+AFTER_PRE = "（判定の timer は始める前に止めて無効にした。ほかは変えていない）"   # 鍵は停止の後に取る（C の判定 PR #78）
 
 
 def _hold_dispatch_lock(root: str, profile_path: str, local_path: str | None) -> int | None:
@@ -688,7 +689,7 @@ def _hold_dispatch_lock(root: str, profile_path: str, local_path: str | None) ->
     except (FileNotFoundError, NotADirectoryError):
         return None                       # まだ無い（初めての展開）か、上の階層が衝突（展開の検査が報告する）
     except OSError:
-        raise DeployError("dispatch", ["判定の鍵を開けない（リンクなど。何も変えていない）"]) from None
+        raise DeployError("dispatch", ["判定の鍵を開けない（リンクなど）" + AFTER_PRE]) from None
     end = _time.monotonic() + DISPATCH_WAIT
     while True:
         try:
@@ -697,8 +698,7 @@ def _hold_dispatch_lock(root: str, profile_path: str, local_path: str | None) ->
         except BlockingIOError:
             if _time.monotonic() >= end:
                 os.close(fd)
-                raise DeployError("dispatch", ["動いている判定の 1 回が上限の時間までに終わらない（何も変えていない）"]) \
-                    from None
+                raise DeployError("dispatch", ["動いている判定の 1 回が上限の時間までに終わらない" + AFTER_PRE]) from None
             _time.sleep(0.5)
 
 
@@ -729,7 +729,15 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, *args,
                                         pre["detail"]], {"timer": pre})
         # 動いている判定の 1 回（arh-dispatch.service）の終わりを待ち、展開の間は判定の鍵を持つ（判定は鍵が取れなければ
         # 「ほかの判定が動いている」で拒む）。timer を止めても、動いている 1 回は止まらない（C・E の判定 PR #74）
-        lock_fd = _hold_dispatch_lock(root, profile_path, local_path)
+        # 鍵の待ちで失敗・中断しても、始める前の停止の結果を報告に入れる（timer は止まったまま。C の重要・E の Minor 1、PR #78）
+        try:
+            lock_fd = _hold_dispatch_lock(root, profile_path, local_path)
+        except DeployError as e:
+            e.report = {"timer": pre, "timer_pre": pre}
+            raise
+        except BaseException as e:
+            e.arh_timer = pre
+            raise
     try:
         return _deploy_guarded(profile_path, local_path, prefix, args, kw, live, stop, root, box, pre)
     finally:
