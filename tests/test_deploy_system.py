@@ -84,8 +84,9 @@ class FakeDef:
     def __init__(self, result="NOT RUN"):
         self.calls, self.result = [], result
 
-    def __call__(self, cfg, config_dir):
+    def __call__(self, cfg, config_dir, locks_dir=None):
         self.calls.append(config_dir)
+        self.locks = locks_dir
         return {k: (self.result, "偽物") for k in ("d-models", "e-research-tests", "f-reproduction")}
 
 
@@ -286,6 +287,7 @@ class SingleEntryTests(SystemBase):
         fa, fd = FakeAdmin(), FakeDef("PASS")
         rep = self.run_system(apply=True, admin_fn=lambda *a, **k: (order.append("admin"), fa(*a, **k))[1],
                               verify_fn=lambda *a: (order.append("def"), fd(*a))[1])
+        self.assertEqual(fd.locks, os.path.join(self.root, "var/lib/arh/basilisk-cupy/locks"))   # 役割の鍵の場所
         self.assertEqual(order, ["admin", "def"])                          # 管理者の段の後に 1 回
         self.assertEqual(fd.calls, [os.path.join(self.root, "etc/arh/basilisk-cupy")])   # 展開した設定の場所
         v = {x["item"]: x["result"] for x in rep["verification"]}

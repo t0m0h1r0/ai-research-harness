@@ -433,10 +433,10 @@ def _touch(p: str) -> None:
         pass
 
 
-def _run_def(cfg: dict, config_dir: str) -> dict:
-    """動作の確認の (d)(e)(f)（役割の利用者で動かす）。試験は全体で差し替える（本物の命令に届かせない）。"""
+def _run_def(cfg: dict, config_dir: str, locks_dir: str | None = None) -> dict:
+    """動作の確認の (d)(e)(f)（役割の利用者で、役割の鍵を持って動かす）。試験は全体で差し替える（本物の命令に届かせない）。"""
     from . import verify as _verify
-    return _verify.run_def(cfg, config_dir)
+    return _verify.run_def(cfg, config_dir, locks_dir)
 
 
 def _run_admin(cfg: dict, dry_run: bool, system_root: str, **kw) -> dict[str, Any]:
@@ -583,7 +583,8 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
         if not arep.get("ok"):
             raise DeployError("admin", _admin_problems(arep))
         # 動作の確認の (d)(e)(f)：管理者の段（役割の利用者・作業の場所・unit）の後に 1 回だけ（G-8、#57）
-        out = _finish(report, cfg, checks, live=verify_fn(cfg, under(prefix, cfg["deploy"]["config"])))
+        out = _finish(report, cfg, checks, live=verify_fn(cfg, under(prefix, cfg["deploy"]["config"]),
+                                                              os.path.join(under(prefix, cfg["deploy"]["state"]), "locks")))
     else:
         out = _finish(report, cfg, checks, live_why="--prefix の展開では流さない（--system の 1 つの入口で流す）")
     if system and enable_timer:

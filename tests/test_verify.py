@@ -7,7 +7,9 @@ import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -20,13 +22,17 @@ MODEL = "claude-opus-5-5"
 _nets = []
 
 
+REAL_POPEN = subprocess.Popen     # 害の無い命令で group の止め方を確かめる試験だけが、明示で使う
+
+
 def setUpModule():
     def no_run(*a, **k):
         raise AssertionError("本物の命令に届いた（試験は偽物の Runner を渡す）")
     no_run.net = True
-    n = mock.patch.object(vf.subprocess, "run", no_run)
-    n.start()
-    _nets.append(n)
+    for attr in ("run", "Popen"):
+        n = mock.patch.object(vf.subprocess, attr, no_run)
+        n.start()
+        _nets.append(n)
 
 
 def tearDownModule():
@@ -94,33 +100,143 @@ class Base(unittest.TestCase):
         return tempfile.mkdtemp(dir=self.tmp.name)
 
 
+class FakePopen:
+    """記録するだけの Popen。"""
+    calls: list = []
+
+    def __init__(self, argv, **kw):
+        FakePopen.calls.append((argv, kw))
+        self.pid, self.returncode = 999999, 0
+
+    def communicate(self, timeout=None):
+        return "", ""
+
+
 class NetTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.locks = os.path.join(self.tmp.name, "locks")
+        os.makedirs(self.locks)
+        for r in ("a", "e"):
+            open(os.path.join(self.locks, f"role-{r}"), "w").close()
+
     def test_default_runner_hits_the_net(self):
-        self.assertTrue(getattr(vf.subprocess.run, "net", False))
+        self.assertTrue(getattr(vf.subprocess.Popen, "net", False))
         with self.assertRaises(AssertionError):
-            vf.Runner(home=lambda r: None).as_role("a", ["true"], None, 1)
+            vf.Runner(home=lambda r: None, locks=self.locks).as_role("a", ["true"], None, 1)
+
+    def test_runuser_is_resolved_on_this_system(self):
+        # 役割の環境の PATH（/usr/sbin が無い）では runuser が見つからず、(d)(e)(f) が一度も動かなかった
+        # （C・E の判定 PR #62）。偽物の run の試験では見えないので、本物の検索で解けることを固定する
+        ru = vf.runuser_path()
+        self.assertIsNotNone(ru, "この系で runuser を解けない")
+        self.assertTrue(os.path.isabs(ru) and os.access(ru, os.X_OK))
+        FakePopen.calls = []
+        vf.Runner(popen=FakePopen, home=lambda r: "/h", locks=self.locks).as_role("a", ["true"], None, 1)
+        self.assertEqual(FakePopen.calls[0][0][0], ru)      # 絶対パスで呼ぶ
 
     def test_role_process_gets_an_empty_environment(self):
         # root の環境の変数（認証情報の変数を含む）を役割の利用者のプロセスに渡さない（E の判定 PR #62 の M1、R-SEC-5）
-        seen = []
-
-        def run(argv, **kw):
-            seen.append((argv, kw))
-            return done(0)
+        FakePopen.calls = []
         caller = os.path.join(self.tmp.name, "caller-only")            # 呼んだ側だけの場所（合成。実行時に作る）
         fake = {"CLAUDE_CODE_OAUTH_TOKEN": "fake-oauth", "ANTHROPIC_API_KEY": "fake-key", "GH_TOKEN": "fake-gh",
                 "PATH": caller + "/bin:/usr/bin", "PYTHONPATH": caller + "/lib", "CLAUDE_CONFIG_DIR": caller + "/cfg"}
         role_home = os.path.join(self.tmp.name, "role-home-")
         with mock.patch.dict(os.environ, fake):
-            vf.Runner(run=run, home=lambda r: role_home + r).as_role("a", ["claude", "-p", "x"], None, 5)
-        argv, kw = seen[0]
-        self.assertEqual(argv[:4], ["runuser", "-u", "arh-a", "--"])
+            vf.Runner(popen=FakePopen, home=lambda r: role_home + r, locks=self.locks).as_role(
+                "a", ["claude", "-p", "x"], None, 5)
+        argv, kw = FakePopen.calls[0]
+        self.assertEqual(argv[1:4], ["-u", "arh-a", "--"])
         self.assertEqual(kw["env"], {"PATH": vf.SYSTEM_PATH, "HOME": role_home + "a", "USER": "arh-a", "LOGNAME": "arh-a",
                                      "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"})
         self.assertFalse(any(v.startswith("fake") or caller in v for v in kw["env"].values()))
         self.assertEqual(kw["cwd"], role_home + "a")           # 呼んだ場所でなく、役割のホーム
-        vf.Runner(run=run, home=lambda r: "/h").as_role("e", ["python", "-V"], "/clone", 5)
-        self.assertEqual(seen[1][1]["cwd"], "/clone")
+        self.assertTrue(kw["start_new_session"])               # 時間切れで group ごと止めるため
+        self.assertEqual(kw["errors"], "replace")              # UTF-8 でない出力で落ちない（C の軽微）
+        vf.Runner(popen=FakePopen, home=lambda r: "/h", locks=self.locks).as_role("e", ["python", "-V"], "/clone", 5)
+        self.assertEqual(FakePopen.calls[1][1]["cwd"], "/clone")
+
+    def test_role_lock_is_held_and_busy_role_is_not_run(self):
+        # 役割の鍵を取って持ち、使用中なら動かさない（C の判定 PR #62 の重要 2、R-ORC-9）
+        from arh import dispatch as dpm
+        held = []
+
+        class Probe(FakePopen):
+            def __init__(self, argv, **kw):
+                super().__init__(argv, **kw)
+                with dpm.try_lock(os.path.join(t.locks, "role-a")) as got:
+                    held.append(not got)                    # 動かしている間は、ほかは鍵を取れない
+        t = self
+        vf.Runner(popen=Probe, home=lambda r: "/h", locks=self.locks).as_role("a", ["true"], None, 1)
+        self.assertEqual(held, [True])
+        FakePopen.calls = []
+        with dpm.try_lock(os.path.join(self.locks, "role-a")) as got:
+            self.assertTrue(got)
+            with self.assertRaises(vf.RoleBusy):
+                vf.Runner(popen=FakePopen, home=lambda r: "/h", locks=self.locks).as_role("a", ["true"], None, 1)
+        self.assertEqual(FakePopen.calls, [])
+        with self.assertRaises(vf.RoleLockMissing):
+            vf.Runner(popen=FakePopen, home=lambda r: "/h", locks=self.locks).as_role("c", ["true"], None, 1)
+        with self.assertRaises(vf.RoleLockMissing):
+            vf.Runner(popen=FakePopen, home=lambda r: "/h", locks=None).as_role("a", ["true"], None, 1)
+
+    def test_timeout_stops_the_whole_group(self):
+        # 時間切れで、子・孫まで止める（C の判定 PR #62 の重要 3）。害の無い命令（眠るだけ）を本物の Popen で
+        mark = os.path.join(self.tmp.name, "child.pid")
+        code = ("import os,subprocess,sys,time;"
+                f"c=subprocess.Popen([sys.executable,'-c','import time;time.sleep(60)']);open({mark!r},'w').write(str(c.pid));"
+                "time.sleep(60)")
+        t0 = time.monotonic()
+        with self.assertRaises(subprocess.TimeoutExpired):
+            vf.run_group([sys.executable, "-c", code], self.tmp.name, {"PATH": vf.SYSTEM_PATH}, 1.5, REAL_POPEN)
+        self.assertLess(time.monotonic() - t0, 15)
+        with open(mark) as f:
+            child = int(f.read())
+        self.assertTrue(wait_gone(child), "子が残っている")
+
+    def test_non_utf8_output_does_not_raise(self):
+        out = vf.run_group([sys.executable, "-c", "import sys;sys.stdout.buffer.write(b'ok\\xff\\n')"], self.tmp.name,
+                           {"PATH": vf.SYSTEM_PATH}, 10, REAL_POPEN)
+        self.assertEqual(out.returncode, 0)
+        self.assertIn("ok", out.stdout)
+
+    def test_busy_and_missing_lock_are_not_run_in_checks(self):
+        self.cfg["verification"] = {"models": {"prompt": "x", "timeout": "1min", "roles": ["a"]},
+                                    "research_tests": {"repo": "research", "role": "e", "argv": ["python", "-V"],
+                                                       "timeout": "1min"}}
+        self.login("a")
+
+        class Busy(vf.Runner):
+            def as_role(self, r, argv, cwd, timeout):
+                raise vf.RoleBusy(r)
+
+        class NoLock(vf.Runner):
+            def as_role(self, r, argv, cwd, timeout):
+                raise vf.RoleLockMissing(r)
+        for runner, word in ((Busy(), "役割が動いている"), (NoLock(), "役割の鍵が無い")):
+            res, detail = vf.check_models(self.cfg, "/cfg", runner, self.paths)
+            self.assertEqual(res, vf.NOT_RUN)
+            self.assertIn(word, detail)
+            res, detail = vf.check_research_tests(self.cfg, runner, self.paths)
+            self.assertEqual(res, vf.NOT_RUN)
+            self.assertIn(word, detail)
+
+
+def wait_gone(pid, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        try:
+            with open(f"/proc/{pid}/stat") as f:
+                if f.read().split(") ")[-1].startswith("Z"):
+                    return True
+        except OSError:
+            return True
+        time.sleep(0.1)
+    return False
 
 
 class ModelTests(Base):

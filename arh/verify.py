@@ -13,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import os
 import pwd
+import shutil
+import signal
 import stat
 import subprocess
 import tempfile
@@ -25,6 +27,21 @@ PASS, FAIL, MISSING, NOT_RUN = "PASS", "FAIL", "MISSING", "NOT RUN"
 _UNIT_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
 OUT_MAX = 64 * 1024 * 1024       # (f) の出力のファイルの大きさの上限
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"   # 役割の利用者のプロセスの PATH（root の PATH を渡さない）
+ADMIN_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"   # runuser を解く場所（Debian では /usr/sbin。C・E の判定 PR #62）
+KILL_GRACE = 5.0                 # 時間切れの後、SIGTERM から SIGKILL までの猶予（秒）
+
+
+class RoleBusy(Exception):
+    """役割の鍵が使われている（役割の unit・attach が動いている）：同じ役割で同時に動かさない（R-ORC-9）。"""
+
+
+class RoleLockMissing(Exception):
+    """役割の鍵のファイルが無い（デプロイが作る）。"""
+
+
+def runuser_path() -> str | None:
+    """runuser の絶対パス。役割の環境の PATH（SYSTEM_PATH）では見つからないので、管理の場所で解く。"""
+    return shutil.which("runuser", path=ADMIN_PATH)
 
 
 def seconds(v: str) -> float:
@@ -67,16 +84,54 @@ def role_env(r: str, home: str | None) -> dict[str, str]:
             "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
 
 
+def run_group(argv: list[str], cwd: str, env: dict[str, str], timeout: float,
+              popen: Callable[..., Any] | None = None):
+    """自分の process group で動かし、時間切れなら group ごと止める（SIGTERM → 猶予 → SIGKILL）。子・孫が残らない
+    （runuser だけを殺すと、役割の利用者の子が動き続けた：C の判定 PR #62 の重要 3）。名前の一致では止めない。
+    出力は UTF-8 でないバイトを置き換えて読む（C の軽微）。"""
+    p = (popen or subprocess.Popen)(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, errors="replace", start_new_session=True)
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        for sig, wait in ((signal.SIGTERM, KILL_GRACE), (signal.SIGKILL, None)):
+            try:
+                os.killpg(p.pid, sig)
+            except ProcessLookupError:
+                break
+            try:
+                p.wait(timeout=wait) if wait else p.wait()
+                break
+            except subprocess.TimeoutExpired:
+                continue
+        p.communicate()
+        raise
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
 @dataclass
 class Runner:
-    run: Callable[..., Any] | None = None      # None = 呼ぶときに subprocess.run を引く（試験は全体で差し替える）
+    popen: Callable[..., Any] | None = None    # None = 呼ぶときに subprocess.Popen を引く（試験は全体で差し替える）
     home: Callable[[str], str | None] = role_home
+    locks: str | None = None                   # <state>/locks（役割の鍵 role-<r> を、動かす間ずっと持つ）
 
     def as_role(self, r: str, argv: list[str], cwd: str | None, timeout: float):
-        """役割の利用者で動かす。環境は空から（role_env）、作業の場所の指定が無ければ役割のホーム。"""
+        """役割の利用者で動かす。役割の鍵を取って持ち（取れなければ RoleBusy、無ければ RoleLockMissing）、環境は空から
+        （role_env）、作業の場所の指定が無ければ役割のホーム、runuser は絶対パス、時間切れは group ごと止める。"""
+        if self.locks is None:
+            raise RoleLockMissing("鍵の場所が分からない")
+        ru = runuser_path()
+        if ru is None:
+            raise FileNotFoundError("runuser")
         home = self.home(r)
-        return (self.run or subprocess.run)(["runuser", "-u", f"arh-{r}", "--", *argv], cwd=cwd or home or "/",
-                                            env=role_env(r, home), capture_output=True, text=True, timeout=timeout)
+        try:
+            with _dispatch.try_lock(os.path.join(self.locks, f"role-{r}")) as got:
+                if not got:
+                    raise RoleBusy(r)
+                return run_group([ru, "-u", f"arh-{r}", "--", *argv], cwd or home or "/", role_env(r, home), timeout,
+                                 self.popen)
+        except _dispatch.LockMissing:
+            raise RoleLockMissing(r) from None
 
 
 def _item(key: str, title: str, result: str, detail: str) -> dict[str, str]:
@@ -108,6 +163,12 @@ def check_models(cfg: dict, config_dir: str, runner: Runner, paths: Paths) -> tu
         try:
             p = runner.as_role(r, argv, None, seconds(sec["timeout"]))
             lines = (p.stdout or "").splitlines()
+        except RoleBusy:
+            per[r] = NOT_RUN + "（役割が動いている：役割の鍵が使用中）"
+            continue
+        except RoleLockMissing:
+            per[r] = NOT_RUN + "（役割の鍵が無い）"
+            continue
         except subprocess.TimeoutExpired:
             per[r] = MISSING + "（時間切れ）"
             continue
@@ -150,6 +211,10 @@ def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dic
     argv = [a.replace("{out}", extra["out"]) if extra else a for a in argv]
     try:
         return runner.as_role(r, argv, clone, seconds(sec["timeout"])), ""
+    except RoleBusy:
+        return None, "役割が動いている（役割の鍵が使用中）"
+    except RoleLockMissing:
+        return None, "役割の鍵が無い"
     except subprocess.TimeoutExpired:
         return "timeout", "時間切れ"
     except OSError:
@@ -208,10 +273,10 @@ def check_reproduction(cfg: dict, runner: Runner, paths: Paths,
     return (PASS, "sha256 が一致") if got == sec["expect_sha256"] else (FAIL, f"sha256 が違う（{got[:12]}…）")
 
 
-def run_def(cfg: dict, config_dir: str, runner: Runner | None = None, paths: Paths | None = None,
-            out_dir_fn: Callable[[str], str] = out_dir_for) -> dict[str, tuple[str, str]]:
-    """(d)(e)(f) の結果（項目のキー → (結果, 詳細)）。deploy の verify_items が使う。"""
-    runner, paths = runner or Runner(), paths or Paths()
+def run_def(cfg: dict, config_dir: str, locks_dir: str | None = None, runner: Runner | None = None,
+            paths: Paths | None = None, out_dir_fn: Callable[[str], str] = out_dir_for) -> dict[str, tuple[str, str]]:
+    """(d)(e)(f) の結果（項目のキー → (結果, 詳細)）。deploy の verify_items が使う。locks_dir は <state>/locks。"""
+    runner, paths = runner or Runner(locks=locks_dir), paths or Paths()
     return {"d-models": check_models(cfg, config_dir, runner, paths),
             "e-research-tests": check_research_tests(cfg, runner, paths),
             "f-reproduction": check_reproduction(cfg, runner, paths, out_dir_fn)}
