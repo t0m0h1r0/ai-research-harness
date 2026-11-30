@@ -1,0 +1,5 @@
+  version readable, clean    -> ('PASS', '終了 0（a の research：aaaaaaaaaaaa）')
+  rev-parse fails            -> ('PASS', '終了 0（a の research：版は不明）')
+  status fails               -> ('PASS', '終了 0（a の research：aaaaaaaaaaaa、作業の木の状態は不明）')
+  dirty tree                 -> ('PASS', '終了 0（a の research：aaaaaaaaaaaa、未コミットの変更あり）')
+--- exit 0; real commands reached: 0
