@@ -13,6 +13,7 @@ from __future__ import annotations
 import hashlib
 import os
 import pwd
+import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -23,6 +24,7 @@ from . import dispatch as _dispatch
 PASS, FAIL, MISSING, NOT_RUN = "PASS", "FAIL", "MISSING", "NOT RUN"
 _UNIT_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
 OUT_MAX = 64 * 1024 * 1024       # (f) の出力のファイルの大きさの上限
+SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"   # 役割の利用者のプロセスの PATH（root の PATH を渡さない）
 
 
 def seconds(v: str) -> float:
@@ -57,13 +59,24 @@ class Paths:
         return None
 
 
+def role_env(r: str, home: str | None) -> dict[str, str]:
+    """役割の利用者のプロセスの環境：**空から組み立てる**（root の環境の変数〔認証情報の変数を含む〕を渡さない。
+    役割の unit も空の環境で動く。E の判定 PR #62 の M1、R-SEC-5）。"""
+    user = f"arh-{r}"
+    return {"PATH": SYSTEM_PATH, "HOME": home or "/nonexistent", "USER": user, "LOGNAME": user,
+            "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"}
+
+
 @dataclass
 class Runner:
     run: Callable[..., Any] | None = None      # None = 呼ぶときに subprocess.run を引く（試験は全体で差し替える）
+    home: Callable[[str], str | None] = role_home
 
     def as_role(self, r: str, argv: list[str], cwd: str | None, timeout: float):
-        return (self.run or subprocess.run)(["runuser", "-u", f"arh-{r}", "--", *argv], cwd=cwd,
-                                            capture_output=True, text=True, timeout=timeout)
+        """役割の利用者で動かす。環境は空から（role_env）、作業の場所の指定が無ければ役割のホーム。"""
+        home = self.home(r)
+        return (self.run or subprocess.run)(["runuser", "-u", f"arh-{r}", "--", *argv], cwd=cwd or home or "/",
+                                            env=role_env(r, home), capture_output=True, text=True, timeout=timeout)
 
 
 def _item(key: str, title: str, result: str, detail: str) -> dict[str, str]:
@@ -106,10 +119,20 @@ def check_models(cfg: dict, config_dir: str, runner: Runner, paths: Paths) -> tu
         except Exception:                 # 想定外の形：照らせない
             per[r] = MISSING + "（出力の検査で例外）"
             continue
+        res_obj = chk["result"] if isinstance(chk["result"], dict) else {}
         if chk["model_mismatch"]:
             per[r] = FAIL + "（設定と違うモデル）"
+        elif p.returncode != 0 or res_obj.get("is_error") is True:
+            # 実行が失敗した：応答のモデルを確かめたことにならない（E の判定 PR #62 の M2）
+            per[r] = MISSING + f"（実行の失敗：終了 {p.returncode}）"
+        elif chk["parse_errors"]:
+            # 読めない行に別のモデルの応答がありうる：照らしきれていない（判定の本体と同じ扱い）
+            per[r] = MISSING + "（読めない行がある）"
         elif chk["shape_errors"] or chk["init_model"] is None or chk["result"] is None or not chk["model_seen"]:
             per[r] = MISSING + "（出力が不完全・形が違う）"
+        elif chk["forbidden"]:
+            # 起動の経路を増やす道具が残っている：モデルは一致だが、判定の本体はこの場合に保留にする（E の Minor 2）
+            per[r] = PASS + f"（注意：起動の経路の道具が残る {len(chk['forbidden'])} 件。判定は保留にする）"
         else:
             per[r] = PASS
     res = _worst([v.split("（")[0] for v in per.values()])
@@ -172,8 +195,10 @@ def check_reproduction(cfg: dict, runner: Runner, paths: Paths,
     if p.returncode != 0:
         return FAIL, f"終了 {p.returncode}"
     try:
-        fd = os.open(out, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(out, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)    # FIFO で止まらない（E の Minor 1）
         with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return MISSING, "出力が通常のファイルでない"
             data = f.read(OUT_MAX + 1)
     except OSError:
         return MISSING, "出力のファイルが無い・読めない"

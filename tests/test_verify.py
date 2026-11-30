@@ -34,15 +34,15 @@ def tearDownModule():
         n.stop()
 
 
-def stream(model=MODEL, init=True, result=True, usage=None):
+def stream(model=MODEL, init=True, result=True, usage=None, is_error=False, tools=("Read",), extra=""):
     out = []
     if init:
-        out.append({"type": "system", "subtype": "init", "model": model, "tools": ["Read"], "mcp_servers": [],
+        out.append({"type": "system", "subtype": "init", "model": model, "tools": list(tools), "mcp_servers": [],
                     "session_id": "s"})
     out.append({"type": "assistant", "message": {"model": model, "content": []}})
     if result:
-        out.append({"type": "result", "is_error": False, "modelUsage": {(usage or model): {}}, "session_id": "s"})
-    return "\n".join(json.dumps(o) for o in out) + "\n"
+        out.append({"type": "result", "is_error": is_error, "modelUsage": {(usage or model): {}}, "session_id": "s"})
+    return "\n".join(json.dumps(o) for o in out) + "\n" + extra
 
 
 class FakeRunner(vf.Runner):
@@ -98,7 +98,29 @@ class NetTests(Base):
     def test_default_runner_hits_the_net(self):
         self.assertTrue(getattr(vf.subprocess.run, "net", False))
         with self.assertRaises(AssertionError):
-            vf.Runner().as_role("a", ["true"], None, 1)
+            vf.Runner(home=lambda r: None).as_role("a", ["true"], None, 1)
+
+    def test_role_process_gets_an_empty_environment(self):
+        # root の環境の変数（認証情報の変数を含む）を役割の利用者のプロセスに渡さない（E の判定 PR #62 の M1、R-SEC-5）
+        seen = []
+
+        def run(argv, **kw):
+            seen.append((argv, kw))
+            return done(0)
+        caller = os.path.join(self.tmp.name, "caller-only")            # 呼んだ側だけの場所（合成。実行時に作る）
+        fake = {"CLAUDE_CODE_OAUTH_TOKEN": "fake-oauth", "ANTHROPIC_API_KEY": "fake-key", "GH_TOKEN": "fake-gh",
+                "PATH": caller + "/bin:/usr/bin", "PYTHONPATH": caller + "/lib", "CLAUDE_CONFIG_DIR": caller + "/cfg"}
+        role_home = os.path.join(self.tmp.name, "role-home-")
+        with mock.patch.dict(os.environ, fake):
+            vf.Runner(run=run, home=lambda r: role_home + r).as_role("a", ["claude", "-p", "x"], None, 5)
+        argv, kw = seen[0]
+        self.assertEqual(argv[:4], ["runuser", "-u", "arh-a", "--"])
+        self.assertEqual(kw["env"], {"PATH": vf.SYSTEM_PATH, "HOME": role_home + "a", "USER": "arh-a", "LOGNAME": "arh-a",
+                                     "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8"})
+        self.assertFalse(any(v.startswith("fake") or caller in v for v in kw["env"].values()))
+        self.assertEqual(kw["cwd"], role_home + "a")           # 呼んだ場所でなく、役割のホーム
+        vf.Runner(run=run, home=lambda r: "/h").as_role("e", ["python", "-V"], "/clone", 5)
+        self.assertEqual(seen[1][1]["cwd"], "/clone")
 
 
 class ModelTests(Base):
@@ -142,6 +164,23 @@ class ModelTests(Base):
         def broken(r, argv, cwd):
             raise FileNotFoundError("runuser")
         self.assertEqual(vf.check_models(self.cfg, "/cfg", FakeRunner(broken), self.paths)[0], vf.MISSING)
+
+    def test_failed_run_unreadable_lines_and_error_result_are_missing(self):
+        # 実行の失敗・読めない行は、応答のモデルを確かめたことにならない（E の判定 PR #62 の M2）
+        self.login("a", "c")
+        cut = '{"type": "assistant", "message": {"model": "claude-sonnet-5-5", "con'   # 途中で切れた別のモデルの応答
+        for out, code in ((stream(), 1), (stream(is_error=True), 0), (stream(extra=cut + "\n"), 0),
+                          (stream(extra="garbage\n"), 0)):
+            fr = FakeRunner(lambda r, argv, cwd, out=out, code=code: done(code, out))
+            res, detail = vf.check_models(self.cfg, "/cfg", fr, self.paths)
+            self.assertEqual(res, vf.MISSING, (code, out[-80:], detail))
+
+    def test_launch_path_tools_are_noted(self):
+        self.login("a", "c")
+        fr = FakeRunner(lambda r, argv, cwd: done(0, stream(tools=("Read", "CronCreate"))))
+        res, detail = vf.check_models(self.cfg, "/cfg", fr, self.paths)
+        self.assertEqual(res, vf.PASS)
+        self.assertIn("起動の経路の道具", detail)
 
     def test_fail_beats_missing_and_not_run(self):
         self.login("a", "c")
@@ -237,6 +276,13 @@ class ReproductionTests(Base):
             os.symlink(target, argv[argv.index("--out") + 1])
             return done(0)
         self.assertEqual(vf.check_reproduction(self.cfg, FakeRunner(link), self.paths, self.outdir)[0], vf.MISSING)
+
+    def test_fifo_output_does_not_hang(self):
+        def fifo(r, argv, cwd):
+            os.mkfifo(argv[argv.index("--out") + 1])
+            return done(0)
+        res, detail = vf.check_reproduction(self.cfg, FakeRunner(fifo), self.paths, self.outdir)
+        self.assertEqual((res, detail), (vf.MISSING, "出力が通常のファイルでない"))
 
     def test_not_run_creates_no_out_dir(self):
         self.have_clone = False
