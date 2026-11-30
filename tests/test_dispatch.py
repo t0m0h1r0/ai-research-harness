@@ -165,6 +165,15 @@ class DispatchTests(Env):
         with open(self.paths.unknown_count("a")) as f:
             self.assertEqual(json.load(f)["n"], 288)                 # dry-run は数えない
 
+    def test_unknown_reason_change_is_reported_again(self):
+        for k in range(3):
+            self.run_dispatch(reads(ok=False), now=NOW + 300 * k)       # 3 回目で知らせる
+        dp.write_json(self.paths.hold("a"), {"problems": ["x"]})        # 原因が変わる（保留）
+        rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")), now=NOW + 900)
+        self.assertTrue(any(n["role"] == "a" and "不明が" in n["problem"] for n in rep["notifications"]))
+        rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")), now=NOW + 1200)
+        self.assertFalse(any(n["role"] == "a" and "不明が" in n["problem"] for n in rep["notifications"]))
+
     def test_unknown_count_old_format_is_read(self):
         dp.write_json(self.paths.unknown_count("a"), 2)               # 前の版の形（回数だけ）
         rep = self.run_dispatch(reads(ok=False))
@@ -802,6 +811,16 @@ class SystemdLauncherTests(Env):
                          "consecutive_failures": 0, "consecutive_rate_limits": 0, "jobs_done_since": []}})
         rep, starts = self.cycle(4)                                   # 同じキュー
         self.assertEqual(starts, [])
+
+    def test_unknown_notes_for_handoff_follow_once_then_12h_across_retries(self):
+        # 受け渡しの不明：1 時間ごとの頼み直しの周で数え直さない（E の判定 PR #56 の Minor 1。24 時間で 24 件だった）
+        times = []
+        for k in range(288):
+            rep, _ = self.cycle(k)
+            if any(n["role"] == "a" and "不明が" in n["problem"] for n in rep["notifications"]):
+                times.append(k)
+        self.assertEqual(len(times), 2, times)                         # 不明の 3 回目と、その 12 時間後
+        self.assertEqual(times[1] - times[0], 12 * 12)
 
     def test_failed_systemctl_start_is_counted(self):
         for k in range(3):
