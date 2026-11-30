@@ -101,6 +101,7 @@ flock -w 1 <state>/locks/role-<r> \
 - 単一の入口 `arh deploy` が全ての段（preflight・dependencies・os-users・repositories・layout・auth・scheduling・verification・start）を報告し、**未実装の段は「未実装」と出して黙って飛ばさない**（R-DEP-10）。
 - 動作の確認（R-DEP-9）の (a)〜(f) を PASS・FAIL・MISSING・NOT RUN で記録し、全てが PASS で未実装の段が無いときだけ開始できる。(d)(e)(f) は M5 まで NOT RUN なので、**M5 の前は自律の研究を開始しない。**
 - **展開の経路と順**（#37、R-DEP-10）：
+  - **1 つの入口**（R-DEP-10。F の判断、PR #55・#37）：`arh deploy --system [--apply]` が、下の 1（展開）→ 2（管理者の段）→ 動作の確認（R-DEP-9）→ 開始の条件 を 1 回で行う。**前の段が成功した同じ実行の中でだけ次の段に進む**。dry-run は、展開がまだ無ければ管理者の段を計画しない（展開の後に計画する）、展開が済んでいれば管理者の段も dry-run で計画する。`--enable-timer` は、動作の確認が全て PASS で未実装の段が無いときだけ、確認の後に timer を有効にする（R-DEP-6。今は (d)(e)(f) と開始の段が未実装なので有効にならない）。`arh deploy-admin` は、管理者の段だけを流し直す命令として残す。
   1. `arh deploy --system`（本物の計算機。既定は dry-run と同じ表示だけ。**変更は `--apply` の明示、root で**）：layout の段で、`<config>`・`<state>`（鍵のファイル・役割の記録の場所・初期の記録）・作業の場所を置く。**計画の物が、利用者のホーム・`~/.claude`・生きている作業の場所に一つでも触れれば止める**（同じ・その中・それを含む）。役割のホームは置かない（次の os-users の段が `useradd -m` で作る）。既にある系のディレクトリ（`/etc` など）は途中の親として扱わない。`--prefix <一時の場所>` は試験の展開（今までどおり）。
   2. `arh deploy-admin`（root。既定でない根は `--dry-run` だけ）：os-users → ownership（所有と権限を 8.1 節の表に）→ trust（root が動かす道具・解釈系〔入口で 1 回だけ実体に解く〕・設定と上の階層）→ units（役割の unit・drop-in）→ scheduling（判定の unit・timer〔明示のときだけ有効〕・polkit）。
   3. 認証（利用者の操作）と、判定の timer の有効化（運用者の明示）。
