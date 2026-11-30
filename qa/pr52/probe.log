@@ -1,0 +1,5 @@
+A: arh job stop, child ignores SIGTERM, then SIGKILL of wrapper and child      status=running end_reason(read)=stopped stop mark=True
+B: arh job stop while waiting for the GPU, one SIGTERM                         status=ended end_reason(read)=stopped stop mark=True
+B: arh job stop while waiting for the GPU, two SIGTERMs                        status=ended end_reason(read)=stopped stop mark=True
+C: two SIGTERMs while running, system stopping, child saves and exits 0        status=ended end_reason(read)=interrupted stop mark=False
+D: child then wrapper SIGTERM, system stopping                                 status=ended end_reason(read)=interrupted stop mark=False

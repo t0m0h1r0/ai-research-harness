@@ -1,0 +1,8 @@
+killed            (PR 50) raise at once while launching
+killed            (PR 50) not forwarded after launch
+killed            second SIGTERM raises again
+killed            SIGTERM after the child finished counted
+killed            dead running record ignores the stop mark
+SURVIVED          previous_end read after clearing (resume)
+SURVIVED          resume's completed check without the state
+SURVIVED          control: no change
