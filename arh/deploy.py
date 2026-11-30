@@ -655,6 +655,53 @@ def _stop_timer(system_root: str) -> dict[str, Any]:
 TIMER_DISABLED = "動作の確認が全て PASS でない・展開が失敗で終わったので、判定の timer を止めて無効にした（R-DEP-6）"
 
 
+def _shielded(fn, *a):
+    """SIGINT・SIGTERM・SIGHUP を受け流しながら fn を呼ぶ（主の流れの中だけ。ほかでは普通に呼ぶ）。"""
+    import signal as _signal
+    import threading as _threading
+    if _threading.current_thread() is not _threading.main_thread():
+        return fn(*a)
+    sigs = (_signal.SIGINT, _signal.SIGTERM, _signal.SIGHUP)
+    old = [_signal.signal(sg, _signal.SIG_IGN) for sg in sigs]
+    try:
+        return fn(*a)
+    finally:
+        for sg, h in zip(sigs, old):
+            _signal.signal(sg, h)
+
+
+DISPATCH_WAIT = 300.0      # 動いている判定の 1 回の終わりを待つ上限（秒）
+AFTER_PRE = "（判定の timer は始める前に止めて無効にした。ほかは変えていない）"   # 鍵は停止の後に取る（C の判定 PR #78）
+
+
+def _hold_dispatch_lock(root: str, profile_path: str, local_path: str | None) -> int | None:
+    """判定の鍵（<state>/locks/dispatch）を取って fd を返す。鍵のファイルがまだ無い（初めての展開）なら None。
+    上限まで待っても取れなければ、何も変えずに失敗にする。"""
+    import fcntl as _fcntl
+    import time as _time
+    try:
+        cfg = _config.load(profile_path, local_path)
+    except (_config.ConfigError, OSError):
+        return None                       # 設定の誤りは後の段で報告する
+    path = os.path.join(under(root, cfg["deploy"]["state"]), "locks", "dispatch")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except (FileNotFoundError, NotADirectoryError):
+        return None                       # まだ無い（初めての展開）か、上の階層が衝突（展開の検査が報告する）
+    except OSError:
+        raise DeployError("dispatch", ["判定の鍵を開けない（リンクなど）" + AFTER_PRE]) from None
+    end = _time.monotonic() + DISPATCH_WAIT
+    while True:
+        try:
+            _fcntl.flock(fd, _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if _time.monotonic() >= end:
+                os.close(fd)
+                raise DeployError("dispatch", ["動いている判定の 1 回が上限の時間までに終わらない" + AFTER_PRE]) from None
+            _time.sleep(0.5)
+
+
 TIMER_PRE = "展開を始める前に判定の timer を止めて無効にした（流し直しの間に判定が役割を起こさないため。#70）"
 
 
@@ -674,17 +721,37 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, *args,
     root = kw.get("system_root", "/")
     box: dict = {}
     pre = None
+    lock_fd = None
     if live and (root != "/" or os.geteuid() == 0):
         pre = stop(root)
         if not pre["ok"]:
             raise DeployError("timer", ["展開を始める前に判定の timer を止められたと確かめられない（何も変えていない）",
                                         pre["detail"]], {"timer": pre})
+        # 動いている判定の 1 回（arh-dispatch.service）の終わりを待ち、展開の間は判定の鍵を持つ（判定は鍵が取れなければ
+        # 「ほかの判定が動いている」で拒む）。timer を止めても、動いている 1 回は止まらない（C・E の判定 PR #74）
+        # 鍵の待ちで失敗・中断しても、始める前の停止の結果を報告に入れる（timer は止まったまま。C の重要・E の Minor 1、PR #78）
+        try:
+            lock_fd = _hold_dispatch_lock(root, profile_path, local_path)
+        except DeployError as e:
+            e.report = {"timer": pre, "timer_pre": pre}
+            raise
+        except BaseException as e:
+            e.arh_timer = pre
+            raise
+    try:
+        return _deploy_guarded(profile_path, local_path, prefix, args, kw, live, stop, root, box, pre)
+    finally:
+        if lock_fd is not None:
+            os.close(lock_fd)
+
+
+def _deploy_guarded(profile_path, local_path, prefix, args, kw, live, stop, root, box, pre):
     try:
         out = _deploy_once(profile_path, local_path, prefix, *args, report_box=box, **kw)
     except BaseException as e:      # 中断（KeyboardInterrupt・SIGTERM で上げる SystemExit）も含む
         if not live or (isinstance(e, DeployError) and e.step == "system"):
             raise                     # 何も始めていない（root でない・引数の誤り）：止めない
-        info = stop(root)
+        info = _shielded(stop, root)  # 停止の最中のもう一度の中断で、停止そのものを止めない（E の判定 PR #74 の Minor 1）
         part = box.get("report") or {}
         part["timer"] = info
         if pre is not None:

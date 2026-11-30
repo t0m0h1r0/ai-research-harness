@@ -546,7 +546,10 @@ class SingleEntryTests(SystemBase):
             raise AssertionError("SIGTERM の受け手が設定されていない")
         sg.signal(sg.SIGTERM, guard)
         self.addCleanup(sg.signal, sg.SIGTERM, original)
-        with mock.patch.object(m.deploy, "deploy", fake_deploy), self.assertRaises(SystemExit) as cm:
+        import contextlib
+        import io
+        with mock.patch.object(m.deploy, "deploy", fake_deploy), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit) as cm:
             m.main(["deploy", "--profile", PROFILE, "--system", "--apply"])
         self.assertEqual(cm.exception.code, 128 + sg.SIGTERM)
         self.assertIsNot(seen["handler"], guard)
@@ -606,6 +609,132 @@ class SingleEntryTests(SystemBase):
         self.assertFalse(rep["ready_to_start"])
         self.assertIn("R-DEP-6", rep["timer_disabled"])
         self.assertEqual(fs.calls, [self.root, self.root])
+
+    def test_cli_reports_interrupt_with_timer_and_sighup_is_an_interrupt(self):
+        # 中断の経路でも停止の結果を 1 行出す（C の判定 PR #74 の軽微 1・E の Minor 1）。SIGHUP も中断（軽微 2）
+        import contextlib
+        import io
+        import signal as sg
+        from arh import __main__ as m
+        err = KeyboardInterrupt()
+        err.arh_timer = {"ok": True, "state": "disabled"}
+        buf = io.StringIO()
+        with mock.patch.object(m.deploy, "deploy", side_effect=err), contextlib.redirect_stdout(buf), \
+                self.assertRaises(KeyboardInterrupt):
+            m.main(["deploy", "--profile", PROFILE, "--system", "--apply"])
+        out = json.loads(buf.getvalue())
+        self.assertEqual((out["failed_step"], out["timer"]["state"]), ("interrupted", "disabled"))
+        original = sg.getsignal(sg.SIGHUP)
+
+        def guard(signum, frame):
+            raise AssertionError("SIGHUP の受け手が設定されていない")
+        sg.signal(sg.SIGHUP, guard)
+        self.addCleanup(sg.signal, sg.SIGHUP, original)
+
+        def fake_deploy(*a, **k):
+            os.kill(os.getpid(), sg.SIGHUP)
+            time.sleep(1)
+            return {}
+        with mock.patch.object(m.deploy, "deploy", fake_deploy), contextlib.redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit) as cm:
+            m.main(["deploy", "--profile", PROFILE, "--system", "--apply"])
+        self.assertEqual(cm.exception.code, 128 + sg.SIGHUP)
+        self.assertIs(sg.getsignal(sg.SIGHUP), guard)                # 元に戻す
+
+    def test_cli_keeps_ignored_signals_ignored(self):
+        # 元が無視（nohup の SIGHUP など）なら置き換えない：端末の切断で展開を止めない（C の軽微 1・E の Minor 2、PR #78）
+        import signal as sg
+        from arh import __main__ as m
+        seen = {}
+        original = sg.getsignal(sg.SIGHUP)
+        sg.signal(sg.SIGHUP, sg.SIG_IGN)
+        self.addCleanup(sg.signal, sg.SIGHUP, original)
+
+        def fake_deploy(*a, **k):
+            seen["hup"], seen["term"] = sg.getsignal(sg.SIGHUP), sg.getsignal(sg.SIGTERM)
+            return {"ready_to_start": True}
+        import contextlib
+        import io
+        with mock.patch.object(m.deploy, "deploy", fake_deploy), contextlib.redirect_stdout(io.StringIO()):
+            m.main(["deploy", "--profile", PROFILE, "--system", "--apply"])
+        self.assertIs(seen["hup"], sg.SIG_IGN)
+        self.assertTrue(callable(seen["term"]))                         # 無視でない物は置き換える
+        self.assertIs(sg.getsignal(sg.SIGHUP), sg.SIG_IGN)
+
+    def test_stop_after_failure_is_shielded_from_another_signal(self):
+        # 停止の最中のもう一度の中断で、停止そのものを止めない（E の判定 PR #74 の Minor 1）
+        import signal as sg
+        seen = []
+
+        # SIGINT・SIGTERM・SIGHUP のどれでも（E の判定 PR #78 の Minor 3：SIGINT を外す変異が残った）
+        for signum in (sg.SIGINT, sg.SIGTERM, sg.SIGHUP):
+            with self.subTest(signal=signum):
+                seen = []
+
+                def stop(root):
+                    if seen:                                           # 2 回目（失敗の後の停止）の最中に信号
+                        os.kill(os.getpid(), signum)
+                        time.sleep(0.2)
+                    seen.append(root)
+                    return {"ok": True, "state": "disabled", "active": "inactive", "detail": "x"}
+                original = sg.getsignal(signum)
+                sg.signal(signum, lambda *a: (_ for _ in ()).throw(SystemExit(128 + signum)))
+                self.addCleanup(sg.signal, signum, original)
+
+                def doctor(*a, **k):
+                    raise RuntimeError("x")
+                with self.assertRaises(dp.DeployError):
+                    self.run_system(apply=True, timer_stop_fn=stop, run_doctor=True, doctor_fn=doctor)
+                self.assertEqual(len(seen), 2)                         # 停止は最後まで済んだ
+                sg.signal(signum, original)
+
+    def test_deploy_waits_for_a_running_dispatch_and_holds_its_lock(self):
+        # 動いている判定の 1 回の終わりを待ち、展開の間は判定の鍵を持つ（C・E の判定 PR #74）
+        from arh import dispatch as dpm
+        p = mock.patch.object(dp, "DISPATCH_WAIT", 0.3)                # 鍵を外さない誤りで、待たずに失敗する
+        p.start()
+        self.addCleanup(p.stop)
+        self.run_system(apply=True)                                    # 鍵のファイルができる
+        lock = os.path.join(self.root, "var/lib/arh/basilisk-cupy/locks/dispatch")
+        self.assertTrue(os.path.exists(lock))
+        fa = FakeAdmin()
+        with dpm.try_lock(lock) as got:
+            self.assertTrue(got)
+            with self.assertRaises(dp.DeployError) as cm:
+                self.run_system(apply=True, admin_fn=fa)
+        self.assertEqual(cm.exception.step, "dispatch")
+        self.assertEqual(fa.calls, [])                                  # timer のほかは何も変えない
+        # timer は始める前に止めてある：その結果を報告に入れ、「何も変えていない」と言わない（C の重要・E の Minor 1、PR #78）
+        self.assertEqual(cm.exception.report["timer_pre"]["state"], "disabled")
+        self.assertEqual(cm.exception.report["timer"]["state"], "disabled")
+        self.assertIn("止めて無効にした", cm.exception.problems[0])
+        self.assertNotIn("何も変えていない", cm.exception.problems[0])
+        from arh import __main__ as m
+        import contextlib
+        import io
+        buf = io.StringIO()
+        with mock.patch.object(m.deploy, "deploy", side_effect=cm.exception), contextlib.redirect_stdout(buf):
+            m.main(["deploy", "--profile", PROFILE, "--system"])
+        self.assertEqual(json.loads(buf.getvalue())["timer_pre"]["state"], "disabled")   # CLI の報告にも
+        # 待ちの最中の中断：始める前の停止の結果を中断の報告に渡す
+        with mock.patch.object(dp, "_hold_dispatch_lock", side_effect=KeyboardInterrupt()), \
+                self.assertRaises(KeyboardInterrupt) as ci:
+            self.run_system(apply=True)
+        self.assertEqual(ci.exception.arh_timer["state"], "disabled")
+        seen = []
+
+        def admin(*a, **k):
+            with dpm.try_lock(lock) as got:
+                seen.append(got)                                       # 展開の間、判定は鍵を取れない
+            return FakeAdmin()(*a, **k)
+        self.run_system(apply=True, admin_fn=admin)
+        self.assertEqual(seen, [False])
+        with dpm.try_lock(lock) as got:
+            self.assertTrue(got)                                       # 終わったら離す
+        with self.assertRaises(dp.DeployError):                         # 失敗の経路でも離す
+            self.run_system(apply=True, admin_fn=FakeAdmin(ok=False))
+        with dpm.try_lock(lock) as got:
+            self.assertTrue(got)
 
     def test_cli_reports_timer_on_failure(self):
         from arh import __main__ as m

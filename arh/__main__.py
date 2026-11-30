@@ -181,13 +181,17 @@ def cmd_deploy(a: argparse.Namespace) -> int:
     if a.enable_timer and a.disable_timer:
         print("arh: --enable-timer と --disable-timer は一緒に使えない", file=sys.stderr)
         return 2
-    old_term = None
+    import signal as _signal
+    old_handlers: dict = {}
     if a.system and a.apply:
-        # SIGTERM を中断として上げる（deploy の包みが timer を止めてから上げる。#70 の 1）
+        # SIGTERM を中断として上げる（deploy の包みが timer を止めてから上げる。#70 の 1）。端末・ssh の切断（SIGHUP）も
+        # 中断として（C の判定 PR #74 の軽微 2）。**元が無視（SIG_IGN）なら置き換えない**：`nohup` で流した展開を、
+        # 端末の切断で止めない（C・E の判定 PR #78）
         def on_term(signum, _frame):
             raise SystemExit(128 + signum)
-        import signal as _signal
-        old_term = _signal.signal(_signal.SIGTERM, on_term)
+        for sg in (_signal.SIGTERM, _signal.SIGHUP):
+            if _signal.getsignal(sg) is not _signal.SIG_IGN:
+                old_handlers[sg] = _signal.signal(sg, on_term)
     try:
         rep = deploy.deploy(a.profile, a.local, os.path.abspath(a.prefix) if a.prefix else None, dry_run=a.dry_run,
                             claude_home=a.claude_home, run_doctor=not a.skip_doctor, network=not a.offline,
@@ -198,7 +202,7 @@ def cmd_deploy(a: argparse.Namespace) -> int:
     except deploy.DeployError as e:
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": e.step, "problems": e.problems}
         if e.report is not None:      # 途中まで進んだ段（管理者の段の済んだ操作・timer の停止）
-            rep.update({k: e.report[k] for k in ("stages", "admin", "timer") if k in e.report})
+            rep.update({k: e.report[k] for k in ("stages", "admin", "timer", "timer_pre") if k in e.report})
         code = 1
     except config.ConfigError as e:   # 誤りの文はパスや値を含みうるので、件数だけ（#15 の M1 と同じ扱い）
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": "config",
@@ -213,10 +217,16 @@ def cmd_deploy(a: argparse.Namespace) -> int:
         if getattr(e, "arh_timer", None):
             rep["timer"] = e.arh_timer
         code = 1
+    except (KeyboardInterrupt, SystemExit) as e:
+        # 中断の経路でも、timer の停止の結果を 1 行出す（C の判定 PR #74 の軽微 1・E の Minor 1）
+        info = getattr(e, "arh_timer", None)
+        print(json.dumps({"failed_step": "interrupted", "dry_run": a.dry_run,
+                          "timer": info if info is not None else {"ok": None, "detail": "停止の結果が無い（始める前の中断）"}},
+                         ensure_ascii=False))
+        raise
     finally:
-        if old_term is not None:
-            import signal as _signal
-            _signal.signal(_signal.SIGTERM, old_term)
+        for sg, h in old_handlers.items():
+            _signal.signal(sg, h)
     print(json.dumps(rep, ensure_ascii=False, indent=2))
     return code
 
