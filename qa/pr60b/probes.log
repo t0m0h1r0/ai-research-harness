@@ -1,0 +1,16 @@
+queue empty every 2 cycle, unit never starts, 24 h: systemctl start 26, notifications 3, launch record True
+queue empty every 3 cycle, unit never starts, 24 h: systemctl start 26, notifications 3, launch record True
+queue empty every 4 cycle, unit never starts, 24 h: systemctl start 26, notifications 3, launch record True
+(b) the unknown reason alternating every cycle: 4 notifications in 24 h
+(c) queue empty after 3 failed starts: notifications ['不明が 3 回続いた（session-unknown/han'] | unknown file left: False | launch record left: False
+by text: {'起動を 3 回頼んだが、開始の記録が書かれない（unit が開始の段より前に失敗している見込み。不明にした）': 1, '不明が 3 回続いた（session-unknown/handoff）': 1, '不明が 135 回続いた（session-unknown/handoff）': 1}
+lines appended to notifications.jsonl for role a: 3 of 3
+(1) manual start a day later takes signature '9b831248548cb03e' (the day-old request), reason 'manual', pending_stale True
+    the same queue after that manual run: launched again = False
+(2) unknown for another reason from cycle 6 on (a hold): notifications over 20 cycles: ['不明が 3 回続いた（unread）', '不明が 7 回続いた（session-unknown/hold）']
+cycle 1: start 1, notes []
+cycle 2: start 1, notes []
+cycle 3: start 1, notes []
+cycle 4: start 0, notes ['起動を 3 回頼んだが、開始の記録が書かれない（']
+cycle 5: start 0, notes []
+cycle 6: start 0, notes ['不明が 3 回続いた（session-unkno']

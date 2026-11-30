@@ -1,0 +1,4 @@
+empty with probability 0.5 in blocks of  1 cycles, 48 h: starts  80, handoff notes 20, first at cycle 6
+empty with probability 0.3 in blocks of  2 cycles, 48 h: starts  72, handoff notes 15, first at cycle 3
+empty with probability 0.8 in blocks of  1 cycles, 48 h: starts  66, handoff notes 18, first at cycle 37
+empty with probability 0.5 in blocks of 15 cycles, 48 h: starts  48, handoff notes 10, first at cycle 3
