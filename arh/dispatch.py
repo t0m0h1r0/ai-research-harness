@@ -805,12 +805,12 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
             p = paths.unknown_count(e["role"])
             n = 0
             if e["wake"] is None:
-                reported = None
+                reported, kind = None, None
                 try:
                     with open(p) as f:
                         d = json.loads(f.read() or "0")
-                    if isinstance(d, dict):    # {"n", "reported"}。前の版は回数だけ
-                        n, reported = int(d.get("n", 0)), d.get("reported")
+                    if isinstance(d, dict):    # {"n", "reported", "kind"}。前の版は回数だけ
+                        n, reported, kind = int(d.get("n", 0)), d.get("reported"), d.get("kind")
                         reported = float(reported) if reported is not None else None
                     else:
                         n = int(d)
@@ -819,14 +819,21 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                 n += 1
                 # 3 回で 1 回知らせ、その後は 12 時間おき（周期ごとに重ねない。E の判定 PR #51 の Minor 1：
                 # 周期ごとだと 24 時間で 1 役割 200 件を超える）。役割の鍵の長い使用の知らせと同じ間隔
-                due = n >= UNKNOWN_REPORT_AFTER and (reported is None or now - reported >= UNKNOWN_REPEAT_AFTER)
+                # 不明の原因（reason_kind）が変わったら、12 時間を待たずに知らせ直す（E の判定 PR #56 の Minor 2）
+                due = n >= UNKNOWN_REPORT_AFTER and (reported is None or now - reported >= UNKNOWN_REPEAT_AFTER
+                                                     or (kind is not None and kind != e["reason_kind"]))
                 if due:
                     notes.append({"role": e["role"], "problem": f"不明が {n} 回続いた（{e['reason_kind']}）",
                                   "notify": cfg["dispatch"].get("anomaly_role")})
                     reported = now
                 if not dry_run:
-                    write_json(p, {"n": n, "reported": reported})
+                    write_json(p, {"n": n, "reported": reported, "kind": e["reason_kind"]})
             elif os.path.exists(p) and not dry_run:
+                h = sessions.get(e["role"], {}).get("handoff")
+                if h is not None and not h["started"]:
+                    # 受け渡しが答え合わせできないまま 1 時間ごとに頼み直す周：まだ不明が続いている。回数と知らせの時刻を
+                    # 持ち越す（消すと、頼み直しのたびに数え直して知らせる。E の判定 PR #56 の Minor 1）
+                    continue
                 os.unlink(p)
         # 役割の鍵が長く使われ続けている（ほかの役割が読み取りで開いて持ち続けると、不明でなく動作中になる）
         for r in roles:
