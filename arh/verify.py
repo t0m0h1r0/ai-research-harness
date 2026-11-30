@@ -267,6 +267,30 @@ def check_models(cfg: dict, config_dir: str, runner: Runner, paths: Paths) -> tu
     return res, "、".join(f"{r}={v}" for r, v in per.items())
 
 
+# 作業の木の清潔さを、クローンの設定で隠されない形で読む（E の判定 PR #80 の Minor 1）：
+#   status：未追跡の一覧の設定（status.showUntrackedFiles）と fsmonitor・untracked のキャッシュを、その場で上書きする
+#   未追跡：`.gitignore` の規則だけで外す（`.git/info/exclude`・利用者の除外のファイルで隠さない）
+#   索引の印：assume-unchanged（小文字）・skip-worktree（S）など、普通（H）でない印が 1 つでもあれば清潔と言わない
+_GIT_C = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "status.showUntrackedFiles=all"]
+CLEAN_CMDS = (["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
+              ["ls-files", "--others", "--exclude-per-directory=.gitignore"],
+              ["ls-files", "-v"])
+
+
+def _clean(runner: "Runner", r: str, clone: str) -> bool | None:
+    """True = 清潔、False = 変更・未追跡の物・普通でない索引の印がある、None = 読めない。"""
+    outs = []
+    for sub in CLEAN_CMDS:
+        p = runner.as_role(r, ["git", *_GIT_C, "-C", clone, *sub], None, 120)
+        if p.returncode != 0:
+            return None
+        outs.append(p.stdout or "")
+    status, others, flags = outs
+    if status.strip() or others.strip():
+        return False
+    return all(line.startswith("H ") for line in flags.splitlines() if line.strip())
+
+
 def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dict[str, str] | None = None):
     r, repo = sec["role"], sec["repo"]
     clone, py = paths.clone(cfg, r, repo), paths.python(cfg, r)
@@ -279,12 +303,10 @@ def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dic
     head, clean = None, None
     try:
         h = runner.as_role(r, ["git", "-C", clone, "rev-parse", "HEAD"], None, 60)
-        st = runner.as_role(r, ["git", "-C", clone, "status", "--porcelain"], None, 120)
         out = (h.stdout or "").strip()
         if h.returncode == 0 and re.match(r"^[0-9a-f]{40}$", out):
             head = out[:12]
-        if st.returncode == 0:
-            clean = not (st.stdout or "").strip()
+        clean = _clean(runner, r, clone)
     except (RoleBusy, RoleLockMissing, OSError, subprocess.TimeoutExpired):
         pass
     ver = (head or "版は不明") + {True: "", False: "、未コミットの変更あり", None: "、作業の木の状態は不明"}[clean]
