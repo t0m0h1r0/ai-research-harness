@@ -52,20 +52,23 @@ def stream(model=MODEL, init=True, result=True, usage=None, is_error=False, tool
     return "\n".join(json.dumps(o) for o in out) + "\n" + extra
 
 
+def done(code=0, out=""):
+    return subprocess.CompletedProcess([], code, out, "")
+
+
 class FakeRunner(vf.Runner):
-    def __init__(self, fn):
+    def __init__(self, fn, head=done(0, "cd" * 20 + "\n"), status=done(0, "")):
         super().__init__()
-        self.fn, self.calls = fn, []
+        self.fn, self.calls, self.head, self.status = fn, [], head, status
 
     def as_role(self, r, argv, cwd, timeout):
         if argv[:1] == ["git"]:                       # 確かめた版の記録（E の判定 PR #75 の Major 2）
-            return done(0, "cd" * 20 + "\n") if "rev-parse" in argv else done(0, "")
+            got = self.head if "rev-parse" in argv else self.status
+            if isinstance(got, BaseException):
+                raise got
+            return got
         self.calls.append({"role": r, "argv": argv, "cwd": cwd, "timeout": timeout})
         return self.fn(r, argv, cwd)
-
-
-def done(code=0, out=""):
-    return subprocess.CompletedProcess([], code, out, "")
 
 
 class Base(unittest.TestCase):
@@ -431,6 +434,28 @@ class ResearchTests(Base):
         self.assertEqual(vf.check_research_tests(self.cfg, fr, self.paths)[0], vf.NOT_RUN)
         self.assertEqual(fr.calls, [])
 
+    def test_unknown_version_or_dirty_tree_is_not_a_pass(self):
+        # 版・作業の木の状態が分からない、未コミットの変更がある → 再現できない確認なので MISSING（E の判定 50a95d5 の Minor 1・2）
+        ok = lambda *a: done(0)
+        cases = [({"head": done(128, "")}, "版は不明"),                             # rev-parse の失敗
+                 ({"head": done(128, "cd" * 20 + "\n")}, "版は不明"),             # 失敗なら出力の形によらない
+                 ({"head": done(0, "ref: x\n")}, "版は不明"),                       # SHA の形でない
+                 ({"head": done(0, "cd" * 20 + "\n")}, None),                       # 対照
+                 ({"status": done(128, "")}, "作業の木の状態は不明"),
+                 ({"head": subprocess.TimeoutExpired(["git"], 1)}, "版は不明"),
+                 ({"status": done(0, " M a.py\n")}, "未コミットの変更あり")]
+        for kw, word in cases:
+            with self.subTest(kw=kw):
+                res, detail = vf.check_research_tests(self.cfg, FakeRunner(ok, **kw), self.paths)
+                if word is None:
+                    self.assertEqual(res, vf.PASS)
+                    continue
+                self.assertEqual(res, vf.MISSING)
+                self.assertIn(word, detail)
+                self.assertIn("合格に数えない", detail)
+        fr = FakeRunner(lambda *a: done(1), status=done(0, " M a.py\n"))   # 失敗は失敗のまま
+        self.assertEqual(vf.check_research_tests(self.cfg, fr, self.paths)[0], vf.FAIL)
+
     def test_default_paths_follow_g14_layout(self):
         # 既定の場所は repositories・dependencies の段（G-14）の物：無ければ NOT RUN（取得・導入の前）
         from arh import repos as rp
@@ -462,6 +487,17 @@ class ReproductionTests(Base):
         self.assertEqual(vf.check_reproduction(self.cfg, fr, self.paths, self.outdir)[0], vf.PASS)
         self.assertNotIn("{out}", " ".join(fr.calls[0]["argv"]))
         self.cfg["verification"]["reproduction"]["expect_sha256"] = "0" * 64    # 参照の値を変えると FAIL（R-DEP-9）
+        self.assertEqual(vf.check_reproduction(self.cfg, fr, self.paths, self.outdir)[0], vf.FAIL)
+
+    def test_unknown_version_or_dirty_tree_is_not_a_pass(self):
+        # (f) も (e) と同じ（E の判定 50a95d5 の Minor 1）。ビットが違えば FAIL のまま
+        for kw, word in (({"head": done(128, "")}, "版は不明"), ({"status": done(0, "?? x\n")}, "未コミットの変更あり")):
+            with self.subTest(kw=kw):
+                res, detail = vf.check_reproduction(self.cfg, FakeRunner(self.writer(self.data), **kw), self.paths,
+                                                    self.outdir)
+                self.assertEqual(res, vf.MISSING)
+                self.assertIn(word, detail)
+        fr = FakeRunner(self.writer(b"x"), head=done(128, ""))
         self.assertEqual(vf.check_reproduction(self.cfg, fr, self.paths, self.outdir)[0], vf.FAIL)
 
     def test_one_bit_difference_fails(self):
