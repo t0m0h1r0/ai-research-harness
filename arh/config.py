@@ -120,6 +120,29 @@ RUNTIME = {
     "extras": F(list, False, _list_of(str)),
 }
 
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
+# 動作の確認（R-DEP-9）の (d)(e)(f) の設定（G-8、#57）。秘密・識別の値を入れない
+VERIFICATION = {
+    "models": {                                        # (d) 役割ごとのモデルの一致
+        "prompt": F(str, True),
+        "timeout": F(str, True, _str(DURATION, "期間")),
+        "roles": F(list, False, _list_of(str)),         # 照らす役割。省略・空は NOT RUN（既定で全ての役割を起こさない）
+    },
+    "research_tests": {                                # (e) 研究のリポジトリの試験（小さい組）
+        "repo": F(str, True),
+        "role": F(str, True),                           # どの役割の利用者・実行の環境で流すか（R-SEC-3）
+        "argv": F(list, True, _list_of(str)),
+        "timeout": F(str, True, _str(DURATION, "期間")),
+    },
+    "reproduction": {                                  # (f) 固定した小さい計算の結果の一致
+        "repo": F(str, True),
+        "role": F(str, True),
+        "argv": F(list, True, _list_of(str)),           # {out} を arh が出力のファイルに置き換える
+        "expect_sha256": F(str, True, _str(SHA256, "sha256 の 16 進 64 字")),
+        "timeout": F(str, True, _str(DURATION, "期間")),
+    },
+}
+
 SCHEMA = {
     "schema_version": F(int, True),
     "project": (True, {
@@ -170,6 +193,7 @@ SCHEMA = {
         "triggers": F(list, True, _list_of(str, _enum(AUDIT_TRIGGERS))),
     }),
     "roles": (True, "map", ROLE),
+    "verification": (False, "sections", VERIFICATION),
 }
 
 
@@ -232,6 +256,16 @@ def validate(d: dict, public: bool = True) -> list[str]:
         if k not in d:
             if required:
                 errors.append(f"{k}: 必須の表が無い")
+            continue
+        if rest[0] == "sections":     # 名前の決まった小さい表の集まり（どれも省略できる）
+            if not isinstance(d[k], dict):
+                errors.append(f"{k}: 表（table）でない")
+                continue
+            for name, sub in d[k].items():
+                if name not in rest[1]:
+                    errors.append(f"{k}.{name}: 未知の項目")
+                else:
+                    _check_fields(f"{k}.{name}", sub, rest[1][name], errors)
             continue
         if rest[0] == "map":
             if not isinstance(d[k], dict) or not d[k]:
@@ -298,6 +332,23 @@ def validate(d: dict, public: bool = True) -> list[str]:
     for a, audit in d.get("audits", {}).items():
         if audit["role"] not in d["roles"]:
             errors.append(f"audits.{a}.role: roles に無い")
+    v = d.get("verification", {})
+    for name in ("research_tests", "reproduction"):
+        sec = v.get(name)
+        if sec is None:
+            continue
+        if sec["repo"] not in repos:
+            errors.append(f"verification.{name}.repo: repositories に無い")
+        if sec["role"] not in d["roles"]:
+            errors.append(f"verification.{name}.role: roles に無い")
+        if not sec["argv"]:
+            errors.append(f"verification.{name}.argv: 空")
+    rp = v.get("reproduction")
+    if rp is not None and not any("{out}" in a for a in rp["argv"]):
+        errors.append("verification.reproduction.argv: {out}（出力のファイル）が無い")
+    for r in v.get("models", {}).get("roles", []):
+        if r not in d["roles"]:
+            errors.append(f"verification.models.roles: {r} が roles に無い")
     errors += leak_findings(d, allow_home_paths=not public)
     return errors
 
