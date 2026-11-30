@@ -891,7 +891,11 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                 write_json(paths.launch(r), {"at": iso(now), "attempts": attempts, "reported": carried}, mode=0o644)
                 write_json(paths.pending(r), {"reason": f"{e['reason_kind']}：{e['reason']}",
                                               "signature": e["signature"], "at": iso(now)}, mode=0o644)
-                p = run(["systemctl", "start", "--no-block", f"arh-role@{r}.service"], capture_output=True, text=True)
+                try:   # 時間の上限（戻らない systemctl で判定が止まらない：#70 の 3）
+                    p = run(["systemctl", "start", "--no-block", f"arh-role@{r}.service"], capture_output=True,
+                            text=True, timeout=60)
+                except (OSError, subprocess.SubprocessError):
+                    p = subprocess.CompletedProcess([], 1, "", "")
                 # --no-block の終了 0 は「頼んだ」だけ。開始したかは次の判定の答え合わせ（rep["handoff"] の started）
                 rep["launched"].append({"role": r, "requested": p.returncode == 0, "attempt": attempts,
                                         "via": "systemd"})

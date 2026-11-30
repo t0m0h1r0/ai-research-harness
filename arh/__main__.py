@@ -169,6 +169,13 @@ def cmd_deploy(a: argparse.Namespace) -> int:
     if a.enable_timer and a.disable_timer:
         print("arh: --enable-timer と --disable-timer は一緒に使えない", file=sys.stderr)
         return 2
+    old_term = None
+    if a.system and a.apply:
+        # SIGTERM を中断として上げる（deploy の包みが timer を止めてから上げる。#70 の 1）
+        def on_term(signum, _frame):
+            raise SystemExit(128 + signum)
+        import signal as _signal
+        old_term = _signal.signal(_signal.SIGTERM, on_term)
     try:
         rep = deploy.deploy(a.profile, a.local, os.path.abspath(a.prefix) if a.prefix else None, dry_run=a.dry_run,
                             claude_home=a.claude_home, run_doctor=not a.skip_doctor, network=not a.offline,
@@ -194,6 +201,10 @@ def cmd_deploy(a: argparse.Namespace) -> int:
         if getattr(e, "arh_timer", None):
             rep["timer"] = e.arh_timer
         code = 1
+    finally:
+        if old_term is not None:
+            import signal as _signal
+            _signal.signal(_signal.SIGTERM, old_term)
     print(json.dumps(rep, ensure_ascii=False, indent=2))
     return code
 

@@ -56,6 +56,30 @@ class StopTimerTests(unittest.TestCase):
             self.assertFalse(r["ok"], kw)
             self.assertIn("確かめられない", r["detail"])
 
+    def test_timeouts_are_failures(self):
+        # 戻らない systemctl で止まらない（#70 の 3）：停止の時間切れは「止められたと確かめられない」
+        class Slow(TimerSys):
+            def call(self, argv, **k):
+                self.calls.append((argv, k.get("timeout")))
+                raise subprocess.TimeoutExpired(argv, k.get("timeout") or 0)
+        ts = Slow()
+        r = ad.stop_timer(ts)
+        self.assertFalse(r["ok"])
+        self.assertIn("時間切れ", r["detail"])
+
+    def test_sys_call_has_a_default_timeout_and_cmd_reports_it(self):
+        seen = []
+
+        def run(argv, **k):
+            seen.append(k.get("timeout"))
+            raise subprocess.TimeoutExpired(argv, k.get("timeout"))
+        sysx = ad.Sys(root="/", run=run, fake=True)
+        plan = ad.Plan()
+        with self.assertRaises(ad.AdminError) as cm:
+            ad._cmd(sysx, ["systemctl", "daemon-reload"], False, plan, "systemctl daemon-reload")
+        self.assertEqual(seen, [ad.CMD_TIMEOUT])
+        self.assertIn("時間切れ", cm.exception.problems[0])
+
     def test_alternate_root_is_refused(self):
         ts = TimerSys(root="/tmp/x", fake=False)
         self.assertFalse(ad.stop_timer(ts)["ok"])

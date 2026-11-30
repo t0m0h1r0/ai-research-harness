@@ -529,6 +529,21 @@ class _Terminated(Exception):
     """子を起こす前に SIGTERM を受けた（GPU の待ちの間など）。"""
 
 
+SYSTEMCTL_TIMEOUT = 60      # systemctl・systemd-run の時間の上限（秒。戻らないと投入・停止も戻らない：#70 の 3）
+
+
+def _call(run, argv: list[str], timeout: float = SYSTEMCTL_TIMEOUT):
+    """時間の上限つきで呼ぶ。時間切れ・起動できないは終了 1 として返す（呼び出し側は失敗として扱う）。"""
+    try:
+        return run(argv, capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.SubprocessError):
+        return subprocess.CompletedProcess(argv, 1, "", "")
+
+
+def _quiet(run, argv: list[str]) -> None:
+    _call(run, argv)
+
+
 def systemd_active(unit: str, run=subprocess.run) -> bool | None:
     try:
         p = run(["systemctl", "--user", "is-active", unit], capture_output=True, text=True, timeout=30)
@@ -669,9 +684,8 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
                                     "resumed": bool(reuse_src)})
         wrapper = [sys.executable, "-I", SELF, "--state", state.d, "--role", state.role, "_exec", jid]
         if launcher == "systemd":
-            run(["systemctl", "--user", "reset-failed", jid], capture_output=True, text=True)
-            p = run(systemd_argv(jid, wrapper, run_cwd, cpu_quota, mem, timeout, threads, {**env, **run_env}),
-                    capture_output=True, text=True)
+            _quiet(run, ["systemctl", "--user", "reset-failed", jid])
+            p = _call(run, systemd_argv(jid, wrapper, run_cwd, cpu_quota, mem, timeout, threads, {**env, **run_env}))
             if p.returncode != 0:
                 write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "launch-failed"})
                 raise JobError("systemd-run が失敗した", 1)
@@ -859,7 +873,7 @@ def stop(state: State, unit: str | None = None, pid: int | None = None, run=subp
         if not UNIT_RE.match(unit):
             raise JobError("unit の名前の形が違う（arh-job-<ラベル>-<12 桁の 16 進>。名前の一致では止めない）")
         mark = _mark_stop(state, unit)
-        p = run(["systemctl", "--user", "stop", unit], capture_output=True, text=True)
+        p = _call(run, ["systemctl", "--user", "stop", unit], 120)
         if p.returncode != 0:
             if mark:
                 _clear_stop(state, unit)    # 止められなかった：後の別の停止を stopped と読まない
@@ -935,9 +949,9 @@ def _relaunch(state: State, jid: str, rec: dict, spec: dict, run_cwd: str, launc
                                     "pid": None, "proc_start": None, "end_reason": None, "exit_code": None})
         wrapper = [sys.executable, "-I", SELF, "--state", state.d, "--role", state.role, "_exec", jid]
         if launcher == "systemd":
-            run(["systemctl", "--user", "reset-failed", jid], capture_output=True, text=True)
-            p = run(systemd_argv(jid, wrapper, run_cwd, spec["cpu_quota"], spec["mem"], spec["timeout"], spec["threads"],
-                                 {**os.environ, **(spec.get("run_env") or {})}), capture_output=True, text=True)
+            _quiet(run, ["systemctl", "--user", "reset-failed", jid])
+            p = _call(run, systemd_argv(jid, wrapper, run_cwd, spec["cpu_quota"], spec["mem"], spec["timeout"],
+                                        spec["threads"], {**os.environ, **(spec.get("run_env") or {})}))
             if p.returncode != 0:
                 write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "launch-failed"})
                 raise JobError("systemd-run が失敗した", 1)
