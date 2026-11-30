@@ -1,0 +1,10 @@
+M5 draft 0.6 (issue 23 comment 7275164611), region C from the result block to the end, run on synthetic work directories
+(mk.py; snapshot lists made from one role's real clones x 7 roles; the tail needs `exec 3>&1 4>&2` first)
+case                                      evidence_bytes  parts  stdout chars of the tail
+20 plan entries per report, snaps equal       35483         1       12827
+120 plan entries per report, snaps equal     145283         1       17996
+10 files differ in one snapshot                   -          1       19436
+every file hash differs in one snapshot      197355         1       44396
+reassembly: b64 sha256 and redacted sha256 match; synthetic identifiers replaced
+leak stop: only "github-token=1" printed, no value
+tool output limit in the environment E runs in: 31,000 characters -> only a 2 KB preview is returned
