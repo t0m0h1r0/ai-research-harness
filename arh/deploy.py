@@ -360,7 +360,7 @@ def _create(it: Item) -> None:
             pass
 
 
-DONE, FAILED_S, NOT_IMPL, SKIPPED = "done", "failed", "not-implemented", "skipped"
+DONE, FAILED_S, NOT_IMPL, SKIPPED, PARTIAL = "done", "failed", "not-implemented", "skipped", "partial"
 PASS_V, FAIL_V, MISSING_V, NOT_RUN_V = "PASS", "FAIL", "MISSING", "NOT RUN"
 
 STAGES = [
@@ -454,6 +454,9 @@ def _repos_stage(report: dict, stage: Callable, reps: list[dict]) -> None:
             stage(st, FAILED_S, "；".join(r["problems"]))
         elif r["status"] == "planned":
             stage(st, SKIPPED, f"dry-run：計画 {len(r['actions'])} 件")
+        elif r["status"] == "partial":
+            # 導入しなかった runtime がある：開始の条件を満たさない（_finish の ready_to_start で数える）
+            stage(st, PARTIAL, f"導入しなかった {len(r['not_installed'])}（固定の一覧が無い。開始の条件を満たさない）")
         else:
             extra = f"、導入しなかった {len(r['not_installed'])}" if r.get("not_installed") else ""
             stage(st, DONE, f"操作 {len(r['actions'])}、同じ {r['same']}{extra}")
@@ -747,5 +750,6 @@ def _finish(report: dict, cfg: dict, checks: list | None, dry_run: bool = False,
     report["research_started"] = False
     report["decision"] = ("検証が全て PASS（ただし開始の段は未実装）" if all_pass and not dry_run
                           else "研究を開始しない（R-DEP-6：動作の確認が全て PASS でない）")
-    report["ready_to_start"] = all_pass and not dry_run and not report["not_implemented"]
+    report["partial"] = [x["stage"] for x in report["stages"] if x["status"] == PARTIAL]
+    report["ready_to_start"] = all_pass and not dry_run and not report["not_implemented"] and not report["partial"]
     return report

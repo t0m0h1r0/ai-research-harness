@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import shutil
@@ -49,10 +50,22 @@ class FakeRole:
     """役割の利用者の命令の効果を、一時の場所の上で真似る。"""
 
     def __init__(self, t):
-        self.t, self.calls, self.fail = t, [], {}
+        self.t, self.calls, self.fail, self.held, self.outside = t, [], {}, set(), []
+
+    @contextlib.contextmanager
+    def holding(self, r):
+        if self.t.busy == r:
+            raise vf.RoleBusy(r)
+        self.held.add(r)
+        try:
+            yield
+        finally:
+            self.held.discard(r)
 
     def as_role(self, r, argv, cwd, timeout):
         self.calls.append((r, list(argv)))
+        if r not in self.held:
+            self.outside.append((r, argv[0]))         # 段の全体を鍵の中で動かしているか（C の判定 PR #75 の重要 1）
         if self.t.busy == r:
             raise vf.RoleBusy(r)
         for key, code in self.fail.items():
@@ -70,6 +83,10 @@ class FakeRole:
             dest, rest = a[2], a[3:]
             if rest == ["config", "--get", "remote.origin.url"]:
                 return self._r(os.path.join(dest, ".git", "fakeurl"))
+            if rest == ["rev-parse", "HEAD"]:
+                return done(0, "ab" * 20 + "\n")
+            if rest == ["status", "--porcelain"]:
+                return done(0, " M work.txt\n" if os.path.exists(os.path.join(dest, "work.txt")) else "")
             if rest == ["config", "--get", "user.email"]:
                 return self._r(os.path.join(dest, ".git", "email"))
             if rest[0] == "config" and len(rest) == 3:
@@ -94,6 +111,8 @@ class FakeRole:
             return done(0)
         if a[0].endswith("/bin/pip"):
             return done(0)
+        if a[0].endswith("/bin/python") and a[1:] == ["-I", "-c", "pass"]:
+            return done(0 if self.t.py_ok else 1)
         if a[0].endswith("/bin/python") and a[1] == "-c":
             self._w(a[-1], a[-2])
             return done(0)
@@ -129,6 +148,7 @@ class Base(unittest.TestCase):
         for r in self.cfg["roles"]:
             os.makedirs(rp._under(self.root, rp.workdir(self.cfg, r)))
         self.busy = None
+        self.py_ok = True
         self.req_text = "pkg==1.0 --hash=sha256:" + "0" * 64 + "\n"
         self.runner = FakeRole(self)
 
@@ -146,6 +166,8 @@ class RepositoriesTests(Base):
     def test_clone_rename_author_hook_and_idempotent(self):
         rep = self.repos()
         self.assertEqual(rep["status"], "done", rep["problems"])
+        self.assertEqual(self.runner.outside, [])                      # 段の全体を役割の鍵の中で（C の重要 1）
+        self.assertEqual(rep["clones"]["a/research"], {"head": "ab" * 20, "clean": True})   # 確かめる版（E の Major 2）
         d = self.dest()
         self.assertTrue(os.path.isdir(os.path.join(d, ".git")))
         self.assertEqual(open(os.path.join(d, ".git", "email")).read(), self.cfg["deploy"]["git_author_email"])
@@ -165,8 +187,9 @@ class RepositoriesTests(Base):
         d = self.dest()
         with open(os.path.join(d, "work.txt"), "w") as f:
             f.write("未コミットの変更")                                  # R-DEP-3
-        self.repos()
+        rep = self.repos()
         self.assertEqual(open(os.path.join(d, "work.txt")).read(), "未コミットの変更")
+        self.assertEqual(rep["clones"]["a/research"]["clean"], False)    # 変えないが、清潔でないことを記録
         FakeRole._w(os.path.join(d, ".git", "fakeurl"), "https://github.com/other/repo.git")
         rep = self.repos()
         self.assertEqual(rep["status"], "failed")
@@ -244,7 +267,12 @@ class DependenciesTests(Base):
         pips = [a for r, a in self.runner.calls if a[0].endswith("/bin/pip")]
         self.assertTrue(all("--require-hashes" in a for a in pips if "-r" in a))
         sha = hashlib.sha256(self.req_text.encode()).hexdigest()
-        self.assertEqual(open(os.path.join(self.venv(), rp.MARK)).read(), sha)
+        self.assertEqual(open(os.path.join(self.venv(), rp.MARK)).read(),
+                         rp.mark_text(sha, self.cfg["dependencies"]["python"],
+                                      self.cfg["runtimes"][self.cfg["roles"]["a"]["runtime"]].get("extras") or []))
+        self.assertEqual(self.runner.outside, [])                      # 全ての命令が役割の鍵の中
+        eds = [a for r, a in self.runner.calls if "-e" in a]
+        self.assertTrue(eds and all("--no-build-isolation" in a and "--no-index" in a for a in eds))   # 重要 2
         self.assertEqual(rep["cost"]["a"]["kib"], 1234)
         self.assertIn("seconds", rep["cost"]["a"])
         self.runner.calls = []
@@ -267,11 +295,29 @@ class DependenciesTests(Base):
         rep = self.deps()
         self.assertTrue(any("名前を変えて残した" in x for x in rep["actions"] if x.startswith("a：")))
 
+    def test_marker_includes_python_and_extras(self):
+        self.deps()
+        self.runner.calls = []
+        self.cfg["dependencies"]["python"] = "3.99"                     # 解釈系の版が変わる → 作り直す
+        rep = self.deps()
+        self.assertTrue(any("名前を変えて残した" in x for x in rep["actions"]))
+        self.runner.calls = []
+        name = self.cfg["roles"]["a"]["runtime"]
+        self.cfg["runtimes"][name]["extras"] = ["gpu"]                   # extras が変わる → 作り直す
+        rep = self.deps()
+        self.assertTrue(any(x.startswith("a：前の環境") for x in rep["actions"]))
+
+    def test_broken_env_with_marker_is_rebuilt(self):
+        self.deps()
+        self.py_ok = False                                               # 印はあるが解釈系が起動できない（E の Minor）
+        rep = self.deps()
+        self.assertTrue(any(x.startswith("a：前の環境") for x in rep["actions"]))
+
     def test_runtime_without_requirements_is_not_installed_and_reported(self):
         for name in self.cfg["runtimes"]:
             self.cfg["runtimes"][name].pop("requirements", None)
         rep = self.deps()
-        self.assertEqual(rep["status"], "done")
+        self.assertEqual(rep["status"], "partial")                      # done にしない（E の Major 1）
         self.assertEqual(len(rep["not_installed"]), len(self.venv_roles()))
         self.assertIn("導入しない", rep["not_installed"][0])
         self.assertFalse([a for r, a in self.runner.calls if "venv" in a or a[0].endswith("/bin/pip")])

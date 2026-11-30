@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from datetime import datetime, timezone
 from typing import Any
@@ -52,6 +53,21 @@ class StageError(Exception):
     pass
 
 
+import contextlib  # noqa: E402
+
+
+@contextlib.contextmanager
+def _hold(runner, r: str):
+    """役割ごとの段の全体の間、役割の鍵を持つ（C の判定 PR #75 の重要 1）。取れなければ段の失敗。"""
+    try:
+        with runner.holding(r):
+            yield
+    except _verify.RoleBusy:
+        raise StageError(f"{r}：役割が動いている（役割の鍵が使用中。動いている役割の場所を変えない）") from None
+    except _verify.RoleLockMissing:
+        raise StageError(f"{r}：役割の鍵が無い") from None
+
+
 def _role(runner, r: str, argv: list[str], cwd: str | None, timeout: float, what: str):
     try:
         return runner.as_role(r, argv, cwd, timeout)
@@ -78,75 +94,88 @@ def _author(cfg: dict) -> tuple[str, str]:
 def stage_repositories(cfg: dict, root: str, runner, dry: bool, tool: str) -> dict[str, Any]:
     """役割ごとに、取得・作者・フック。止める問題があれば status=failed（その役割の後は続けない）。"""
     rep: dict[str, Any] = {"stage": "repositories", "status": "planned" if dry else "done", "actions": [],
-                           "same": 0, "stray": [], "problems": []}
+                           "same": 0, "stray": [], "clones": {}, "problems": []}
     keys = [k for k, v in cfg["repositories"].items() if v.get("clone")]
     hook_src = os.path.join(tool, "arh", "hooks", "pre-push")
     try:
         author = None if dry else _author(cfg)
         for r in sorted(cfg["roles"]):
-            wd = _under(root, workdir(cfg, r))
-            for key in keys:
-                url, branch = cfg["repositories"][key]["url"], cfg["repositories"][key]["default_branch"]
-                dest = os.path.join(wd, key)
-                if os.path.isdir(wd):
-                    rep["stray"] += [f"{r}/{n}" for n in sorted(os.listdir(wd)) if n.startswith(f".{key}.tmp-")]
-                if os.path.lexists(dest):
-                    if os.path.islink(dest) or not os.path.isdir(dest):
-                        raise StageError(f"{r}/{key}：取得の場所にディレクトリでない物がある（上書きしない）")
-                    if dry:
-                        rep["actions"].append(f"{r}/{key}：既にある（dry-run では中身を確かめない）")
-                        continue
-                    p = _role(runner, r, ["git", "-C", dest, "config", "--get", "remote.origin.url"], None, 60, "git")
-                    if p.returncode != 0:
-                        raise StageError(f"{r}/{key}：既にある物が git のリポジトリでない（上書きしない）")
-                    if p.stdout.strip() != url:
-                        raise StageError(f"{r}/{key}：既にあるクローンの URL が設定と違う（上書きしない）")
-                    rep["same"] += 1
-                else:
-                    if dry:
-                        rep["actions"].append(f"{r}/{key}：取得する")
-                        continue
-                    tmp = os.path.join(wd, f".{key}.tmp-{os.urandom(6).hex()}")
-                    p = _role(runner, r, ["git", "clone", "--quiet", "--branch", branch, url, tmp], wd, CLONE_TIMEOUT,
-                              "git clone")
-                    if p.returncode != 0:
-                        raise StageError(f"{r}/{key}：取得に失敗（終了 {p.returncode}。認証か通信。一時の名前は消さずに残す）")
-                    if os.path.lexists(dest):
-                        raise StageError(f"{r}/{key}：取得の間に別の物ができた（置き換えない）")
-                    os.rename(tmp, dest)
-                    rep["actions"].append(f"{r}/{key}：取得した")
-                # 作者（R-SEC-8）
-                got = _role(runner, r, ["git", "-C", dest, "config", "--get", "user.email"], None, 60, "git")
-                if got.returncode == 0 and got.stdout.strip() not in ("", author[1]):
-                    raise StageError(f"{r}/{key}：既にあるクローンの作者の email が設定と違う（上書きしない）")
-                if got.returncode != 0 or got.stdout.strip() != author[1]:
-                    for k, v in (("user.name", author[0]), ("user.email", author[1])):
-                        q = _role(runner, r, ["git", "-C", dest, "config", k, v], None, 60, "git")
-                        if q.returncode != 0:
-                            raise StageError(f"{r}/{key}：作者を設定できない")
-                    rep["actions"].append(f"{r}/{key}：作者を設定した")
-                # pre-push のフック（同じなら何もしない、別の物があれば止める）
-                hook = os.path.join(dest, ".git", "hooks", "pre-push")
-                c = _role(runner, r, ["cmp", "-s", hook_src, hook], None, 60, "cmp")
-                if c.returncode == 1:
-                    raise StageError(f"{r}/{key}：既にある pre-push のフックが別の物（上書きしない）")
-                if c.returncode != 0:
-                    q = _role(runner, r, ["install", "-m", "0755", hook_src, hook], None, 60, "install")
-                    if q.returncode != 0:
-                        raise StageError(f"{r}/{key}：pre-push のフックを置けない")
-                    rep["actions"].append(f"{r}/{key}：pre-push のフックを置いた")
+            if dry:
+                _repos_role(cfg, root, runner, True, r, keys, hook_src, author, rep)
+                continue
+            with _hold(runner, r):
+                _repos_role(cfg, root, runner, False, r, keys, hook_src, author, rep)
     except StageError as e:
         rep["status"], rep["problems"] = "failed", [str(e)]
     return rep
+
+
+def _repos_role(cfg, root, runner, dry, r, keys, hook_src, author, rep) -> None:
+    """1 つの役割の取得・作者・フック（段の全体を呼び出し側が役割の鍵の中で動かす）。"""
+    wd = _under(root, workdir(cfg, r))
+    for key in keys:
+        url, branch = cfg["repositories"][key]["url"], cfg["repositories"][key]["default_branch"]
+        dest = os.path.join(wd, key)
+        if os.path.isdir(wd):
+            rep["stray"] += [f"{r}/{n}" for n in sorted(os.listdir(wd)) if n.startswith(f".{key}.tmp-")]
+        if os.path.lexists(dest):
+            if os.path.islink(dest) or not os.path.isdir(dest):
+                raise StageError(f"{r}/{key}：取得の場所にディレクトリでない物がある（上書きしない）")
+            if dry:
+                rep["actions"].append(f"{r}/{key}：既にある（dry-run では中身を確かめない）")
+                continue
+            p = _role(runner, r, ["git", "-C", dest, "config", "--get", "remote.origin.url"], None, 60, "git")
+            if p.returncode != 0:
+                raise StageError(f"{r}/{key}：既にある物が git のリポジトリでない（上書きしない）")
+            if p.stdout.strip() != url:
+                raise StageError(f"{r}/{key}：既にあるクローンの URL が設定と違う（上書きしない）")
+            rep["same"] += 1
+        else:
+            if dry:
+                rep["actions"].append(f"{r}/{key}：取得する")
+                continue
+            tmp = os.path.join(wd, f".{key}.tmp-{os.urandom(6).hex()}")
+            p = _role(runner, r, ["git", "clone", "--quiet", "--branch", branch, url, tmp], wd, CLONE_TIMEOUT,
+                      "git clone")
+            if p.returncode != 0:
+                raise StageError(f"{r}/{key}：取得に失敗（終了 {p.returncode}。認証か通信。一時の名前は消さずに残す）")
+            if os.path.lexists(dest):
+                raise StageError(f"{r}/{key}：取得の間に別の物ができた（置き換えない）")
+            os.rename(tmp, dest)
+            rep["actions"].append(f"{r}/{key}：取得した")
+        # 作者（R-SEC-8）
+        got = _role(runner, r, ["git", "-C", dest, "config", "--get", "user.email"], None, 60, "git")
+        if got.returncode == 0 and got.stdout.strip() not in ("", author[1]):
+            raise StageError(f"{r}/{key}：既にあるクローンの作者の email が設定と違う（上書きしない）")
+        if got.returncode != 0 or got.stdout.strip() != author[1]:
+            for k, v in (("user.name", author[0]), ("user.email", author[1])):
+                q = _role(runner, r, ["git", "-C", dest, "config", k, v], None, 60, "git")
+                if q.returncode != 0:
+                    raise StageError(f"{r}/{key}：作者を設定できない")
+            rep["actions"].append(f"{r}/{key}：作者を設定した")
+        # pre-push のフック（同じなら何もしない、別の物があれば止める）
+        hook = os.path.join(dest, ".git", "hooks", "pre-push")
+        c = _role(runner, r, ["cmp", "-s", hook_src, hook], None, 60, "cmp")
+        if c.returncode == 1:
+            raise StageError(f"{r}/{key}：既にある pre-push のフックが別の物（上書きしない）")
+        if c.returncode != 0:
+            q = _role(runner, r, ["install", "-m", "0755", hook_src, hook], None, 60, "install")
+            if q.returncode != 0:
+                raise StageError(f"{r}/{key}：pre-push のフックを置けない")
+            rep["actions"].append(f"{r}/{key}：pre-push のフックを置いた")
+        # 確かめる版を記録に残す（変えない。HEAD と作業の木が清潔か：E の判定 PR #75 の Major 2）
+        h = _role(runner, r, ["git", "-C", dest, "rev-parse", "HEAD"], None, 60, "git")
+        st = _role(runner, r, ["git", "-C", dest, "status", "--porcelain"], None, 120, "git")
+        head = h.stdout.strip() if h.returncode == 0 and re.match(r"^[0-9a-f]{40}$", h.stdout.strip()) else None
+        rep["clones"][f"{r}/{key}"] = {"head": head,
+                                       "clean": (not st.stdout.strip()) if st.returncode == 0 else None}
+
 
 
 def stage_dependencies(cfg: dict, root: str, runner, dry: bool) -> dict[str, Any]:
     """役割ごとの環境。一覧の無い runtime は導入せず not_installed に出す（合格に数えない）。"""
     rep: dict[str, Any] = {"stage": "dependencies", "status": "planned" if dry else "done", "actions": [],
                            "same": 0, "not_installed": [], "cost": {}, "problems": []}
-    dep = cfg["dependencies"]
-    timeout = _verify.seconds(dep.get("install_timeout") or INSTALL_TIMEOUT_DEFAULT)
-    repo = cfg["project"]["rules_repo"]
     try:
         for r in sorted(cfg["roles"]):
             name = cfg["roles"][r]["runtime"]
@@ -156,44 +185,65 @@ def stage_dependencies(cfg: dict, root: str, runner, dry: bool) -> dict[str, Any
             if not rt.get("requirements"):
                 rep["not_installed"].append(f"{r}：runtimes.{name}.requirements が無い（固定の一覧が無いので導入しない）")
                 continue
-            venv = _under(root, venv_dir(cfg, r))
-            clone = _under(root, clone_dir(cfg, r, repo))
-            req = os.path.join(clone, rt["requirements"])
             if dry:
+                venv = _under(root, venv_dir(cfg, r))
                 rep["actions"].append(f"{r}：環境を{'確かめる' if os.path.lexists(venv) else '作る'}（{name}）")
                 continue
-            t0 = time.monotonic()
-            p = _role(runner, r, ["sha256sum", req], None, 60, "sha256sum")
-            if p.returncode != 0 or not p.stdout.split():
-                raise StageError(f"{r}：固定の一覧を読めない（{name}）")
-            sha = p.stdout.split()[0]
-            if os.path.lexists(venv):
-                m = _role(runner, r, ["cat", os.path.join(venv, MARK)], None, 60, "cat")
-                if m.returncode == 0 and m.stdout.strip() == sha:
-                    rep["same"] += 1
-                    continue
-                if os.path.islink(venv):
-                    raise StageError(f"{r}：環境の場所がリンク（たどらない）")
-                old = f"{venv}.incomplete-{_stamp()}-{os.urandom(3).hex()}"
-                os.rename(venv, old)       # 消さずに名前を変えて残す（途中で止まった・一覧が変わった環境）
-                rep["actions"].append(f"{r}：前の環境を名前を変えて残した（{os.path.basename(old)}）")
-            py = f"python{dep['python']}"
-            steps = [([py, "-m", "venv", venv], "venv"),
-                     ([os.path.join(venv, "bin", "pip"), "install", "--no-input", "--require-hashes", "-r", req], "pip")]
-            if rt.get("extras"):
-                steps.append(([os.path.join(venv, "bin", "pip"), "install", "--no-input", "--no-deps", "-e",
-                               f"{clone}[{','.join(rt['extras'])}]"], "pip"))
-            steps.append(([os.path.join(venv, "bin", "python"), "-c",
-                           "import sys;open(sys.argv[2],'w').write(sys.argv[1])", sha, os.path.join(venv, MARK)], "印"))
-            for argv, what in steps:
-                q = _role(runner, r, argv, clone, timeout, what)
-                if q.returncode != 0:
-                    raise StageError(f"{r}：{what}が失敗（終了 {q.returncode}、{name}）")
-            size = _role(runner, r, ["du", "-sk", venv], None, 300, "du")
-            kb = int(size.stdout.split()[0]) if size.returncode == 0 and size.stdout.split()[:1] != [] \
-                and size.stdout.split()[0].isdigit() else None
-            rep["cost"][r] = {"seconds": round(time.monotonic() - t0, 1), "kib": kb}
-            rep["actions"].append(f"{r}：環境を作った（{name}）")
+            with _hold(runner, r):         # 確かめ → 名前の変更 → 導入 → 印 の全体を、役割の鍵の中で
+                _deps_role(cfg, root, runner, r, name, rt, rep)
     except StageError as e:
         rep["status"], rep["problems"] = "failed", [str(e)]
+        return rep
+    if rep["not_installed"] and rep["status"] == "done":
+        rep["status"] = "partial"       # 導入しなかった runtime がある：done にしない（開始の条件を満たさない。E の Major 1）
     return rep
+
+
+def mark_text(sha: str, python: str, extras: list[str]) -> str:
+    """完成の印：固定の一覧の sha256・解釈系の版・extras（どれかが変われば作り直す。C の判定 PR #75 の軽微）。"""
+    return f"{sha}|python{python}|{','.join(sorted(extras))}"
+
+
+def _deps_role(cfg: dict, root: str, runner, r: str, name: str, rt: dict, rep: dict) -> None:
+    dep = cfg["dependencies"]
+    timeout = _verify.seconds(dep.get("install_timeout") or INSTALL_TIMEOUT_DEFAULT)
+    venv = _under(root, venv_dir(cfg, r))
+    clone = _under(root, clone_dir(cfg, r, cfg["project"]["rules_repo"]))
+    req = os.path.join(clone, rt["requirements"])
+    t0 = time.monotonic()
+    p = _role(runner, r, ["sha256sum", req], None, 60, "sha256sum")
+    if p.returncode != 0 or not p.stdout.split():
+        raise StageError(f"{r}：固定の一覧を読めない（{name}）")
+    mark = mark_text(p.stdout.split()[0], dep["python"], list(rt.get("extras") or []))
+    if os.path.lexists(venv):
+        m = _role(runner, r, ["cat", os.path.join(venv, MARK)], None, 60, "cat")
+        if m.returncode == 0 and m.stdout.strip() == mark:
+            # 印があっても、解釈系が起動できなければ壊れた環境として作り直す（印は役割の利用者が書ける：E の Minor）
+            ok = _role(runner, r, [os.path.join(venv, "bin", "python"), "-I", "-c", "pass"], None, 60, "解釈系")
+            if ok.returncode == 0:
+                rep["same"] += 1
+                return
+        if os.path.islink(venv):
+            raise StageError(f"{r}：環境の場所がリンク（たどらない）")
+        old = f"{venv}.incomplete-{_stamp()}-{os.urandom(3).hex()}"
+        os.rename(venv, old)       # 消さずに名前を変えて残す（途中で止まった・一覧が変わった環境）。役割の鍵の中
+        rep["actions"].append(f"{r}：前の環境を名前を変えて残した（{os.path.basename(old)}）")
+    pip = os.path.join(venv, "bin", "pip")
+    steps = [([f"python{dep['python']}", "-m", "venv", venv], "venv"),
+             ([pip, "install", "--no-input", "--require-hashes", "-r", req], "pip")]
+    if rt.get("extras"):
+        # ビルドの隔離の環境を作らない：隔離すると build-system.requires をハッシュの確認なしで取ってくる
+        # （C の判定 PR #75 の重要 2）。ビルドに要る物は固定の一覧に入れる（無ければ pip が失敗して段の失敗）
+        steps.append(([pip, "install", "--no-input", "--no-deps", "--no-build-isolation", "--no-index", "-e",
+                       f"{clone}[{','.join(rt['extras'])}]"], "pip"))
+    steps.append(([os.path.join(venv, "bin", "python"), "-c",
+                   "import sys;open(sys.argv[2],'w').write(sys.argv[1])", mark, os.path.join(venv, MARK)], "印"))
+    for argv, what in steps:
+        q = _role(runner, r, argv, clone, timeout, what)
+        if q.returncode != 0:
+            raise StageError(f"{r}：{what}が失敗（終了 {q.returncode}、{name}）")
+    size = _role(runner, r, ["du", "-sk", venv], None, 300, "du")
+    words = size.stdout.split() if size.returncode == 0 else []
+    kb = int(words[0]) if words and words[0].isdigit() else None
+    rep["cost"][r] = {"seconds": round(time.monotonic() - t0, 1), "kib": kb}
+    rep["actions"].append(f"{r}：環境を作った（{name}）")

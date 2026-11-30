@@ -111,16 +111,18 @@ class FakeStop:
 class FakeRepos:
     """記録するだけの repositories・dependencies の段。"""
 
-    def __init__(self, fail=None):
-        self.calls, self.fail = [], fail
+    def __init__(self, fail=None, partial=False):
+        self.calls, self.fail, self.partial = [], fail, partial
 
     def __call__(self, cfg, root, dry, locks):
         self.calls.append((dry, locks))
         out = []
         for st in ("repositories", "dependencies"):
             failed = self.fail == st
-            out.append({"stage": st, "status": "failed" if failed else ("planned" if dry else "done"),
-                        "actions": ["x"], "same": 0, "not_installed": [], "problems": ["偽の失敗"] if failed else []})
+            part = self.partial and st == "dependencies" and not dry
+            out.append({"stage": st, "status": "failed" if failed else ("planned" if dry else "partial" if part else "done"),
+                        "actions": ["x"], "same": 0, "not_installed": ["a：一覧が無い"] if part else [],
+                        "problems": ["偽の失敗"] if failed else []})
             if failed:
                 break
         return out
@@ -368,6 +370,38 @@ class SingleEntryTests(SystemBase):
         fr = FakeRepos()
         self.run_system(repos_fn=fr)                                    # 展開の後の dry-run は dry で呼ぶ
         self.assertEqual([c[0] for c in fr.calls], [True])
+
+    def test_not_installed_runtime_blocks_ready_to_start(self):
+        # 導入しなかった runtime があれば、確認が全て PASS でも開始の条件を満たさない（E の判定 PR #75 の Major 1）
+        real_finish = dp._finish
+
+        def all_pass(report, cfg, checks, dry_run=False, live=None, live_why=""):
+            r = real_finish(report, cfg, checks, dry_run=dry_run, live=live, live_why=live_why)
+            for st in r["stages"]:                                    # 開始の段なども実装済みとみなす
+                if st["status"] == dp.NOT_IMPL:
+                    st["status"] = dp.DONE
+            r["not_implemented"] = []
+            r["partial"] = [x["stage"] for x in r["stages"] if x["status"] == dp.PARTIAL]
+            r["ready_to_start"] = not r["partial"]
+            return r
+        with mock.patch.object(dp, "_finish", all_pass):
+            rep = self.run_system(apply=True, repos_fn=FakeRepos(partial=True))
+        self.assertEqual(rep["partial"], ["dependencies"])
+        self.assertFalse(rep["ready_to_start"])
+        rep2 = self.run_system(apply=True, repos_fn=FakeRepos(partial=True))
+        self.assertIn("dependencies", rep2["partial"])               # 本物の _finish でも数える
+        self.assertEqual({x["stage"]: x["status"] for x in rep2["stages"]}["dependencies"], "partial")
+
+    def test_finish_counts_partial_stages_against_ready(self):
+        # _finish の規則そのもの：全ての段が済み・確認が全て PASS でも、partial の段があれば開始しない
+        allpass = [{"item": k, "title": t, "result": dp.PASS_V, "detail": ""} for k, t in dp.VERIFY_ITEMS]
+        for partial, want in ((True, False), (False, True)):
+            report = {"stages": [{"stage": k, "title": t, "status": dp.DONE, "detail": ""} for k, t in dp.STAGES]}
+            if partial:
+                next(x for x in report["stages"] if x["stage"] == "dependencies")["status"] = dp.PARTIAL
+            with mock.patch.object(dp, "verify_items", lambda *a, **k: allpass):
+                out = dp._finish(report, {}, None)
+            self.assertEqual(out["ready_to_start"], want, partial)
 
     def test_def_runs_once_after_admin_only_on_apply(self):
         order = []
