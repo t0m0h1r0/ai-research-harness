@@ -49,7 +49,10 @@ def setUpModule():
     def no_run(*a, **k):
         raise AssertionError("管理者の段の本物の命令に届いた")
     no_run.net = True
-    for target, attr, fn in ((dp, "_run_admin", no_admin), (ad.subprocess, "run", no_run)):
+    def no_def(*a, **k):
+        raise AssertionError("本物の動作の確認の (d)(e)(f) に届いた（試験は偽物を渡す）")
+    no_def.net = True
+    for target, attr, fn in ((dp, "_run_admin", no_admin), (ad.subprocess, "run", no_run), (dp, "_run_def", no_def)):
         n = mock.patch.object(target, attr, fn)
         n.start()
         _nets.append(n)
@@ -73,6 +76,17 @@ class NetTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             dp._run_admin({}, False, "/")
         self.assertTrue(getattr(ad.subprocess.run, "net", False))
+
+
+class FakeDef:
+    """記録するだけの (d)(e)(f)。"""
+
+    def __init__(self, result="NOT RUN"):
+        self.calls, self.result = [], result
+
+    def __call__(self, cfg, config_dir):
+        self.calls.append(config_dir)
+        return {k: (self.result, "偽物") for k in ("d-models", "e-research-tests", "f-reproduction")}
 
 
 class FakeAdmin:
@@ -103,6 +117,7 @@ class SystemBase(unittest.TestCase):
 
     def run_system(self, apply=False, homes=(), **kw):
         kw.setdefault("admin_fn", FakeAdmin())
+        kw.setdefault("verify_fn", FakeDef())
         return dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=apply,
                          system_root=self.root, homes_fn=lambda: list(homes), **kw)
 
@@ -259,8 +274,40 @@ class SingleEntryTests(SystemBase):
         # 既定（admin_fn なし）は本物の管理者の段を呼ぶ：試験では網が止める（本物の命令に届かない）
         with self.assertRaises(AssertionError) as cm:
             dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=True,
-                      system_root=self.root, homes_fn=lambda: [])
+                      system_root=self.root, homes_fn=lambda: [], verify_fn=FakeDef())
         self.assertIn("本物の管理者の段", str(cm.exception))
+        with self.assertRaises(AssertionError) as cm:                     # (d)(e)(f) の既定も本物（網が止める）
+            dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=True,
+                      system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin())
+        self.assertIn("動作の確認の (d)(e)(f)", str(cm.exception))
+
+    def test_def_runs_once_after_admin_only_on_apply(self):
+        order = []
+        fa, fd = FakeAdmin(), FakeDef("PASS")
+        rep = self.run_system(apply=True, admin_fn=lambda *a, **k: (order.append("admin"), fa(*a, **k))[1],
+                              verify_fn=lambda *a: (order.append("def"), fd(*a))[1])
+        self.assertEqual(order, ["admin", "def"])                          # 管理者の段の後に 1 回
+        self.assertEqual(fd.calls, [os.path.join(self.root, "etc/arh/basilisk-cupy")])   # 展開した設定の場所
+        v = {x["item"]: x["result"] for x in rep["verification"]}
+        self.assertEqual([v[k] for k in ("d-models", "e-research-tests", "f-reproduction")], ["PASS"] * 3)
+        self.assertFalse(rep["ready_to_start"])                            # 未実装の段がある間は開始しない
+        fd = FakeDef()
+        rep = self.run_system(verify_fn=fd)                                # dry-run は流さない
+        self.assertEqual(fd.calls, [])
+        self.assertIn("dry-run", {x["item"]: x["detail"] for x in rep["verification"]}["d-models"])
+        fd = FakeDef()
+        with self.assertRaises(dp.DeployError):                            # 管理者の段が失敗したら流さない
+            self.run_system(apply=True, admin_fn=FakeAdmin(ok=False), verify_fn=fd)
+        self.assertEqual(fd.calls, [])
+
+    def test_prefix_deploy_does_not_run_def(self):
+        fd = FakeDef()
+        prefix = os.path.join(self.tmp.name, "pfx2")
+        os.makedirs(prefix)
+        rep = dp.deploy(PROFILE, None, prefix, run_doctor=False, claude_home=self.home, home=self.tmp.name,
+                        verify_fn=fd)
+        self.assertEqual(fd.calls, [])
+        self.assertIn("--prefix", {x["item"]: x["detail"] for x in rep["verification"]}["e-research-tests"])
 
     def test_enable_timer_needs_system(self):
         with self.assertRaises(dp.DeployError):

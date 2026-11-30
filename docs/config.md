@@ -25,6 +25,7 @@
 | `runtimes.<name>` | `kind`（venv・none）、`requirements`、`extras` | 役割ごとの実行の環境。監修・品質保証は実装の環境を借りない |
 | `secrets.<name>` | `kind`、`file` | 種類とファイルの名前だけ（値は書かない） |
 | `audits.<name>` | `role`、`triggers` | 戦略監査の時点 |
+| `verification.models`・`research_tests`・`reproduction` | (d) `prompt`・`timeout`・`roles`（省略は全ての役割）／(e) `repo`・`role`・`argv`・`timeout`／(f) `repo`・`role`・`argv`（`{out}` が要る）・`expect_sha256`・`timeout` | 動作の確認（R-DEP-9）の (d)(e)(f)。どれも省略できる（省略は NOT RUN）。`argv` の `python` は役割の実行の環境の解釈系に置き換わる。参照の値を変えると (f) が FAIL（#57、`docs/verification/deploy-skeleton.md`） |
 | `roles.<英小文字 1 字>` | `title`、`model`、`effort`、`fallback`、`workdir`、`memory`、`runtime`、`write`、`queue`、`wake`、`heartbeat`、`priority`、`gpu`、`session_name` | 下 |
 
 ## 役割の項目

@@ -383,12 +383,16 @@ VERIFY_ITEMS = [
 ]
 
 
-def verify_items(cfg: dict, checks: list | None) -> list[dict[str, str]]:
-    """R-DEP-9 の (a)〜(f)。checks は preflight の doctor の結果（None = 実行していない）。"""
+def verify_items(cfg: dict, checks: list | None, live: dict | None = None,
+                 live_why: str = "流していない") -> list[dict[str, str]]:
+    """R-DEP-9 の (a)〜(f)。checks は preflight の doctor の結果（None = 実行していない）。
+    live は (d)(e)(f) の結果（arh.verify.run_def。None = 流していない：live_why の理由で NOT RUN）。"""
     out = []
     by = {c.name: c for c in checks} if checks is not None else None
     for key, title in VERIFY_ITEMS:
-        res, detail = NOT_RUN_V, "未実装（試験用のホストと M1 の管理者の段の後）"
+        res, detail = NOT_RUN_V, "未実装"
+        if key in ("d-models", "e-research-tests", "f-reproduction"):
+            res, detail = (live[key] if live is not None and key in live else (NOT_RUN_V, live_why))
         if key == "a-versions":
             if by is None:
                 res, detail = NOT_RUN_V, "前提の確認を実行していない"
@@ -429,6 +433,12 @@ def _touch(p: str) -> None:
         pass
 
 
+def _run_def(cfg: dict, config_dir: str) -> dict:
+    """動作の確認の (d)(e)(f)（役割の利用者で動かす）。試験は全体で差し替える（本物の命令に届かせない）。"""
+    from . import verify as _verify
+    return _verify.run_def(cfg, config_dir)
+
+
 def _run_admin(cfg: dict, dry_run: bool, system_root: str, **kw) -> dict[str, Any]:
     """管理者の段（arh deploy-admin と同じ 5 段）。試験は全体で差し替える（本物の命令に届かせない）。"""
     from . import admin as _admin
@@ -447,13 +457,14 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
            system: bool = False, apply: bool = False, system_root: str = "/",
            homes_fn: Callable[[], list[str]] | None = None,
            admin_fn: Callable[..., dict] | None = None, admin_kw: dict | None = None,
-           enable_timer: bool = False) -> dict[str, Any]:
+           enable_timer: bool = False, verify_fn: Callable[..., dict] | None = None) -> dict[str, Any]:
     """単一の入口。段の失敗は DeployError（何も書かずに止まる段は、書く前に止まる）。
     返す報告の decision が「研究を開始しない」なら、呼び出し側は終了の状態 3 にする。
     system では、展開 → 管理者の段（deploy-admin の 5 段）→ 動作の確認（R-DEP-9）→ 開始の条件 の順に 1 回で行う
     （R-DEP-10 の 1 つの入口。F の判断、PR #55・#37）。前の段が成功した同じ実行の中でだけ、次の段に進む。"""
     create_fn = create_fn or _create     # 呼ぶときに引く（試験は全体で差し替えて、一時の場所の外に書かせない）
     admin_fn = admin_fn or _run_admin    # 同じく呼ぶときに引く
+    verify_fn = verify_fn or _run_def
     admin_kw = dict(admin_kw or {})
     if enable_timer and not system:
         raise DeployError("system", ["--enable-timer は --system と一緒だけ"])
@@ -526,7 +537,7 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
                 report["admin"] = {"dry_run": True, "skipped": "展開の後に計画する（作る物が残っている）"}
             else:
                 _admin_stage(report, stage, admin_fn(cfg, True, system_root, **admin_kw), dry=True)
-        return _finish(report, cfg, checks, dry_run=True)
+        return _finish(report, cfg, checks, dry_run=True, live_why="dry-run では流さない")
     # 5 apply（親から順に。plan の順は親が先）
     if not os.path.isdir(prefix):
         _mkdirs(prefix)
@@ -571,7 +582,10 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
         _admin_stage(report, stage, arep, dry=False)
         if not arep.get("ok"):
             raise DeployError("admin", _admin_problems(arep))
-    out = _finish(report, cfg, checks)
+        # 動作の確認の (d)(e)(f)：管理者の段（役割の利用者・作業の場所・unit）の後に 1 回だけ（G-8、#57）
+        out = _finish(report, cfg, checks, live=verify_fn(cfg, under(prefix, cfg["deploy"]["config"])))
+    else:
+        out = _finish(report, cfg, checks, live_why="--prefix の展開では流さない（--system の 1 つの入口で流す）")
     if system and enable_timer:
         # 開始の条件（R-DEP-6）：動作の確認が全て PASS で、未実装の段が無いときだけ、timer を有効にする
         if out["ready_to_start"]:
@@ -601,8 +615,9 @@ def _admin_stage(report: dict, stage: Callable, arep: dict, dry: bool) -> None:
             stage(k, DONE, f"操作 {len(st.get('actions') or [])} 件" + (f"、timer {st['timer']}" if st.get("timer") else ""))
 
 
-def _finish(report: dict, cfg: dict, checks: list | None, dry_run: bool = False) -> dict:
-    v = verify_items(cfg, checks)
+def _finish(report: dict, cfg: dict, checks: list | None, dry_run: bool = False, live: dict | None = None,
+            live_why: str = "流していない") -> dict:
+    v = verify_items(cfg, checks, live, live_why)
     report["verification"] = v
     auth = next(x for x in v if x["item"] == "b-auth")
     st = next(x for x in report["stages"] if x["stage"] == "auth")

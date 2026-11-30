@@ -1,0 +1,189 @@
+"""動作の確認（R-DEP-9）の (d)(e)(f)：役割ごとのモデルの一致、研究のリポジトリの試験、固定した小さい計算の結果の一致（G-8、#57）。
+
+- 1 つの入口（`arh deploy --system --apply`）の動作の確認の段で、管理者の段の後に 1 回だけ流す。dry-run・`--prefix` では流さない。
+- 役割の利用者で動かす（root から `runuser -u arh-<r> --`）。起動の判定の記録・会話の続きの ID は書かない。
+- 前提（役割の認証〔#20〕、研究のリポジトリの取得と実行の環境〔repositories・dependencies の段、G-14〕）が無ければ NOT RUN。
+  確かめるのは物の有無（`lstat`）だけで、認証情報の中身は読まない。
+- 結果は PASS・FAIL・MISSING・NOT RUN。報告にパス・識別の値を出さない（件数・終了の状態・役割のキーだけ）。
+- 試験は既定が偽物：Runner の run（命令）と paths（場所）を差し替える。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import pwd
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from . import dispatch as _dispatch
+
+PASS, FAIL, MISSING, NOT_RUN = "PASS", "FAIL", "MISSING", "NOT RUN"
+_UNIT_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
+OUT_MAX = 64 * 1024 * 1024       # (f) の出力のファイルの大きさの上限
+
+
+def seconds(v: str) -> float:
+    for unit in sorted(_UNIT_SECONDS, key=len, reverse=True):
+        if v.endswith(unit) and v[:-len(unit)].isdigit():
+            return int(v[:-len(unit)]) * _UNIT_SECONDS[unit]
+    raise ValueError("期間の形が違う")
+
+
+def role_home(r: str) -> str | None:
+    try:
+        return pwd.getpwnam(f"arh-{r}").pw_dir
+    except KeyError:
+        return None
+
+
+@dataclass
+class Paths:
+    """前提の物の場所。G-14（repositories・dependencies の段）が決めるまで、取得・実行の環境は None（NOT RUN）。"""
+    home: Callable[[str], str | None] = role_home
+
+    def auth(self, r: str) -> list[str]:
+        """役割の Claude の認証の候補（対話のログインか、長期のトークンの置き場所。#20 の (A+B)）。"""
+        h = self.home(r)
+        return [] if h is None else [os.path.join(h, ".claude", ".credentials.json"),
+                                     os.path.join(h, ".config", "arh", "claude.env")]
+
+    def clone(self, cfg: dict, r: str, repo: str) -> str | None:       # noqa: ARG002（G-14 で決める）
+        return None
+
+    def python(self, cfg: dict, r: str) -> str | None:                 # noqa: ARG002（G-14 で決める）
+        return None
+
+
+@dataclass
+class Runner:
+    run: Callable[..., Any] | None = None      # None = 呼ぶときに subprocess.run を引く（試験は全体で差し替える）
+
+    def as_role(self, r: str, argv: list[str], cwd: str | None, timeout: float):
+        return (self.run or subprocess.run)(["runuser", "-u", f"arh-{r}", "--", *argv], cwd=cwd,
+                                            capture_output=True, text=True, timeout=timeout)
+
+
+def _item(key: str, title: str, result: str, detail: str) -> dict[str, str]:
+    return {"item": key, "title": title, "result": result, "detail": detail}
+
+
+def _worst(results: list[str]) -> str:
+    for r in (FAIL, MISSING, NOT_RUN):
+        if r in results:
+            return r
+    return PASS if results else NOT_RUN
+
+
+def check_models(cfg: dict, config_dir: str, runner: Runner, paths: Paths) -> tuple[str, str]:
+    """(d)：役割ごとに設定のモデルで短く起動し、出力の初期化・応答・使用のモデルを設定と照らす。"""
+    sec = (cfg.get("verification") or {}).get("models")
+    if sec is None:
+        return NOT_RUN, "設定に verification.models が無い"
+    roles = sec.get("roles") or sorted(cfg["roles"])
+    per: dict[str, str] = {}
+    for r in roles:
+        if not any(os.path.lexists(p) for p in paths.auth(r)):
+            per[r] = NOT_RUN + "（役割の認証が無い）"
+            continue
+        argv = _dispatch.claude_argv(cfg, r, config_dir, None, sec["prompt"]) + ["--max-turns", "1"]
+        try:
+            p = runner.as_role(r, argv, None, seconds(sec["timeout"]))
+            lines = (p.stdout or "").splitlines()
+        except subprocess.TimeoutExpired:
+            per[r] = MISSING + "（時間切れ）"
+            continue
+        except OSError:
+            per[r] = MISSING + "（起動できない）"
+            continue
+        try:
+            chk = _dispatch.check_stream(lines, cfg["roles"][r]["model"])
+        except Exception:                 # 想定外の形：照らせない
+            per[r] = MISSING + "（出力の検査で例外）"
+            continue
+        if chk["model_mismatch"]:
+            per[r] = FAIL + "（設定と違うモデル）"
+        elif chk["shape_errors"] or chk["init_model"] is None or chk["result"] is None or not chk["model_seen"]:
+            per[r] = MISSING + "（出力が不完全・形が違う）"
+        else:
+            per[r] = PASS
+    res = _worst([v.split("（")[0] for v in per.values()])
+    return res, "、".join(f"{r}={v}" for r, v in per.items())
+
+
+def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dict[str, str] | None = None):
+    r, repo = sec["role"], sec["repo"]
+    clone, py = paths.clone(cfg, r, repo), paths.python(cfg, r)
+    if clone is None or py is None:
+        return None, "研究のリポジトリの取得・実行の環境が無い（repositories・dependencies の段は未実装：G-14）"
+    if not os.path.isdir(clone) or not os.path.lexists(py):
+        return None, "研究のリポジトリのクローン・実行の環境の解釈系が無い"
+    argv = [py if a == "python" else a for a in sec["argv"]]
+    argv = [a.replace("{out}", extra["out"]) if extra else a for a in argv]
+    try:
+        return runner.as_role(r, argv, clone, seconds(sec["timeout"])), ""
+    except subprocess.TimeoutExpired:
+        return "timeout", "時間切れ"
+    except OSError:
+        return "oserror", "起動できない"
+
+
+def check_research_tests(cfg: dict, runner: Runner, paths: Paths) -> tuple[str, str]:
+    """(e)：指定の役割の利用者・実行の環境で、研究のリポジトリの小さい組の試験を流す。終了 0 で PASS。"""
+    sec = (cfg.get("verification") or {}).get("research_tests")
+    if sec is None:
+        return NOT_RUN, "設定に verification.research_tests が無い"
+    p, why = _run_in_clone(cfg, sec, runner, paths)
+    if p is None:
+        return NOT_RUN, why
+    if isinstance(p, str):
+        return FAIL, why
+    return (PASS, "終了 0") if p.returncode == 0 else (FAIL, f"終了 {p.returncode}")
+
+
+def out_dir_for(r: str) -> str:
+    """(f) の出力の場所：毎回新しく作る（消す操作を使わない）。役割の利用者の所有の 0700（root で動かす前提）。"""
+    d = tempfile.mkdtemp(prefix="arh-verify-")
+    pw = pwd.getpwnam(f"arh-{r}")
+    os.chown(d, pw.pw_uid, pw.pw_gid)
+    return d
+
+
+def check_reproduction(cfg: dict, runner: Runner, paths: Paths,
+                       out_dir_fn: Callable[[str], str] = out_dir_for) -> tuple[str, str]:
+    """(f)：固定した小さい計算を流し、出力のファイルの sha256 を設定の値と照らす（CPU のビット一致）。"""
+    sec = (cfg.get("verification") or {}).get("reproduction")
+    if sec is None:
+        return NOT_RUN, "設定に verification.reproduction が無い"
+    clone, py = paths.clone(cfg, sec["role"], sec["repo"]), paths.python(cfg, sec["role"])
+    if clone is None or py is None or not os.path.isdir(clone) or not os.path.lexists(py):
+        return NOT_RUN, _run_in_clone(cfg, sec, runner, paths)[1]     # 前提が無い：場所も作らない
+    out = os.path.join(out_dir_fn(sec["role"]), "reproduction.out")
+    p, why = _run_in_clone(cfg, sec, runner, paths, {"out": out})
+    if p is None:
+        return NOT_RUN, why
+    if isinstance(p, str):
+        return FAIL, why
+    if p.returncode != 0:
+        return FAIL, f"終了 {p.returncode}"
+    try:
+        fd = os.open(out, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as f:
+            data = f.read(OUT_MAX + 1)
+    except OSError:
+        return MISSING, "出力のファイルが無い・読めない"
+    if len(data) > OUT_MAX:
+        return FAIL, "出力のファイルが大きすぎる"
+    got = hashlib.sha256(data).hexdigest()
+    return (PASS, "sha256 が一致") if got == sec["expect_sha256"] else (FAIL, f"sha256 が違う（{got[:12]}…）")
+
+
+def run_def(cfg: dict, config_dir: str, runner: Runner | None = None, paths: Paths | None = None,
+            out_dir_fn: Callable[[str], str] = out_dir_for) -> dict[str, tuple[str, str]]:
+    """(d)(e)(f) の結果（項目のキー → (結果, 詳細)）。deploy の verify_items が使う。"""
+    runner, paths = runner or Runner(), paths or Paths()
+    return {"d-models": check_models(cfg, config_dir, runner, paths),
+            "e-research-tests": check_research_tests(cfg, runner, paths),
+            "f-reproduction": check_reproduction(cfg, runner, paths, out_dir_fn)}
