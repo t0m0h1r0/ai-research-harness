@@ -153,6 +153,23 @@ class DispatchTests(Env):
         self.assertEqual(rep["launched"], [])
         self.assertTrue(any("不明が 3 回" in n["problem"] for n in rep["notifications"]))
 
+    def test_unknown_reported_once_then_every_12_hours(self):
+        # 周期ごとに知らせを重ねない（E の判定 PR #51 の Minor 1：24 時間で 1 役割 238 件）
+        times = []
+        for k in range(288):                                         # 5 分ごとの 24 時間
+            rep = self.run_dispatch(reads(ok=False), now=NOW + 300 * k)
+            if any(n["role"] == "a" and "不明が" in n["problem"] for n in rep["notifications"]):
+                times.append(k)
+        self.assertEqual(times, [2, 2 + 12 * 12])                    # 3 回目と、その 12 時間後
+        rep = self.run_dispatch(reads(ok=False), now=NOW + 300 * 288, dry_run=True)
+        with open(self.paths.unknown_count("a")) as f:
+            self.assertEqual(json.load(f)["n"], 288)                 # dry-run は数えない
+
+    def test_unknown_count_old_format_is_read(self):
+        dp.write_json(self.paths.unknown_count("a"), 2)               # 前の版の形（回数だけ）
+        rep = self.run_dispatch(reads(ok=False))
+        self.assertTrue(any("不明が 3 回" in n["problem"] for n in rep["notifications"] if n["role"] == "a"))
+
     def test_lease_check_refuses_without_explicit_flag(self):
         rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")), no_lease=False)
         self.assertIn("refused", rep)
@@ -746,6 +763,45 @@ class SystemdLauncherTests(Env):
         self.assertEqual(rep["launched"][0]["attempt"], 4)
         rep, starts = self.cycle(k + 1)
         self.assertEqual(starts, [])
+        # 頼み直しの後も答え合わせできなければ、受け渡しの知らせは出し直さない（E の判定 PR #51 の Minor 1）
+        notes = 0
+        for j in range(k + 2, k + 2 + 3 * 12):                       # さらに 3 時間（頼み直しを 2 回含む）
+            rep, _ = self.cycle(j)
+            notes += sum("開始の記録が書かれない" in n["problem"] for n in rep["notifications"])
+        self.assertEqual(notes, 0)
+
+    def test_start_in_the_same_second_confirms_handoff(self):
+        self.cycle(0)
+        dp.record_start(self.paths, "a", "ab", NOW)                  # 頼んだ時刻と同じ秒の開始（境界）
+        rec = dp.read_record(self.paths, "a")[1]
+        dp.write_json(self.paths.role_record("a"), {
+            "status": "ended", "started_at": rec["started_at"], "reason": rec["reason"],
+            "last_run": {"ended_at": dp.iso(NOW + 30), "end_reason": "completed", "signature": rec["signature"],
+                         "consecutive_failures": 0, "consecutive_rate_limits": 0, "jobs_done_since": []}})
+        rep, _ = self.cycle(1)
+        self.assertTrue(rep["handoff"][0]["started"])
+
+    def test_broken_time_in_launch_record_is_unknown(self):
+        dp.write_json(self.paths.launch("a"), {"at": "not-a-time", "attempts": 1, "reported": None})
+        rep, starts = self.cycle(0)
+        self.assertEqual(starts, [])                                  # 回数は上限として扱う：不明
+        self.assertIsNone(next(j for j in rep["judge"] if j["role"] == "a")["wake"])
+        self.assertEqual(rep["handoff"][0]["attempts"], dp.HANDOFF_MAX)
+
+    def test_late_start_keeps_signature_and_does_not_relaunch(self):
+        # 開始が期限より遅れても、要約を残すので、同じ仕事を起動し直さない（E の判定 PR #51 の Minor 3）
+        self.cycle(0)
+        late = NOW + dp.pending_ttl(self.c) + 120
+        dp.record_start(self.paths, "a", "ab", late, dp.pending_ttl(self.c))
+        rec = dp.read_record(self.paths, "a")[1]
+        self.assertTrue(rec["pending_stale"])
+        self.assertEqual(rec["reason"], "manual")
+        dp.write_json(self.paths.role_record("a"), {
+            "status": "ended", "started_at": rec["started_at"], "reason": rec["reason"],
+            "last_run": {"ended_at": dp.iso(late + 60), "end_reason": "completed", "signature": rec["signature"],
+                         "consecutive_failures": 0, "consecutive_rate_limits": 0, "jobs_done_since": []}})
+        rep, starts = self.cycle(4)                                   # 同じキュー
+        self.assertEqual(starts, [])
 
     def test_failed_systemctl_start_is_counted(self):
         for k in range(3):
@@ -866,9 +922,11 @@ class RecordTests(Env):
         self.assertEqual(self.record("a")["status"], "initial")
 
     def test_stale_or_undated_pending_not_used(self):
-        # 起動に失敗して残った古い理由を、後の手の起動の記録に入れない（#26 の欠け 2）
+        # 起動に失敗して残った古い理由の文を、後の手の起動の記録に入れない（#26 の欠け 2）。要約は期限に関わらず残す
+        # （落とすと次の判定が同じ仕事を起動し直す。E の判定 PR #51 の Minor 3）
         ttl = dp.pending_ttl(self.c)
-        for at, used in ((NOW - ttl - 1, False), (NOW - ttl + 1, True), (None, False), (NOW + 3600, False)):
+        for at, used in ((NOW - ttl - 1, False), (NOW - ttl, True), (NOW - ttl + 1, True), (None, False),
+                         (NOW + 60, True), (NOW + 61, False), (NOW + 3600, False)):
             dp.record_init(self.paths, "a", NOW)
             d = {"reason": "new-work：#1", "signature": "sig"}
             if at is not None:
@@ -876,7 +934,8 @@ class RecordTests(Env):
             dp.write_json(self.paths.pending("a"), d)
             rec = dp.record_start(self.paths, "a", "ab", NOW, ttl)
             self.assertEqual(rec["reason"], "new-work：#1" if used else "manual", at)
-            self.assertEqual(rec["signature"], "sig" if used else "", at)
+            self.assertEqual(rec["signature"], "sig", at)
+            self.assertEqual(rec["pending_stale"], not used, at)
             self.assertFalse(os.path.exists(self.paths.pending("a")))     # 使わなくても消す
             os.unlink(self.paths.role_record("a"))
 
