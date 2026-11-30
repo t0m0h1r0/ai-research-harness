@@ -1,0 +1,5 @@
+  no-op control                                pass (SURVIVED)
+  non-regular files read                       fail (killed)
+  no size limit                                fail (killed)
+  read stops at the limit (prefix accepted)    fail (killed)
+  both guards removed                          fail (killed)

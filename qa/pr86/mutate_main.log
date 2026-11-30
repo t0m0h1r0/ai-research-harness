@@ -1,0 +1,5 @@
+  no-op control                                pass (SURVIVED)
+  non-regular files read                       pass (SURVIVED)
+  no size limit                                pass (SURVIVED)
+  read stops at the limit (prefix accepted)    pass (SURVIVED)
+  both guards removed                          pass (SURVIVED)
