@@ -434,6 +434,31 @@ def _touch(p: str) -> None:
         pass
 
 
+def _run_repos(cfg: dict, root: str, dry: bool, locks_dir: str) -> list[dict]:
+    """repositories・dependencies の段（役割の利用者で、役割の鍵を持って）。試験は全体で差し替える（本物の git・pip に届かせない）。"""
+    from . import repos as _repos
+    from . import verify as _verify
+    runner = _verify.Runner(locks=locks_dir)
+    tool = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    out = [_repos.stage_repositories(cfg, root, runner, dry, tool)]
+    if out[0]["status"] != "failed":
+        out.append(_repos.stage_dependencies(cfg, root, runner, dry))
+    return out
+
+
+def _repos_stage(report: dict, stage: Callable, reps: list[dict]) -> None:
+    report["repos"] = reps
+    for r in reps:
+        st = r["stage"]
+        if r["status"] == "failed":
+            stage(st, FAILED_S, "；".join(r["problems"]))
+        elif r["status"] == "planned":
+            stage(st, SKIPPED, f"dry-run：計画 {len(r['actions'])} 件")
+        else:
+            extra = f"、導入しなかった {len(r['not_installed'])}" if r.get("not_installed") else ""
+            stage(st, DONE, f"操作 {len(r['actions'])}、同じ {r['same']}{extra}")
+
+
 def _run_def(cfg: dict, config_dir: str, locks_dir: str | None = None) -> dict:
     """動作の確認の (d)(e)(f)（役割の利用者で、役割の鍵を持って動かす）。試験は全体で差し替える（本物の命令に届かせない）。"""
     from . import verify as _verify
@@ -459,7 +484,8 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
            homes_fn: Callable[[], list[str]] | None = None,
            admin_fn: Callable[..., dict] | None = None, admin_kw: dict | None = None,
            enable_timer: bool = False, report_box: dict | None = None,
-           verify_fn: Callable[..., dict] | None = None) -> dict[str, Any]:
+           verify_fn: Callable[..., dict] | None = None,
+           repos_fn: Callable[..., list] | None = None) -> dict[str, Any]:
     """単一の入口の中身（deploy が包む）。段の失敗は DeployError（何も書かずに止まる段は、書く前に止まる）。
     返す報告の decision が「研究を開始しない」なら、呼び出し側は終了の状態 3 にする。
     system では、展開 → 管理者の段（deploy-admin の 5 段）→ 動作の確認（R-DEP-9）→ 開始の条件 の順に 1 回で行う
@@ -467,6 +493,7 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
     create_fn = create_fn or _create     # 呼ぶときに引く（試験は全体で差し替えて、一時の場所の外に書かせない）
     admin_fn = admin_fn or _run_admin    # 同じく呼ぶときに引く
     verify_fn = verify_fn or _run_def
+    repos_fn = repos_fn or _run_repos
     admin_kw = dict(admin_kw or {})
     if enable_timer and not system:
         raise DeployError("system", ["--enable-timer は --system と一緒だけ"])
@@ -541,6 +568,8 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
                 report["admin"] = {"dry_run": True, "skipped": "展開の後に計画する（作る物が残っている）"}
             else:
                 _admin_stage(report, stage, admin_fn(cfg, True, system_root, **admin_kw), dry=True)
+                _repos_stage(report, stage, repos_fn(cfg, system_root, True,
+                                                     os.path.join(under(prefix, cfg["deploy"]["state"]), "locks")))
         return _finish(report, cfg, checks, dry_run=True, live_why="dry-run では流さない")
     # 5 apply（親から順に。plan の順は親が先）
     if not os.path.isdir(prefix):
@@ -586,6 +615,13 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
         _admin_stage(report, stage, arep, dry=False)
         if not arep.get("ok"):
             raise DeployError("admin", _admin_problems(arep), report)
+        # 研究のリポジトリの取得と依存の導入（G-14、#61）：管理者の段（役割の利用者・作業の場所の所有）の後
+        locks = os.path.join(under(prefix, cfg["deploy"]["state"]), "locks")
+        rreps = repos_fn(cfg, system_root, False, locks)
+        _repos_stage(report, stage, rreps)
+        bad = [r for r in rreps if r["status"] == "failed"]
+        if bad:
+            raise DeployError(bad[0]["stage"], bad[0]["problems"], report)
         # 動作の確認の (d)(e)(f)：管理者の段（役割の利用者・作業の場所・unit）の後に 1 回だけ（G-8、#57）
         out = _finish(report, cfg, checks, live=verify_fn(cfg, under(prefix, cfg["deploy"]["config"]),
                                                               os.path.join(under(prefix, cfg["deploy"]["state"]), "locks")))

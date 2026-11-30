@@ -403,18 +403,22 @@ class ResearchTests(Base):
         fr = FakeRunner(lambda *a: done(0))
         res, why = vf.check_research_tests(self.cfg, fr, self.paths)
         self.assertEqual(res, vf.NOT_RUN)
-        self.assertIn("G-14", why)
         self.assertEqual(fr.calls, [])
         self.have_clone = True
         os.unlink(self.py)                                   # 場所は決まったが、解釈系が無い
         self.assertEqual(vf.check_research_tests(self.cfg, fr, self.paths)[0], vf.NOT_RUN)
         self.assertEqual(fr.calls, [])
 
-    def test_default_paths_are_not_run_until_g14(self):
-        res, why = vf.check_research_tests(self.cfg, FakeRunner(lambda *a: done(0)), vf.Paths(home=lambda r: None))
+    def test_default_paths_follow_g14_layout(self):
+        # 既定の場所は repositories・dependencies の段（G-14）の物：無ければ NOT RUN（取得・導入の前）
+        from arh import repos as rp
+        p = vf.Paths(home=lambda r: None)
+        self.assertEqual(p.clone(self.cfg, "e", "research"), rp.clone_dir(self.cfg, "e", "research"))
+        self.assertIsNone(p.clone(self.cfg, "e", "harness"))            # clone = false
+        self.assertEqual(p.python(self.cfg, "e"), os.path.join(rp.venv_dir(self.cfg, "e"), "bin", "python"))
+        res, why = vf.check_research_tests(self.cfg, FakeRunner(lambda *a: done(0)), p)
         self.assertEqual(res, vf.NOT_RUN)
-        self.assertIn("未実装", why)
-
+        self.assertIn("無い", why)
 
 class ReproductionTests(Base):
     def setUp(self):

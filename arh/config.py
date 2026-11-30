@@ -121,6 +121,7 @@ RUNTIME = {
 }
 
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+NOREPLY_EMAIL = re.compile(r"^\d+\+[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})@users\.noreply\.github\.com$")
 # 動作の確認（R-DEP-9）の (d)(e)(f) の設定（G-8、#57）。秘密・識別の値を入れない
 VERIFICATION = {
     "models": {                                        # (d) 役割ごとのモデルの一致
@@ -160,6 +161,8 @@ SCHEMA = {
         "root": F(str, True),
         "state": F(str, True),
         "config": F(str, True),
+        "git_author_name": F(str, False),             # 役割のクローンのコミットの作者（ローカルの上書きだけ。R-SEC-8）
+        "git_author_email": F(str, False),            # noreply の形だけ（<数字>+<名前>@users.noreply.github.com）
     }),
     "dispatch": (True, {
         "interval": F(str, True, _str(DURATION, "期間")),
@@ -180,6 +183,7 @@ SCHEMA = {
         "python": F(str, True, _str(re.compile(r"^3\.\d+$"), "例 3.13")),
         "claude_code": F(str, True),                   # 版。"unpinned" は検査で「未固定」
         "reference_solver": F(dict, False),
+        "install_timeout": F(str, False, _str(DURATION, "期間")),   # 依存の導入の時間の上限（既定 30min）
         "pin_exceptions": F(dict, False, lambda v: None if all(isinstance(x, str) and x.strip() for x in v.values())
                             else "値は理由の文（空でない文字列）"),   # 未固定を許す項目と理由（R-DEP-5）
     }),
@@ -332,6 +336,11 @@ def validate(d: dict, public: bool = True) -> list[str]:
     for a, audit in d.get("audits", {}).items():
         if audit["role"] not in d["roles"]:
             errors.append(f"audits.{a}.role: roles に無い")
+    em = d["deploy"].get("git_author_email")
+    if em is not None and not NOREPLY_EMAIL.match(em):
+        errors.append("deploy.git_author_email: noreply の形（<数字>+<名前>@users.noreply.github.com）だけ")
+    if public and ("git_author_name" in d["deploy"] or "git_author_email" in d["deploy"]):
+        errors.append("deploy.git_author_*: 公開の設定に置かない（ローカルの上書きに）")
     v = d.get("verification", {})
     for name in ("research_tests", "reproduction"):
         sec = v.get(name)
@@ -349,7 +358,11 @@ def validate(d: dict, public: bool = True) -> list[str]:
     for r in v.get("models", {}).get("roles", []):
         if r not in d["roles"]:
             errors.append(f"verification.models.roles: {r} が roles に無い")
-    errors += leak_findings(d, allow_home_paths=not public)
+    found = leak_findings(d, allow_home_paths=not public)
+    if not public and em is not None and NOREPLY_EMAIL.match(em):
+        # ローカルの上書きの作者の noreply の email は、置き場所として決めた物（R-SEC-8。公開の設定では上で拒む）
+        found = [f for f in found if not f.startswith("$.deploy.git_author_email:")]
+    errors += found
     return errors
 
 

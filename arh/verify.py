@@ -71,11 +71,16 @@ class Paths:
         return [] if h is None else [os.path.join(h, ".claude", ".credentials.json"),
                                      os.path.join(h, ".config", "arh", "claude.env")]
 
-    def clone(self, cfg: dict, r: str, repo: str) -> str | None:       # noqa: ARG002（G-14 で決める）
-        return None
+    def clone(self, cfg: dict, r: str, repo: str) -> str | None:
+        """repositories の段（G-14）が取得する場所。取得しない設定（clone = false）なら None。"""
+        from . import repos as _repos
+        return _repos.clone_dir(cfg, r, repo) if cfg["repositories"].get(repo, {}).get("clone") else None
 
-    def python(self, cfg: dict, r: str) -> str | None:                 # noqa: ARG002（G-14 で決める）
-        return None
+    def python(self, cfg: dict, r: str) -> str | None:
+        """dependencies の段（G-14）が作る役割の環境の解釈系。"""
+        from . import repos as _repos
+        rt = cfg["runtimes"][cfg["roles"][r]["runtime"]]
+        return os.path.join(_repos.venv_dir(cfg, r), "bin", "python") if rt["kind"] == "venv" else None
 
 
 def role_env(r: str, home: str | None) -> dict[str, str]:
@@ -237,7 +242,7 @@ def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dic
     r, repo = sec["role"], sec["repo"]
     clone, py = paths.clone(cfg, r, repo), paths.python(cfg, r)
     if clone is None or py is None:
-        return None, "研究のリポジトリの取得・実行の環境が無い（repositories・dependencies の段は未実装：G-14）"
+        return None, "研究のリポジトリを取得しない設定か、実行の環境が venv でない"
     if not os.path.isdir(clone) or not os.path.lexists(py):
         return None, "研究のリポジトリのクローン・実行の環境の解釈系が無い"
     argv = [py if a == "python" else a for a in sec["argv"]]
