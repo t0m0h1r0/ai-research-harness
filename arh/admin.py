@@ -301,6 +301,43 @@ def real_python(python: str) -> str:
     return os.path.realpath(python)
 
 
+LINK_HOPS_MAX = 40
+
+
+def _link_dirs(path: str) -> list[str] | None:
+    """path を 1 つずつ解く間に通る全てのリンク（途中の部分・多段の途中を含む）の、置かれた場所（解いた実体の
+    ディレクトリ）。解けない・多すぎれば None。途中のリンクが書ける場所にあると、確かめた後に張り替えられる
+    （C の軽微・E の Minor 1、PR #46）。系の python にも多段のリンクがある（libpython の .so）ので、拒まずに場所を確かめる。"""
+    dirs: list[str] = []
+    parts = os.path.abspath(path).split("/")[::-1]
+    cur, hops = "/", 0
+    while parts:
+        n = parts.pop()
+        if n in ("", "."):
+            continue
+        if n == "..":
+            cur = os.path.dirname(cur)
+            continue
+        nxt = os.path.join(cur, n)
+        try:
+            st_ = os.lstat(nxt)
+        except OSError:
+            return None
+        if stat.S_ISLNK(st_.st_mode):
+            hops += 1
+            if hops > LINK_HOPS_MAX:
+                return None
+            if cur not in dirs:
+                dirs.append(cur)
+            t = os.readlink(nxt)
+            if t.startswith("/"):
+                cur = "/"
+            parts.extend(t.split("/")[::-1])
+        else:
+            cur = nxt
+    return dirs
+
+
 def _stdlib_bad(top: str, uid: int) -> list[str]:
     """標準ライブラリの木（site-packages・dist-packages の下を除く）の全ての物が root の所有で書けないこと。
     リンク（Debian の sitecustomize.py → /etc/… など）は、リンク先とその場所を確かめる（E の判定 PR #44 の Minor 2）。"""
@@ -322,6 +359,22 @@ def _stdlib_bad(top: str, uid: int) -> list[str]:
                     ps = os.stat(os.path.dirname(t))
                     if ps.st_uid != uid or ps.st_mode & 0o022:
                         bad.append(f"解釈系の標準ライブラリの {os.path.relpath(p, top)}：リンク先の場所が書ける")
+                    # リンク先の上の階層と、解く間に通る全てのリンクの置き場所（多段の途中・途中のディレクトリのリンク）
+                    hops = _link_dirs(p)
+                    if hops is None:
+                        bad.append(f"解釈系の標準ライブラリの {os.path.relpath(p, top)}：リンクを解けない")
+                        continue
+                    for x in [os.path.dirname(t)] + hops:
+                        if x == top or x.startswith(top.rstrip("/") + "/"):
+                            continue     # 標準ライブラリの木の中は、木の歩きで確かめる
+                        try:
+                            xs = os.lstat(x)
+                        except OSError:
+                            bad.append(f"解釈系の標準ライブラリの {os.path.relpath(p, top)}：リンクの途中の場所 {x} が無い")
+                            continue
+                        if stat.S_ISLNK(xs.st_mode) or xs.st_uid != uid or xs.st_mode & 0o022 or _parents_real(x + "/.", uid):
+                            bad.append(f"解釈系の標準ライブラリの {os.path.relpath(p, top)}：リンクの途中の場所 {x} か"
+                                       "その上が、root の所有でない・書ける・リンク")
             except OSError:
                 bad.append(f"解釈系の標準ライブラリの {os.path.relpath(p, top)}：確かめられない")
                 continue

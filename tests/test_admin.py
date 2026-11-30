@@ -385,6 +385,65 @@ class AdminTests(unittest.TestCase):
         rep, st = self.trust(real)
         self.assertTrue(any("ディレクトリへのリンク" in x for x in st["problems"]))
 
+    def test_python_stdlib_multi_level_links(self):
+        # 多段のリンクの途中が書ける場所にあると、確かめた後に張り替えられる（C の軽微・E の Minor 1、PR #46）。
+        # 系の python にも多段のリンク（libpython の .so）があるので、多段そのものは拒まず、途中の場所を確かめる
+        prefix = os.path.join(self.tmp.name, "py313c")
+        real = self.py_at(os.path.join(prefix, "bin"), "python3.13")
+        lib = os.path.join(prefix, "lib", "python3.13")
+        os.makedirs(lib)
+        safe = os.path.join(self.tmp.name, "etcpy")
+        os.makedirs(safe)
+        with open(os.path.join(safe, "sc.py"), "w") as f:
+            f.write("")
+        hop = os.path.join(self.tmp.name, "hop")
+        os.makedirs(hop)
+        os.symlink(os.path.join(safe, "sc.py"), os.path.join(hop, "sc.py"))
+        os.symlink(os.path.join(hop, "sc.py"), os.path.join(lib, "sitecustomize.py"))   # lib → hop → safe
+        rep, st = self.trust(real)
+        self.assertEqual(st["status"], "done", st.get("problems"))     # 途中も root の所有で書けない：通る
+        os.chmod(hop, 0o777)                                          # 途中のリンクの場所が書ける
+        rep, st = self.trust(real)
+        self.assertTrue(any("リンクの途中の場所" in x and hop in x for x in st["problems"]), st["problems"])
+        os.chmod(hop, 0o755)
+        wp = os.path.join(self.tmp.name, "wparent")                   # 途中の場所は書けないが、その上が書ける
+        os.makedirs(os.path.join(wp, "hop2"))
+        os.chmod(wp, 0o777)
+        os.symlink(os.path.join(safe, "sc.py"), os.path.join(wp, "hop2", "sc.py"))
+        os.unlink(os.path.join(lib, "sitecustomize.py"))
+        os.symlink(os.path.join(wp, "hop2", "sc.py"), os.path.join(lib, "sitecustomize.py"))
+        rep, st = self.trust(real)
+        self.assertTrue(any("リンクの途中の場所" in x and "hop2" in x for x in st["problems"]), st["problems"])
+        dl = os.path.join(self.tmp.name, "dirlink")
+        os.symlink(safe, dl)                                          # 途中のディレクトリのリンク
+        wd = os.path.join(self.tmp.name, "wd")
+        os.makedirs(wd)
+        os.chmod(wd, 0o777)
+        os.symlink(dl, os.path.join(wd, "d"))                         # 書ける場所に置いたディレクトリのリンクを経る
+        os.unlink(os.path.join(lib, "sitecustomize.py"))
+        os.symlink(os.path.join(wd, "d", "sc.py"), os.path.join(lib, "sitecustomize.py"))
+        rep, st = self.trust(real)
+        self.assertTrue(any("リンクの途中の場所" in x and wd in x for x in st["problems"]), st["problems"])
+        os.unlink(os.path.join(lib, "sitecustomize.py"))
+        os.symlink("loop-a", os.path.join(lib, "loop-b"))             # 解けないリンク（輪）
+        os.symlink("loop-b", os.path.join(lib, "loop-a"))
+        rep, st = self.trust(real)
+        self.assertEqual(st["status"], "failed")
+
+    def test_link_dirs_lists_every_hop(self):
+        a = os.path.join(self.tmp.name, "la")
+        b = os.path.join(self.tmp.name, "lb")
+        os.makedirs(a)
+        os.makedirs(b)
+        with open(os.path.join(b, "f"), "w") as f:
+            f.write("")
+        os.symlink("../lb/f", os.path.join(a, "g"))                   # 相対のリンク
+        os.symlink(os.path.join(a, "g"), os.path.join(self.tmp.name, "top"))
+        real_tmp = os.path.realpath(self.tmp.name)
+        self.assertEqual(ad._link_dirs(os.path.join(real_tmp, "top")), [real_tmp, os.path.join(real_tmp, "la")])
+        self.assertIsNone(ad._link_dirs(os.path.join(real_tmp, "missing")))
+        self.assertEqual(ad._link_dirs("/usr/lib/python3.13" if os.path.isdir("/usr/lib/python3.13") else "/"), [])
+
     def test_writable_parent_of_deploy_root_refused(self):
         self.admin()
         parent = self.p(os.path.dirname(self.c["deploy"]["root"]))
