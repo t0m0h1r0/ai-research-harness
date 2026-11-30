@@ -54,6 +54,19 @@ RATE_LIMIT_FALLBACK = 5 * 3600   # 利用枠の解除の時刻が出力に無い
 RATE_LIMIT_WINDOW_MAX = 7 * 86400   # 利用枠の最長の窓（7 日）。これより先の解除の時刻は使わない（E の判定 PR #30 の Minor 1）
 ACTIVE_STATES = ("active", "activating", "deactivating", "reloading", "refreshing")
 INACTIVE_STATES = ("inactive", "failed")
+HANDOFF_MAX = 3             # 起動を頼んだのに開始の記録で答え合わせできない回数がこれに達したら不明（75 の 3 回とそろえる。#26）
+HANDOFF_RETRY_AFTER = BUSY_RETRY_AFTER   # 不明にした後、最後に頼んでからこの時間の後にもう一度起こす
+PENDING_CYCLES = 2          # 判定が渡す起動の理由の期限（判定の周期の 2 回分。固定。#26 の F の決定）
+_UNIT_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
+
+
+def pending_ttl(cfg: dict) -> float:
+    """判定が渡す起動の理由の期限（秒）：dispatch.interval の PENDING_CYCLES 倍。読めなければ 10 分。"""
+    v = str((cfg.get("dispatch") or {}).get("interval") or "")
+    for unit in sorted(_UNIT_SECONDS, key=len, reverse=True):
+        if v.endswith(unit) and v[:-len(unit)].isdigit():
+            return PENDING_CYCLES * int(v[:-len(unit)]) * _UNIT_SECONDS[unit]
+    return PENDING_CYCLES * 300.0
 
 
 def iso(t: float) -> str:
@@ -140,6 +153,10 @@ class Paths:
         # 判定（arh-orch）が書く物は判定の場所に置く。<state>/<r>/ は root の所有（管理者の段だけが書く）
         return os.path.join(self.state, "dispatch", f"pending-{r}.json")
 
+    def launch(self, r: str) -> str:
+        """判定が起動を頼んだ記録（時刻・回数）。次の判定で、開始の記録と答え合わせをする（#26）。"""
+        return os.path.join(self.state, "dispatch", f"launch-{r}.json")
+
     def lock_since(self, r: str) -> str:
         return os.path.join(self.state, "dispatch", f"lock-since-{r}")
 
@@ -205,6 +222,36 @@ def effective_last_run(rec: dict, active: bool) -> dict | str:
     return "invalid"
 
 
+def read_launch(paths: Paths, r: str) -> dict | None:
+    """判定が起動を頼んだ記録。無ければ None。壊れていれば回数を上限にする（答え合わせできない物として扱う）。"""
+    try:
+        with open(paths.launch(r), encoding="utf-8") as f:
+            d = json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError):
+        return {"at": None, "attempts": HANDOFF_MAX, "reported": None}
+    if not isinstance(d, dict):
+        return {"at": None, "attempts": HANDOFF_MAX, "reported": None}
+    at = _queue._parse_ts(str(d.get("at") or ""))
+    try:
+        attempts = int(d.get("attempts", HANDOFF_MAX))
+    except (TypeError, ValueError, OverflowError):
+        attempts = HANDOFF_MAX
+    return {"at": at, "attempts": attempts if at is not None else HANDOFF_MAX, "reported": d.get("reported")}
+
+
+def handoff_confirmed(rec: dict, at: float | None) -> bool:
+    """頼んだ時刻より後に、開始の段（ExecStartPre）が記録を書いたか。開始の時刻か、鍵が使用中で戻した時刻（75）で見る。"""
+    if at is None:
+        return False
+    for k in ("started_at", "busy_at"):
+        t = _queue._parse_ts(str(rec.get(k) or ""))
+        if t is not None and t >= at:
+            return True
+    return False
+
+
 def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now: float,
                 st: dict, sessions: dict) -> None:
     """1 つの役割の状態（build_state の中身）。"""
@@ -249,8 +296,22 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
         if at is None or now - at < BUSY_RETRY_AFTER:
             sessions[r] = {"state": "unknown"}
             return
+    lc = read_launch(paths, r)
+    handoff = None
+    if lc is not None:
+        handoff = {"requested_at": None if lc["at"] is None else iso(lc["at"]), "attempts": lc["attempts"],
+                   "started": handoff_confirmed(rec, lc["at"]), "reported": lc["reported"]}
+        if not handoff["started"] and lc["attempts"] >= HANDOFF_MAX and (
+                lc["at"] is None or now - lc["at"] < HANDOFF_RETRY_AFTER):
+            # 起動を頼んでも開始の記録が書かれない（unit が開始の段より前に失敗する・polkit の拒否など）：
+            # 記録が変わらないので、起こし続けてしまう。不明にする（報告は不明の回数で届く）。最後に頼んでから
+            # HANDOFF_RETRY_AFTER の後にもう一度起こす。運用者は `arh role-record clear-handoff <r>` で数え直せる
+            sessions[r] = {"state": "unknown", "handoff": handoff}
+            return
     if rec.get("status") == "initial":
         sessions[r] = {"state": "idle"}         # デプロイの直後：前回の実行なし
+        if handoff:
+            sessions[r]["handoff"] = handoff
         return
     lr = effective_last_run(rec, act)
     if lr == "invalid":
@@ -270,6 +331,8 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
         sessions[r] = {"state": "rate_limited", "reset_passed": None if ra is None else now >= ra}
     else:
         sessions[r] = {"state": "idle"}
+    if handoff:
+        sessions[r]["handoff"] = handoff
     if lr.get("end_reason") == "interrupted":
         lr["end_reason"] = "failed"     # 判定の規則では失敗として数える
     entry = {"last_run": lr}
@@ -451,6 +514,16 @@ def record_clear_busy(paths: Paths, r: str) -> bool:
     return True
 
 
+def record_clear_handoff(paths: Paths, r: str) -> bool:
+    """運用者の戻し方：判定が起動を頼んだ記録を消す（開始が観測されずに不明になった役割。原因を直してから）。
+    消したら True。リンクはたどらずに名前だけ消す。"""
+    try:
+        os.unlink(paths.launch(r))
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def record_init(paths: Paths, r: str, now: float) -> bool:
     """デプロイの直後の初期の記録。既にあれば何もしない（冪等。False）。"""
     if os.path.lexists(paths.role_record(r)):
@@ -462,7 +535,8 @@ def record_init(paths: Paths, r: str, now: float) -> bool:
     return True
 
 
-def record_start(paths: Paths, r: str, invocation: str, now: float) -> dict[str, Any]:
+def record_start(paths: Paths, r: str, invocation: str, now: float,
+                 ttl: float = PENDING_CYCLES * 300.0) -> dict[str, Any]:
     """起動の前（unit の ExecStartPre=+）。判定の渡した理由を取り込み、記録を「実行中」にする。
     記録が無い・壊れている・保留がある場合は書かずに RecordError（unit は起動しない）。"""
     if os.path.lexists(paths.hold(r)):
@@ -479,7 +553,10 @@ def record_start(paths: Paths, r: str, invocation: str, now: float) -> dict[str,
         finally:
             os.close(fd)
         d = json.loads(raw.decode("utf-8")) if 0 < len(raw) <= PENDING_MAX else None
-        if isinstance(d, dict):
+        at = _queue._parse_ts(str(d.get("at") or "")) if isinstance(d, dict) else None
+        # 期限（判定の周期の 2 回分）より古い・時刻の無い理由は使わない：起動に失敗して残った物を、後の手の起動の
+        # 記録に入れない（要約が実際の仕事と合わなくなる。#26）。未来の時刻（時計のずれ）も使わない
+        if isinstance(d, dict) and at is not None and now - ttl <= at <= now + 60:
             reason, sig = str(d.get("reason", reason))[:1000], str(d.get("signature", ""))[:64]
     except (OSError, ValueError, UnicodeDecodeError):
         pass
@@ -642,10 +719,11 @@ def role_run(cfg: dict, r: str, paths: Paths, config_dir: str, reason: str, sign
     with try_lock(paths.lock(f"role-{r}"), wait=LOCK_WAIT) as got:
         if not got:
             return {"role": r, "started": False, "reason": "同じ役割が既に起動中（二重の起動を拒否）"}
-        write_json(paths.pending(r), {"reason": reason, "signature": signature}, mode=0o644)
+        t0 = now()
+        write_json(paths.pending(r), {"reason": reason, "signature": signature, "at": iso(t0)}, mode=0o644)
         invocation = os.urandom(16).hex()
         try:
-            record_start(paths, r, invocation, now())
+            record_start(paths, r, invocation, t0, pending_ttl(cfg))
         except RecordError as e:
             return {"role": r, "started": False, "reason": str(e)}
         argv = claude_argv(cfg, r, config_dir, read_session(paths, r), role_prompt(cfg, r, reason))
@@ -695,6 +773,27 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
         doc = _queue.judge(cfg, reads, sessions, now=now, state=state)
         rep["judge"] = [{k: e[k] for k in ("role", "wake", "reason_kind", "reason")} for e in doc["roles"]]
         notes = list(doc["notifications"])
+        # 前の判定が頼んだ起動の答え合わせ（#26）：開始の記録が書かれていれば、頼んだ記録を消す
+        rep["handoff"] = []
+        for r in roles:
+            h = sessions.get(r, {}).get("handoff")
+            if h is None:
+                continue
+            rep["handoff"].append({"role": r, "requested_at": h["requested_at"], "attempts": h["attempts"],
+                                   "started": h["started"]})
+            if h["started"]:
+                if not dry_run:       # dry-run は何も書かない・消さない
+                    try:
+                        os.unlink(paths.launch(r))
+                    except FileNotFoundError:
+                        pass
+            elif h["attempts"] >= HANDOFF_MAX and not h["reported"]:
+                notes.append({"role": r, "problem": f"起動を {h['attempts']} 回頼んだが、開始の記録が書かれない"
+                                                    "（unit が開始の段より前に失敗している見込み。不明にした）",
+                              "notify": cfg["dispatch"].get("anomaly_role")})
+                if not dry_run:
+                    write_json(paths.launch(r), {"at": h["requested_at"], "attempts": h["attempts"],
+                                                 "reported": iso(now)}, mode=0o644)
         # 不明が続いたら報告（R-ORC-5）
         for e in doc["roles"]:
             p = paths.unknown_count(e["role"])
@@ -745,10 +844,17 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                 rep["launched"].append({"role": r, "started": False, "reason": "dry-run"})
                 continue
             if launcher == "systemd":
+                # 頼んだ記録を先に書く（開始の段が速くても、その開始の時刻が頼んだ時刻より後になる）。前の頼みが
+                # 答え合わせできていなければ回数を足す（できていれば上で消してある）
+                h = sessions.get(r, {}).get("handoff")
+                attempts = (h["attempts"] if h and not h["started"] else 0) + 1
+                write_json(paths.launch(r), {"at": iso(now), "attempts": attempts, "reported": None}, mode=0o644)
                 write_json(paths.pending(r), {"reason": f"{e['reason_kind']}：{e['reason']}",
-                                              "signature": e["signature"]}, mode=0o644)
+                                              "signature": e["signature"], "at": iso(now)}, mode=0o644)
                 p = run(["systemctl", "start", "--no-block", f"arh-role@{r}.service"], capture_output=True, text=True)
-                rep["launched"].append({"role": r, "started": p.returncode == 0, "via": "systemd"})
+                # --no-block の終了 0 は「頼んだ」だけ。開始したかは次の判定の答え合わせ（rep["handoff"] の started）
+                rep["launched"].append({"role": r, "requested": p.returncode == 0, "attempt": attempts,
+                                        "via": "systemd"})
             else:
                 rep["launched"].append(role_run(cfg, r, paths, config_dir, f"{e['reason_kind']}：{e['reason']}",
                                                 e["signature"], now=clock, timeout=timeout, run=run))
