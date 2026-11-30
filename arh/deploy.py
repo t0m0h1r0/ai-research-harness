@@ -584,16 +584,18 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
             out["timer_enabled"] = False
             out["timer_refused"] = "動作の確認が全て PASS でない、または未実装の段がある（R-DEP-6）：timer を有効にしない"
     if system:
-        # 前に有効にした timer は、確認が失敗しても止めない（R-DEP-8：勝手に止めない）。今の状態を報告に出す
-        # （E の判定 PR #59 の Minor、C の判定の軽微 2）
+        # 前に有効にした timer：動作の確認が全て PASS でなければ**止めて無効にし、報告する**（R-DEP-6 の安全側。
+        # F の判断 PR #63。E の判定 PR #59 の Minor、C の判定の軽微 2）
         sch = next((st for st in (report.get("admin") or {}).get("stages", []) if st["stage"] == "scheduling"), None)
         state = sch.get("timer") if sch else None
-        out["timer_state"] = state
         if state == "enabled" and not out["ready_to_start"]:
-            msg = "判定の timer は前から有効のまま（動作の確認が全て PASS でない。止めるには --disable-timer）"
-            out["timer_warning"] = msg
-            if "timer_refused" in out:
-                out["timer_refused"] += "。" + msg
+            arep = admin_fn(cfg, False, system_root, **{**admin_kw, "enable_timer": False, "disable_timer": True})
+            if not arep.get("ok"):
+                raise DeployError("admin", _admin_problems(arep), report)
+            sch2 = next((st for st in arep.get("stages", []) if st["stage"] == "scheduling"), None)
+            state = sch2.get("timer") if sch2 else None
+            out["timer_disabled"] = "動作の確認が全て PASS でないので、前から有効だった判定の timer を止めて無効にした（R-DEP-6）"
+        out["timer_state"] = state
     return out
 
 

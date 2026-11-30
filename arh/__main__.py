@@ -219,6 +219,11 @@ def cmd_deploy_admin(a: argparse.Namespace) -> int:
     if a.root != "/" and not a.dry_run:
         print("arh: --root が / でないときは --dry-run だけ（命令は本物の計算機に対して動くため）", file=sys.stderr)
         return 2
+    if a.enable_timer:
+        # timer を有効にできるのは 1 つの入口だけ（動作の確認が全て PASS のとき。R-DEP-6。F の判断 PR #63）
+        print("arh: deploy-admin は --enable-timer を受けない。arh deploy --system --apply --enable-timer で"
+              "（動作の確認が全て PASS のときだけ有効にする）", file=sys.stderr)
+        return 2
     cfg = config.load(a.profile, a.local)
     try:
         rep = admin.run_admin(cfg, dry_run=a.dry_run, sysx=admin.Sys(root=a.root), python=a.python,
@@ -363,7 +368,8 @@ def main(argv: list[str] | None = None) -> int:
     da.add_argument("--root", default="/", help="実際の / の代わりの根（試験用）")
     da.add_argument("--python", default="/usr/bin/python3")
     da.add_argument("--runtime-max", default="6h", help="役割の 1 回の起動の時間の上限（unit の RuntimeMaxSec）")
-    da.add_argument("--enable-timer", action="store_true", help="判定の timer を有効にする（自動の起動が始まる）")
+    da.add_argument("--enable-timer", action="store_true",
+                    help="受けない（timer を有効にできるのは arh deploy --system --apply --enable-timer だけ。R-DEP-6）")
     da.add_argument("--disable-timer", action="store_true", help="判定の timer を止める（自動の起動を止める）")
     da.add_argument("--no-lease", action="store_true", help="判定に --no-lease を渡す（単一のホストの試験だけ。M4 は未実装）")
     da.set_defaults(func=cmd_deploy_admin)

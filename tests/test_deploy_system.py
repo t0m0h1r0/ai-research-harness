@@ -265,16 +265,47 @@ class SingleEntryTests(SystemBase):
                       system_root=self.root, homes_fn=lambda: [])
         self.assertIn("本物の管理者の段", str(cm.exception))
 
-    def test_previously_enabled_timer_is_reported_when_not_ready(self):
-        # 前に有効にした timer は止めないが、確認が PASS でなければ報告で分かる（E の判定 PR #59 の Minor）
-        rep = self.run_system(apply=True, admin_fn=FakeAdmin(timer="enabled"), enable_timer=True)
+    def test_previously_enabled_timer_is_disabled_when_not_ready(self):
+        # 確認が全て PASS でなければ、前から有効だった timer を止めて無効にし、報告する（F の判断 PR #63、R-DEP-6）
+        class Enabled(FakeAdmin):
+            def __call__(self, cfg, dry_run, system_root, **kw):
+                r = super().__call__(cfg, dry_run, system_root, **kw)
+                r["stages"][-1]["timer"] = "disabled" if kw.get("disable_timer") else "enabled"
+                return r
+        for enable in (False, True):
+            fa = Enabled()
+            rep = self.run_system(apply=True, admin_fn=fa, enable_timer=enable)
+            self.assertEqual([bool(c.get("disable_timer")) for c in fa.calls], [False, True], enable)   # 2 回目で止める
+            self.assertEqual([c["enable_timer"] for c in fa.calls], [False, False], enable)
+            self.assertEqual(rep["timer_state"], "disabled")
+            self.assertIn("R-DEP-6", rep["timer_disabled"])
+        fa = FakeAdmin(timer="disabled")                                   # もともと無効：止める呼び出しは無い
+        rep = self.run_system(apply=True, admin_fn=fa)
+        self.assertEqual(len(fa.calls), 1)
+        self.assertNotIn("timer_disabled", rep)
+        real_finish = dp._finish
+
+        def ready(*a, **k):
+            r = real_finish(*a, **k)
+            r["ready_to_start"] = True
+            return r
+        fa = Enabled()
+        with mock.patch.object(dp, "_finish", ready):                     # 確認が通っていれば止めない
+            rep = self.run_system(apply=True, admin_fn=fa)
+        self.assertEqual(len(fa.calls), 1)
         self.assertEqual(rep["timer_state"], "enabled")
-        self.assertIn("--disable-timer", rep["timer_refused"])
-        rep = self.run_system(apply=True, admin_fn=FakeAdmin(timer="enabled"))   # 明示が無くても警告
-        self.assertIn("--disable-timer", rep["timer_warning"])
-        rep = self.run_system(apply=True, admin_fn=FakeAdmin(timer="disabled"))
-        self.assertEqual(rep["timer_state"], "disabled")
-        self.assertNotIn("timer_warning", rep)
+        self.assertNotIn("timer_disabled", rep)
+        self.run_system(admin_fn=Enabled())                               # dry-run は何もしない（呼ぶのは計画だけ）
+
+    def test_deploy_admin_refuses_enable_timer(self):
+        # 拒否が壊れても本物の管理者の段に届かないよう、run_admin を「呼ばれたら失敗」に差し替えて確かめる
+        from arh import __main__ as m
+
+        def refuse(*a, **k):
+            raise AssertionError("deploy-admin --enable-timer が管理者の段に届いた")
+        with mock.patch.object(m.admin, "run_admin", refuse):
+            for extra in (["--dry-run"], []):
+                self.assertEqual(m.main(["deploy-admin", "--profile", PROFILE, "--enable-timer", *extra]), 2, extra)
 
     def test_cli_prints_partial_report_on_admin_failure(self):
         from arh import __main__ as m
