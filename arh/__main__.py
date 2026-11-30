@@ -152,6 +152,18 @@ def cmd_queue(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_usage(a: argparse.Namespace) -> int:
+    """利用量の集計（#66）。出力は集計の値だけ（セッションの ID・パス・本文を出さない）。"""
+    from . import usage
+    try:
+        rm = usage.load_role_map(a.role_map)
+    except (OSError, ValueError) as e:
+        print(f"arh: 役割の対応の表を読めない（{type(e).__name__}）", file=sys.stderr)
+        return 2
+    print(json.dumps(usage.summarize(a.projects_dir, rm, a.since, a.until), ensure_ascii=False, indent=1))
+    return 0
+
+
 def cmd_deploy(a: argparse.Namespace) -> int:
     """終了の状態：0 = 全ての段と動作の確認が済み、研究を開始できる／3 = 展開は済んだが、未実装の段か
     PASS でない確認があるので研究を開始しない／1 = 段の失敗（衝突など）／2 = 使い方の誤り。"""
@@ -305,6 +317,12 @@ def cmd_role_record(a: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="arh")
     sub = p.add_subparsers(dest="cmd", required=True)
+    us = sub.add_parser("usage", help="利用量の集計（役割別・日別。読み取りだけ。#66）")
+    us.add_argument("--projects-dir", required=True, help="会話の記録の場所（~/.claude/projects/<作業の場所>）")
+    us.add_argument("--role-map", required=True, help="セッションの名前と役割の対応の JSON（ローカル。公開しない）")
+    us.add_argument("--since", help="開始の日（UTC、YYYY-MM-DD）")
+    us.add_argument("--until", help="終わりの日（UTC、YYYY-MM-DD、含む）")
+    us.set_defaults(func=cmd_usage)
     s = sub.add_parser("sessions", help="役割のセッションの状態（読み取りだけ）")
     s.add_argument("--claude-home", default="~/.claude")
     s.add_argument("--roles", help="対象の役割（例 a,c,e）。省略時は見つかった全て")

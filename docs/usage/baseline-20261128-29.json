@@ -1,0 +1,479 @@
+{
+ "since": "2026-11-28",
+ "until": "2026-11-29",
+ "sessions_per_role": {
+  "a": 2,
+  "f": 1,
+  "c": 1,
+  "d": 1,
+  "b": 1,
+  "e": 1,
+  "g": 1
+ },
+ "unreadable_lines": 0,
+ "roles": {
+  "a": {
+   "2026-11-28": {
+    "cache_read_tokens": 358770138,
+    "cache_write_tokens": 3236224,
+    "cc_versions": {
+     "2.1.332": 761
+    },
+    "context_tokens_per_response": 475700,
+    "est_big_cache_writes": 3,
+    "est_big_tool_results": 3,
+    "est_cache_read_ratio": 0.991,
+    "est_compactions": 1,
+    "est_repeated_issue_reads": 39,
+    "est_repeated_reads": 0,
+    "est_tool_result_chars": 995222,
+    "est_turns_auto_other": 1,
+    "est_turns_compaction_continue": 1,
+    "est_turns_cross_session": 9,
+    "est_turns_human": 4,
+    "est_turns_task_notification": 14,
+    "input_tokens": 1582,
+    "models": {
+     "claude-fable-5-2": 10,
+     "claude-opus-5-5": 748,
+     "claude-haiku-5-5": 3
+    },
+    "output_tokens": 837066,
+    "responses": 761,
+    "sub_cache_read_tokens": 8900,
+    "sub_cache_write_tokens": 5507,
+    "sub_input_tokens": 6,
+    "sub_output_tokens": 1187,
+    "sub_responses": 3,
+    "sub_tool_calls": 3,
+    "thinking_tokens": 242322,
+    "tool_calls": 754,
+    "tools_by_name": {
+     "Bash": 706,
+     "Write": 24,
+     "Read": 8,
+     "TaskStop": 6,
+     "mcp:claude-code-remote": 3,
+     "ToolSearch": 2,
+     "WebFetch": 2,
+     "Agent": 1
+    }
+   },
+   "2026-11-29": {
+    "cache_read_tokens": 537859309,
+    "cache_write_tokens": 4707779,
+    "cc_versions": {
+     "2.1.332": 1066
+    },
+    "context_tokens_per_response": 508977,
+    "est_big_cache_writes": 5,
+    "est_cache_read_ratio": 0.991,
+    "est_compactions": 2,
+    "est_limit_wait_min": 115,
+    "est_repeated_issue_reads": 71,
+    "est_repeated_reads": 0,
+    "est_tool_result_chars": 1022317,
+    "est_turns_compaction_continue": 2,
+    "est_turns_cross_session": 36,
+    "est_turns_task_notification": 76,
+    "input_tokens": 2338,
+    "limit_stops": 1,
+    "limit_stops_5_hour": 1,
+    "models": {
+     "claude-opus-5-5": 1066
+    },
+    "output_tokens": 940712,
+    "responses": 1066,
+    "thinking_tokens": 226756,
+    "tool_calls": 993,
+    "tools_by_name": {
+     "Bash": 885,
+     "Write": 44,
+     "Monitor": 31,
+     "mcp:claude-code-remote": 24,
+     "TaskStop": 4,
+     "Read": 3,
+     "Edit": 1,
+     "ToolSearch": 1
+    }
+   }
+  },
+  "b": {
+   "2026-11-28": {
+    "cache_read_tokens": 113988930,
+    "cache_write_tokens": 592959,
+    "cc_versions": {
+     "2.1.332": 209
+    },
+    "context_tokens_per_response": 548241,
+    "est_cache_read_ratio": 0.995,
+    "est_repeated_issue_reads": 67,
+    "est_repeated_reads": 0,
+    "est_tool_result_chars": 263986,
+    "est_turns_human": 11,
+    "est_turns_scheduled": 24,
+    "input_tokens": 476,
+    "limit_stops": 1,
+    "limit_stops_model": 1,
+    "models": {
+     "claude-fable-5-2": 209
+    },
+    "output_tokens": 352721,
+    "responses": 209,
+    "thinking_tokens": 60277,
+    "tool_calls": 210,
+    "tools_by_name": {
+     "Bash": 173,
+     "mcp:claude-code-remote": 37
+    }
+   },
+   "2026-11-29": {
+    "cache_read_tokens": 86590266,
+    "cache_write_tokens": 2146966,
+    "cc_versions": {
+     "2.1.332": 226
+    },
+    "context_tokens_per_response": 392645,
+    "est_big_cache_writes": 4,
+    "est_big_tool_results": 1,
+    "est_cache_read_ratio": 0.976,
+    "est_compactions": 1,
+    "est_limit_wait_min": 472,
+    "est_repeated_issue_reads": 32,
+    "est_repeated_reads": 0,
+    "est_tool_result_chars": 240724,
+    "est_turns_compaction_continue": 1,
+    "est_turns_cross_session": 35,
+    "est_turns_human": 25,
+    "est_turns_scheduled": 6,
+    "input_tokens": 582,
+    "limit_stops": 2,
+    "limit_stops_5_hour": 2,
+    "models": {
+     "claude-fable-5-2": 224,
+     "claude-haiku-5-5": 2
+    },
+    "output_tokens": 255604,
+    "responses": 226,
+    "sub_cache_read_tokens": 4241,
+    "sub_cache_write_tokens": 27448,
+    "sub_input_tokens": 4,
+    "sub_output_tokens": 5011,
+    "sub_responses": 2,
+    "sub_tool_calls": 4,
+    "thinking_tokens": 33156,
+    "tool_calls": 206,
+    "tools_by_name": {
+     "Bash": 135,
+     "mcp:claude-code-remote": 65,
+     "WebFetch": 3,
+     "Write": 1,
+     "Agent": 1,
+     "SubagentHandback": 1
+    }
+   }
+  },
+  "c": {
+   "2026-11-28": {
+    "cache_read_tokens": 342912101,
+    "cache_write_tokens": 2075838,
+    "cc_versions": {
+     "2.1.332": 613
+    },
+    "context_tokens_per_response": 562788,
+    "est_big_tool_results": 4,
+    "est_cache_read_ratio": 0.994,
+    "est_compactions": 2,
+    "est_repeated_issue_reads": 21,
+    "est_repeated_reads": 1,
+    "est_tool_result_chars": 1820218,
+    "est_turns_auto_unknown": 1,
+    "est_turns_compaction_continue": 2,
+    "est_turns_cross_session": 4,
+    "est_turns_scheduled": 35,
+    "input_tokens": 1312,
+    "models": {
+     "claude-sonnet-5-5": 609,
+     "claude-haiku-5-5": 4
+    },
+    "output_tokens": 767526,
+    "responses": 613,
+    "sub_cache_read_tokens": 44855,
+    "sub_cache_write_tokens": 36565,
+    "sub_input_tokens": 10,
+    "sub_output_tokens": 2364,
+    "sub_responses": 4,
+    "sub_tool_calls": 4,
+    "thinking_tokens": 270146,
+    "tool_calls": 624,
+    "tools_by_name": {
+     "Bash": 572,
+     "mcp:claude-code-remote": 37,
+     "Read": 6,
+     "WebFetch": 3,
+     "Write": 1,
+     "TaskStop": 1,
+     "ToolSearch": 1,
+     "WebSearch": 1
+    }
+   },
+   "2026-11-29": {
+    "cache_read_tokens": 396939982,
+    "cache_write_tokens": 4986763,
+    "cc_versions": {
+     "2.1.332": 728
+    },
+    "context_tokens_per_response": 552099,
+    "est_big_cache_writes": 3,
+    "est_big_tool_results": 12,
+    "est_cache_read_ratio": 0.988,
+    "est_compactions": 3,
+    "est_limit_wait_min": 274,
+    "est_repeated_issue_reads": 225,
+    "est_repeated_reads": 2,
+    "est_tool_result_chars": 2852517,
+    "est_turns_compaction_continue": 3,
+    "est_turns_cross_session": 37,
+    "est_turns_scheduled": 32,
+    "est_turns_task_notification": 1,
+    "input_tokens": 1584,
+    "limit_stops": 4,
+    "limit_stops_5_hour": 4,
+    "models": {
+     "claude-sonnet-5-5": 728
+    },
+    "output_tokens": 791141,
+    "responses": 728,
+    "thinking_tokens": 298526,
+    "tool_calls": 760,
+    "tools_by_name": {
+     "Bash": 660,
+     "mcp:claude-code-remote": 86,
+     "Read": 14
+    }
+   }
+  },
+  "d": {
+   "2026-11-28": {
+    "cache_read_tokens": 206011830,
+    "cache_write_tokens": 1505033,
+    "cc_versions": {
+     "2.1.332": 408
+    },
+    "context_tokens_per_response": 508622,
+    "est_cache_read_ratio": 0.993,
+    "est_compactions": 1,
+    "est_repeated_issue_reads": 81,
+    "est_repeated_reads": 0,
+    "est_tool_result_chars": 666572,
+    "est_turns_auto_unknown": 1,
+    "est_turns_compaction_continue": 1,
+    "est_turns_cross_session": 9,
+    "est_turns_human": 1,
+    "est_turns_scheduled": 19,
+    "input_tokens": 874,
+    "limit_stops": 1,
+    "limit_stops_model": 1,
+    "models": {
+     "claude-fable-5-2": 408
+    },
+    "output_tokens": 964640,
+    "responses": 408,
+    "thinking_tokens": 437580,
+    "tool_calls": 403,
+    "tools_by_name": {
+     "Bash": 358,
+     "mcp:claude-code-remote": 21,
+     "Write": 17,
+     "Read": 3,
+     "ToolSearch": 2,
+     "TaskStop": 2
+    }
+   },
+   "2026-11-29": {
+    "cache_read_tokens": 233739693,
+    "cache_write_tokens": 5697287,
+    "cc_versions": {
+     "2.1.332": 378
+    },
+    "context_tokens_per_response": 633433,
+    "est_big_cache_writes": 8,
+    "est_big_tool_results": 1,
+    "est_cache_read_ratio": 0.976,
+    "est_compactions": 2,
+    "est_limit_wait_min": 563,
+    "est_repeated_issue_reads": 93,
+    "est_repeated_reads": 0,
+    "est_tool_result_chars": 519384,
+    "est_turns_compaction_continue": 2,
+    "est_turns_cross_session": 33,
+    "est_turns_scheduled": 6,
+    "input_tokens": 830,
+    "limit_stops": 2,
+    "limit_stops_5_hour": 2,
+    "models": {
+     "claude-fable-5-2": 378
+    },
+    "output_tokens": 955197,
+    "responses": 378,
+    "thinking_tokens": 400585,
+    "tool_calls": 355,
+    "tools_by_name": {
+     "Bash": 339,
+     "mcp:claude-code-remote": 10,
+     "Write": 4,
+     "ToolSearch": 1,
+     "TaskStop": 1
+    }
+   }
+  },
+  "e": {
+   "2026-11-29": {
+    "cache_read_tokens": 258099243,
+    "cache_write_tokens": 4482475,
+    "cc_versions": {
+     "2.1.332": 540
+    },
+    "context_tokens_per_response": 486265,
+    "est_big_cache_writes": 4,
+    "est_big_tool_results": 16,
+    "est_cache_read_ratio": 0.983,
+    "est_compactions": 2,
+    "est_limit_wait_min": 151,
+    "est_repeated_issue_reads": 81,
+    "est_repeated_reads": 0,
+    "est_tool_result_chars": 2540854,
+    "est_turns_compaction_continue": 2,
+    "est_turns_cross_session": 28,
+    "est_turns_human": 1,
+    "est_turns_task_notification": 4,
+    "input_tokens": 1150,
+    "limit_stops": 3,
+    "limit_stops_5_hour": 3,
+    "models": {
+     "claude-sonnet-5-5": 538,
+     "claude-haiku-5-5": 2
+    },
+    "output_tokens": 738836,
+    "responses": 540,
+    "sub_cache_read_tokens": 3855,
+    "sub_cache_write_tokens": 23072,
+    "sub_input_tokens": 4,
+    "sub_output_tokens": 2330,
+    "sub_responses": 2,
+    "sub_tool_calls": 3,
+    "thinking_tokens": 247456,
+    "tool_calls": 632,
+    "tools_by_name": {
+     "Bash": 542,
+     "mcp:claude-code-remote": 61,
+     "Read": 14,
+     "Write": 4,
+     "ToolSearch": 3,
+     "SendMessage": 2,
+     "WebFetch": 2,
+     "ListAgents": 1
+    }
+   }
+  },
+  "f": {
+   "2026-11-29": {
+    "cache_read_tokens": 379573713,
+    "cache_write_tokens": 2059373,
+    "cc_versions": {
+     "2.1.332": 817
+    },
+    "context_tokens_per_response": 467118,
+    "est_big_cache_writes": 4,
+    "est_big_tool_results": 16,
+    "est_cache_read_ratio": 0.995,
+    "est_compactions": 1,
+    "est_limit_wait_min": 170,
+    "est_repeated_issue_reads": 259,
+    "est_repeated_reads": 0,
+    "est_tool_result_chars": 1227466,
+    "est_turns_compaction_continue": 1,
+    "est_turns_cross_session": 168,
+    "est_turns_human": 1,
+    "est_turns_scheduled": 19,
+    "est_turns_task_notification": 2,
+    "input_tokens": 2004,
+    "limit_stops": 4,
+    "limit_stops_5_hour": 4,
+    "models": {
+     "claude-opus-5-5": 812,
+     "claude-haiku-5-5": 5
+    },
+    "output_tokens": 577649,
+    "responses": 817,
+    "sub_cache_read_tokens": 301716,
+    "sub_cache_write_tokens": 233781,
+    "sub_input_tokens": 10,
+    "sub_output_tokens": 14485,
+    "sub_responses": 5,
+    "sub_tool_calls": 16,
+    "thinking_tokens": 86505,
+    "tool_calls": 835,
+    "tools_by_name": {
+     "Bash": 506,
+     "mcp:claude-code-remote": 304,
+     "WebFetch": 16,
+     "Write": 3,
+     "Read": 3,
+     "ToolSearch": 1,
+     "ReadNotifications": 1,
+     "Agent": 1
+    }
+   }
+  },
+  "g": {
+   "2026-11-29": {
+    "cache_read_tokens": 497343947,
+    "cache_write_tokens": 3095583,
+    "cc_versions": {
+     "2.1.332": 925
+    },
+    "context_tokens_per_response": 541018,
+    "est_big_cache_writes": 2,
+    "est_big_tool_results": 21,
+    "est_cache_read_ratio": 0.994,
+    "est_compactions": 2,
+    "est_limit_wait_min": 93,
+    "est_repeated_issue_reads": 30,
+    "est_repeated_reads": 0,
+    "est_tool_result_chars": 1620754,
+    "est_turns_auto_unknown": 12,
+    "est_turns_compaction_continue": 2,
+    "est_turns_cross_session": 46,
+    "est_turns_human": 1,
+    "input_tokens": 1964,
+    "limit_stops": 2,
+    "limit_stops_5_hour": 2,
+    "models": {
+     "claude-opus-5-5": 914,
+     "claude-haiku-5-5": 11
+    },
+    "output_tokens": 1300806,
+    "responses": 925,
+    "sub_cache_read_tokens": 152344,
+    "sub_cache_write_tokens": 312143,
+    "sub_input_tokens": 22,
+    "sub_output_tokens": 20426,
+    "sub_responses": 11,
+    "sub_tool_calls": 22,
+    "thinking_tokens": 250328,
+    "tool_calls": 968,
+    "tools_by_name": {
+     "Bash": 747,
+     "mcp:claude-code-remote": 123,
+     "Write": 54,
+     "WebFetch": 21,
+     "Read": 15,
+     "Agent": 4,
+     "WebSearch": 2,
+     "ToolSearch": 1
+    }
+   }
+  }
+ }
+}
