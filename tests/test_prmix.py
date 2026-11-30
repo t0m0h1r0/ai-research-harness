@@ -126,11 +126,14 @@ class TestStatTests(unittest.TestCase):
         self.assertEqual(pm.mann_whitney_less([3, 3], [3, 3]), 1.0)             # 全て同順位
 
     def test_compare_downgrades_only_toward_lighter_work(self):
-        base = {"doc": 10, "kind_known": 30, "lines": list(range(100, 400, 10))}
-        light = {"doc": 10, "kind_known": 30, "lines": list(range(10, 160, 5))}
-        heavy = {"doc": 10, "kind_known": 30, "lines": list(range(500, 800, 10))}
-        docs = {"doc": 25, "kind_known": 30, "lines": list(range(100, 400, 10))}
-        self.assertFalse(pm.compare(base, base)["downgrade"])
+        def mk(doc, lines, since="2026-12-03", until="2026-12-05"):
+            return {"doc": doc, "kind_known": len(lines), "count": len(lines), "lines": lines,
+                    "repos": ["o/r", "o/h"], "since": since, "until": until}
+        base = mk(10, list(range(100, 400, 10)), "2026-11-28", "2026-11-29")
+        light = mk(10, list(range(10, 160, 5)))
+        heavy = mk(10, list(range(500, 800, 10)))
+        docs = mk(25, list(range(100, 400, 10)))
+        self.assertFalse(pm.compare(base, mk(10, list(range(100, 400, 10))))["downgrade"])
         r = pm.compare(base, light)
         self.assertTrue(r["downgrade"])
         self.assertIn("行数が小さい", r["why"][0])
@@ -138,7 +141,28 @@ class TestStatTests(unittest.TestCase):
         r = pm.compare(base, docs)
         self.assertTrue(r["downgrade"])
         self.assertIn("文書", r["why"][0])
-        self.assertFalse(pm.compare(docs, base)["downgrade"])
+        self.assertFalse(pm.compare(dict(docs, since="2026-11-20", until="2026-11-21"), dict(base, since="2026-11-28"))
+                         ["downgrade"])
+
+    def test_compare_refuses_inputs_it_cannot_compare(self):
+        # 0 件・少ない件数・違うリポジトリ・重なる期間を黙って比べない（E の判定 PR #79 の Minor 1）
+        def mk(n, repos=("o/r", "o/h"), since="2026-12-03", until="2026-12-05", doc=0):
+            return {"doc": doc, "kind_known": n, "count": n, "lines": [100] * n, "repos": list(repos),
+                    "since": since, "until": until}
+        base = mk(30, since="2026-11-28", until="2026-11-29")
+        self.assertFalse(pm.compare(base, mk(pm.MIN_COUNT))["downgrade"])           # 下限ちょうどは比べる
+        for trial, word in ((mk(0), "少ない"), (mk(pm.MIN_COUNT - 1), "少ない"),
+                            (mk(30, repos=("o/r",)), "リポジトリ"),
+                            (mk(30, since="2026-11-29"), "重なる"), (mk(30, since="2026-11-20", until="2026-11-21"), "重なる")):
+            with self.subTest(trial={k: trial[k] for k in ("count", "repos", "since")}), \
+                    self.assertRaises(pm.MixError) as cm:
+                pm.compare(base, trial)
+            self.assertIn(word, str(cm.exception))
+        with self.assertRaises(pm.MixError):
+            pm.compare(mk(5, since="2026-11-28", until="2026-11-29"), mk(30))       # 基準の側も
+        kinds = dict(mk(30), kind_known=3)                                           # 文書の別が分かる件数も見る
+        with self.assertRaises(pm.MixError):
+            pm.compare(base, kinds)
 
 
 class CliTests(unittest.TestCase):
@@ -160,12 +184,11 @@ class CliTests(unittest.TestCase):
             base = os.path.join(d, "b.json")
             with open(base, "w", encoding="utf-8") as f:
                 f.write(out)
-            rc, out = self.cli(_no_run, "compare", base, base)
-            self.assertEqual((rc, json.loads(out)["downgrade"]), (0, False))
+            self.assertEqual(self.cli(_no_run, "compare", base, base)[0], 1)         # 3 件・同じ期間：比べない
             bad = os.path.join(d, "x.json")
             with open(bad, "w", encoding="utf-8") as f:
                 json.dump({"x": 1}, f)
-            self.assertEqual(self.cli(_no_run, "compare", base, bad)[0], 2)
+            self.assertEqual(self.cli(_no_run, "compare", bad, base)[0], 2)               # 形が違う
         self.assertEqual(self.cli(Fake([], rc=1), "count", "--repo", "o/r", "--since", "2026-11-28",
                                   "--until", "2026-11-29")[0], 1)
 

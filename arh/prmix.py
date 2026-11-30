@@ -23,6 +23,7 @@ import subprocess
 from typing import Any, Callable
 
 LIMIT = 1000
+MIN_COUNT = 10      # 比べる期間ごとの件数の下限（これより少ないと、どちらの検定も何も言えず「下げない」になる）
 FILES_CAP = 100
 _SLUG = re.compile(r"^[\w.-]+/[\w.-]+$")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -112,7 +113,17 @@ def mann_whitney_less(x: list[float], y: list[float]) -> float:
 
 
 def compare(base: dict, trial: dict, alpha: float = 0.05) -> dict:
-    """基準と施策の期間の構成を比べ、参考に下げるかを出す。"""
+    """基準と施策の期間の構成を比べ、参考に下げるかを出す。**比べられない入力は誤りにする**（E の判定 PR #79 の
+    Minor 1）：件数が MIN_COUNT より少ない（0 件でも p = 1 で「下げない」になっていた）、リポジトリの組が違う、
+    期間が重なる・前後が逆。"""
+    for name, d in (("基準", base), ("施策", trial)):
+        if d["kind_known"] < MIN_COUNT:             # kind_known は count 以下なので、これで両方を見る
+            raise MixError(f"{name}の期間の件数が少ない（{d['count']} 件、文書の別が分かる物 {d['kind_known']} 件。"
+                           f"{MIN_COUNT} 件以上で比べる）")
+    if sorted(base["repos"]) != sorted(trial["repos"]):
+        raise MixError("基準と施策のリポジトリの組が違う")
+    if not base["until"] < trial["since"]:
+        raise MixError("期間が重なるか、基準が施策より後")
     p_doc = fisher_greater(base["doc"], base["kind_known"] - base["doc"], trial["doc"], trial["kind_known"] - trial["doc"])
     p_lines = mann_whitney_less(base["lines"], trial["lines"])
     why = ([f"施策の期間の文書の PR の割合が大きい（p = {p_doc:.3f}）"] if p_doc < alpha else []) + \
