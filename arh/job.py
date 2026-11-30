@@ -56,6 +56,7 @@ PASS_ENV = ("PATH", "VIRTUAL_ENV", "PYTHONPATH", "CUDA_VISIBLE_DEVICES", "LANG",
 SNAPSHOT_MAX = 2 * 1024 ** 3
 SUBMIT_GRACE = 300          # 投入の直後の submitted の記録を動作中とみなす時間（秒）
 DIRECT_ENV = "ARH_JOB_DIRECT_FOR_TESTS"
+MANAGER_QUERY_TIMEOUT = 5   # 終わり方を決める時の systemd の状態の問い合わせの上限（秒。停止の待ちの 90 秒より十分短い）
 
 
 class JobError(Exception):
@@ -444,6 +445,10 @@ class State:
         """ジョブの出力の場所（ARH_JOB_OUTPUT）。投入し直しても消さない。"""
         return os.path.join(self.jobs, f"{jid}.out")
 
+    def stop_mark(self, jid: str) -> str:
+        """`arh job stop` が止める前に置く印（人の意図した停止。記録と別のファイルにして、本体の書き込みと競わない）。"""
+        return os.path.join(self.jobs, f"{jid}.stop")
+
     def submit_lock(self, jid: str) -> str:
         return os.path.join(self.jobs, ".locks", f"submit-{jid}")
 
@@ -484,6 +489,41 @@ def end_reason_of(rec: dict | None) -> str | None:
     if rec.get("status") == "running" and not running(rec):
         return "interrupted"
     return rec.get("end_reason")
+
+
+def manager_states(run=subprocess.run) -> dict:
+    """系と利用者の systemd の状態（`is-system-running` の出力。停止中なら stopping）。問い合わせられなければ None。"""
+    out: dict = {}
+    for name, argv in (("system", ["systemctl", "is-system-running"]),
+                       ("user", ["systemctl", "--user", "is-system-running"])):
+        try:   # 状態が running 以外だと終了の値が 0 でないので、出力だけを見る
+            p = run(argv, capture_output=True, text=True, timeout=MANAGER_QUERY_TIMEOUT)
+            lines = (p.stdout or "").strip().splitlines()
+            out[name] = lines[0].strip()[:32] if lines else None
+        except (OSError, subprocess.SubprocessError):
+            out[name] = None
+    return out
+
+
+def term_reason(state: State, jid: str, states: dict) -> str:
+    """止められた（シグナル）ジョブの終わり方：stop の印 → stopped、系か利用者の systemd が停止中 → interrupted
+    （再起動・停止による中断。再開する物）、ほか → killed（送り手の分からない停止）。#27。"""
+    if os.path.isfile(state.stop_mark(jid)):
+        return "stopped"
+    if "stopping" in states.values():
+        return "interrupted"
+    return "killed"
+
+
+def _clear_stop(state: State, jid: str) -> None:
+    try:
+        os.unlink(state.stop_mark(jid))
+    except FileNotFoundError:
+        pass
+
+
+class _Terminated(Exception):
+    """子を起こす前に SIGTERM を受けた（GPU の待ちの間など）。"""
 
 
 def systemd_active(unit: str, run=subprocess.run) -> bool | None:
@@ -618,6 +658,7 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
                        "cwd": os.path.realpath(cwd), "run_cwd": run_cwd, "label": label, "gpu": gpu,
                        "gpu_wait": gpu_wait, "cpu_quota": cpu_quota, "mem": mem, "timeout": timeout, "threads": threads,
                        "inputs": list(inputs), "snapshot": snapshot, "inputs_sha256": meta["inputs_sha256"]}, f)
+        _clear_stop(state, jid)     # 前の実行の stop の印を、この実行の終わり方に持ち込まない
         write_json(state.rec(jid), {"id": jid, "key": key, "label": label, "status": "submitted", "submitted_at": iso(),
                                     "gpu": gpu, "threads": threads, **meta, **_env_summary(argv[0], env),
                                     "launcher": launcher, "previous_end": end_reason_of(rec),
@@ -687,14 +728,44 @@ def exec_job(state: State, jid: str) -> int:
     write_json(state.rec(jid), {**rec, "status": "running", "pid": pid, "proc_start": _proc_start(pid),
                                 "phase": "waiting-gpu" if spec.get("gpu") else "starting"})
     rec = read_json(state.rec(jid)) or rec
-    if spec.get("gpu") and not os.path.isfile(state.gpu_lock()):
-        write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "gpu-lock-missing", "ended_at": iso()})
-        return 2
-    lock = _flock(state.gpu_lock(), wait=float(spec.get("gpu_wait") or 0)) if spec.get("gpu") else None
-    got = lock.__enter__() if lock else True
+    term: dict = {"sig": None, "child": None, "launching": False, "forwarded": False}
+
+    def forward() -> None:
+        term["forwarded"] = True
+        try:
+            term["child"].send_signal(term["sig"])
+        except ProcessLookupError:
+            pass
+
+    def on_term(sig, _frame):
+        term["sig"] = sig
+        if term["child"] is not None:
+            forward()
+        elif not term["launching"]:
+            raise _Terminated()
+        # 子を起こしている最中なら、起こし終わってから渡す（子を残したまま記録を閉じない）
+    signal.signal(signal.SIGTERM, on_term)   # 子を起こす前（GPU の待ちの間）の停止も、終わり方を記録する
+
+    def ended(reason: str, **extra) -> None:
+        write_json(state.rec(jid), {**(read_json(state.rec(jid)) or rec), "status": "ended", "end_reason": reason,
+                                    "ended_at": iso(), **extra})
+
+    def by_signal(**extra) -> str:
+        states = manager_states()
+        reason = term_reason(state, jid, states)
+        ended(reason, term_signal=signal.Signals(term["sig"]).name if term["sig"] else None, manager_state=states,
+              stop_requested=os.path.isfile(state.stop_mark(jid)), **extra)
+        return reason
+
+    lock, got = None, False
     try:
+        if spec.get("gpu") and not os.path.isfile(state.gpu_lock()):
+            ended("gpu-lock-missing")
+            return 2
+        lock = _flock(state.gpu_lock(), wait=float(spec.get("gpu_wait") or 0)) if spec.get("gpu") else None
+        got = lock.__enter__() if lock else True
         if not got:
-            write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "gpu-busy", "ended_at": iso()})
+            ended("gpu-busy")
             return 3
         # 実行の直前（GPU の鍵を取った後）に入力を確かめ直す：待ちの間に変わっていれば動かさない（E の Major 2）
         try:
@@ -702,33 +773,39 @@ def exec_job(state: State, jid: str) -> int:
         except JobError:
             now_in = None
         if now_in != spec.get("inputs_sha256", now_in):
-            write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "inputs-changed", "ended_at": iso()})
+            ended("inputs-changed")
             return 3
-        write_json(state.rec(jid), {**rec, "status": "running", "phase": "running", "started_at": iso()})
+        write_json(state.rec(jid), {**(read_json(state.rec(jid)) or rec), "status": "running", "phase": "running",
+                                    "started_at": iso()})
+        term["launching"] = True
         try:
             child = subprocess.Popen(spec.get("run_argv") or spec["argv"], cwd=spec.get("run_cwd") or spec["cwd"],
                                      env=dict(os.environ, **(spec.get("run_env") or {}), ARH_JOB_ORIGIN=spec["cwd"],
                                               ARH_JOB_OUTPUT=spec.get("out") or ""))
         except OSError:
-            write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": "failed",
-                                        "exit_code": None, "ended_at": iso()})
+            if term["sig"] is not None:
+                by_signal(exit_code=None)
+            else:
+                ended("failed", exit_code=None)
             return 1
-
-        def forward(sig, _frame):
-            try:
-                child.send_signal(sig)
-            except ProcessLookupError:
-                pass
-        signal.signal(signal.SIGTERM, forward)
+        term["child"] = child
+        if term["sig"] is not None and not term["forwarded"]:     # 起こしている最中に受けた SIGTERM を子に渡す
+            forward()
         code = child.wait()
-        reason = "completed" if code == 0 else ("killed" if code < 0 else "failed")
         try:
             changed = _input_hashes(spec.get("inputs") or []) != spec.get("inputs_sha256", [])
         except JobError:
             changed = True
-        write_json(state.rec(jid), {**read_json(state.rec(jid)), "status": "ended", "end_reason": reason,
-                                    "exit_code": code, "ended_at": iso(), "inputs_changed_during_run": changed})
+        if term["sig"] is not None or code < 0:
+            # 止められた：stop（人の意図）・interrupted（系の停止）・killed（ほか）を分ける。SIGTERM の後に子が
+            # 0 で終わっても（途中の保存をして終わる計算など）、止められた物として記録する（resume で続けられる）
+            by_signal(exit_code=code, inputs_changed_during_run=changed)
+            return 1
+        ended("completed" if code == 0 else "failed", exit_code=code, inputs_changed_during_run=changed)
         return 0 if code == 0 else 1
+    except _Terminated:
+        by_signal(exit_code=None)
+        return 1
     finally:
         if lock and got:
             lock.__exit__()
@@ -755,20 +832,37 @@ def _pid_belongs_to_job(pid: int, state: State) -> str | None:
     return None
 
 
+def _mark_stop(state: State, jid: str) -> bool:
+    """止める前に stop の印を置く（記録のあるジョブだけ）。置いたら True。"""
+    if read_json(state.rec(jid)) is None:
+        return False
+    write_json(state.stop_mark(jid), {"requested_at": iso()})
+    return True
+
+
 def stop(state: State, unit: str | None = None, pid: int | None = None, run=subprocess.run) -> dict:
     if (unit is None) == (pid is None):
         raise JobError("--unit か --pid のどちらか 1 つを指定する")
     if unit is not None:
         if not UNIT_RE.match(unit):
             raise JobError("unit の名前の形が違う（arh-job-<ラベル>-<12 桁の 16 進>。名前の一致では止めない）")
+        mark = _mark_stop(state, unit)
         p = run(["systemctl", "--user", "stop", unit], capture_output=True, text=True)
         if p.returncode != 0:
+            if mark:
+                _clear_stop(state, unit)    # 止められなかった：後の別の停止を stopped と読まない
             raise JobError("systemctl --user stop が失敗した", 1)
         return {"stopped": unit}
     jid = _pid_belongs_to_job(pid, state)
     if jid is None:
         raise JobError("その PID は arh のジョブではない（止めない）")
-    os.kill(pid, signal.SIGTERM)
+    mark = _mark_stop(state, jid)
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except OSError:
+        if mark:
+            _clear_stop(state, jid)
+        raise
     return {"stopped_pid": pid, "job": jid}
 
 
@@ -822,6 +916,7 @@ def _relaunch(state: State, jid: str, rec: dict, spec: dict, run_cwd: str, launc
                 raise JobError("ジョブの状態を確かめられない（systemd に問い合わせられない）")
             if act:
                 raise JobError("同じジョブが動いている（重複を拒否）", 3)
+        _clear_stop(state, jid)
         write_json(state.rec(jid), {**rec, "status": "submitted", "submitted_at": iso(), "previous_end": end_reason_of(rec),
                                     "resumed": True, "resume_count": int(rec.get("resume_count") or 0) + 1,
                                     "pid": None, "proc_start": None, "end_reason": None, "exit_code": None})
