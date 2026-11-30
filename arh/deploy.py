@@ -55,9 +55,10 @@ class Item:
 
 
 class DeployError(Exception):
-    def __init__(self, step: str, problems: list[str]):
+    def __init__(self, step: str, problems: list[str], report: dict | None = None):
         super().__init__(f"{step}: " + "；".join(problems))
         self.step, self.problems = step, problems
+        self.report = report      # 途中まで進んだ段の報告（管理者の段が途中で止まったときの済んだ操作・timer の状態）
 
 
 # ---------------------------------------------------------------- 2 展開先
@@ -570,7 +571,7 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
         arep = admin_fn(cfg, False, system_root, **{**admin_kw, "enable_timer": False})
         _admin_stage(report, stage, arep, dry=False)
         if not arep.get("ok"):
-            raise DeployError("admin", _admin_problems(arep))
+            raise DeployError("admin", _admin_problems(arep), report)
     out = _finish(report, cfg, checks)
     if system and enable_timer:
         # 開始の条件（R-DEP-6）：動作の確認が全て PASS で、未実装の段が無いときだけ、timer を有効にする
@@ -578,10 +579,21 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
             arep = admin_fn(cfg, False, system_root, **{**admin_kw, "enable_timer": True})
             out["timer_enabled"] = bool(arep.get("ok"))
             if not arep.get("ok"):
-                raise DeployError("admin", _admin_problems(arep))
+                raise DeployError("admin", _admin_problems(arep), report)
         else:
             out["timer_enabled"] = False
             out["timer_refused"] = "動作の確認が全て PASS でない、または未実装の段がある（R-DEP-6）：timer を有効にしない"
+    if system:
+        # 前に有効にした timer は、確認が失敗しても止めない（R-DEP-8：勝手に止めない）。今の状態を報告に出す
+        # （E の判定 PR #59 の Minor、C の判定の軽微 2）
+        sch = next((st for st in (report.get("admin") or {}).get("stages", []) if st["stage"] == "scheduling"), None)
+        state = sch.get("timer") if sch else None
+        out["timer_state"] = state
+        if state == "enabled" and not out["ready_to_start"]:
+            msg = "判定の timer は前から有効のまま（動作の確認が全て PASS でない。止めるには --disable-timer）"
+            out["timer_warning"] = msg
+            if "timer_refused" in out:
+                out["timer_refused"] += "。" + msg
     return out
 
 

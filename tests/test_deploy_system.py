@@ -211,6 +211,9 @@ class SingleEntryTests(SystemBase):
         with self.assertRaises(dp.DeployError) as cm:
             self.run_system(apply=True, admin_fn=fa)
         self.assertEqual(cm.exception.step, "admin")
+        # 途中まで進んだ段（済んだ os-users の操作）が報告に残る（C の判定 PR #59 の軽微 1）
+        part = cm.exception.report["admin"]["stages"]
+        self.assertEqual([(x["stage"], x["status"]) for x in part], [("os-users", "done"), ("ownership", "failed")])
         self.assertTrue(any("ownership：所有の誤り" in p for p in cm.exception.problems))
         self.assertEqual(len(fa.calls), 1)
 
@@ -261,6 +264,29 @@ class SingleEntryTests(SystemBase):
             dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=True,
                       system_root=self.root, homes_fn=lambda: [])
         self.assertIn("本物の管理者の段", str(cm.exception))
+
+    def test_previously_enabled_timer_is_reported_when_not_ready(self):
+        # 前に有効にした timer は止めないが、確認が PASS でなければ報告で分かる（E の判定 PR #59 の Minor）
+        rep = self.run_system(apply=True, admin_fn=FakeAdmin(timer="enabled"), enable_timer=True)
+        self.assertEqual(rep["timer_state"], "enabled")
+        self.assertIn("--disable-timer", rep["timer_refused"])
+        rep = self.run_system(apply=True, admin_fn=FakeAdmin(timer="enabled"))   # 明示が無くても警告
+        self.assertIn("--disable-timer", rep["timer_warning"])
+        rep = self.run_system(apply=True, admin_fn=FakeAdmin(timer="disabled"))
+        self.assertEqual(rep["timer_state"], "disabled")
+        self.assertNotIn("timer_warning", rep)
+
+    def test_cli_prints_partial_report_on_admin_failure(self):
+        from arh import __main__ as m
+        import contextlib
+        import io
+        buf = io.StringIO()
+        err = dp.DeployError("admin", ["ownership：x"], {"stages": [{"stage": "os-users"}], "admin": {"ok": False}})
+        with mock.patch.object(m.deploy, "deploy", side_effect=err), contextlib.redirect_stdout(buf):
+            code = m.main(["deploy", "--profile", PROFILE, "--system"])
+        out = json.loads(buf.getvalue())
+        self.assertEqual((code, out["failed_step"], out["admin"]["ok"]), (1, "admin", False))
+        self.assertEqual(out["stages"], [{"stage": "os-users"}])
 
     def test_enable_timer_needs_system(self):
         with self.assertRaises(dp.DeployError):
