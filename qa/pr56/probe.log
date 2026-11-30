@@ -1,0 +1,7 @@
+
+
+24 h, unit never starts: systemctl start 26 times, notifications for the role 25
+
+start in the same second as the request: confirmed = True
+
+unit starts 20 min after the request: reason='manual' signature='9b831248548cb03e' (the request's work is lost from the record)
