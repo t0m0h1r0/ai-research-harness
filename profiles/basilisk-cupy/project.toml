@@ -48,15 +48,19 @@ reference_solver = { source = "unrecorded", rev = "unpinned" }  # 参照用の C
 # 実行の環境。監修・品質保証は、実装の役割の環境を借りない（R-SEC-3）。
 [runtimes.impl]
 kind = "venv"
+requirements = "requirements/gpu.lock"        # 研究のリポジトリの中のハッシュつきの固定の一覧（basilisk #307・#313。F の判断）
 extras = ["gpu", "dev"]
 [runtimes.audit]
 kind = "venv"
+requirements = "requirements/gpu.lock"        # 研究のリポジトリの中のハッシュつきの固定の一覧（basilisk #307・#313。F の判断）
 extras = ["gpu", "dev"]
 [runtimes.qa]
 kind = "venv"
+requirements = "requirements/gpu.lock"        # 研究のリポジトリの中のハッシュつきの固定の一覧（basilisk #307・#313。F の判断）
 extras = ["gpu", "dev"]
 [runtimes.design]
 kind = "venv"
+requirements = "requirements/cpu.lock"        # 研究のリポジトリの中のハッシュつきの固定の一覧（basilisk #307・#313。F の判断）
 extras = ["dev"]
 [runtimes.none]
 kind = "none"
