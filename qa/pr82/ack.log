@@ -1,0 +1,4 @@
+check A (start of a review): True {'items': ['o/r#1']}
+check B (before A's ack): True
+ack (A's review finishes): {'acked_at': 2100}
+next check: False [] -> the change seen only by check B was never reviewed
