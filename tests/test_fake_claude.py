@@ -48,6 +48,22 @@ class FakeClaudeTests(unittest.TestCase):
         self.assertFalse(chk["model_mismatch"])                                  # 代わりのモデルで応答していない
         self.assertFalse(chk["models"] | chk["usage_models"])
 
+    def test_log_keeps_flags_but_not_the_prompt(self):
+        import json
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "argv.jsonl")
+            for mode in ("ok", "model-unavailable"):
+                subprocess.run([sys.executable, "-I", FAKE, "-p", "秘密の文", "--model", MODEL, "--effort", "high"],
+                               capture_output=True, text=True, timeout=30,
+                               env={"PATH": "/usr/bin:/bin", "FAKE_MODE": mode, "FAKE_LOG": log})
+            with open(log, encoding="utf-8") as f:
+                rows = [json.loads(l) for l in f]
+        self.assertEqual(len(rows), 2)
+        for r in rows:
+            self.assertEqual(r["argv"], ["-p", "--model", MODEL, "--effort", "high"])   # 文は残さない、引数は残す
+            self.assertNotIn("秘密の文", json.dumps(r, ensure_ascii=False))
+
     def test_writes_nothing_and_default_mode_is_ok(self):
         import tempfile
         with tempfile.TemporaryDirectory() as d:

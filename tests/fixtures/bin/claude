@@ -5,7 +5,8 @@ stream-json の形の行だけを標準出力に出す。モードは環境の F
   ok                 指定のモデル（--model）で応答して正常に終わる
   mismatch           設定と違うモデルで応答する（判定は保留にする：T-23）
   model-unavailable  指定のモデルが使えない誤りで終わる（記録は失敗、代わりのモデルを渡さない：T-23b）
-引数は読むだけで、ファイルを書かない。
+FAKE_LOG（任意）があれば、引数の一覧（-p の文は除く）を 1 行の JSON で足す（T-23・T-23b で本体の引数を
+観測するため：--model が完全な ID か、代わりのモデルの指定が無いか）。ほかのファイルは書かない。
 """
 import json
 import os
@@ -18,6 +19,11 @@ def out(o):
 
 mode = os.environ.get("FAKE_MODE", "ok")
 argv = sys.argv[1:]
+log = os.environ.get("FAKE_LOG")
+if log:
+    kept = [a for i, a in enumerate(argv) if not (i > 0 and argv[i - 1] == "-p")]   # 起動の文（-p の値）は残さない
+    with open(log, "a", encoding="utf-8") as f:
+        f.write(json.dumps({"argv": kept}, ensure_ascii=False) + "\n")
 want = argv[argv.index("--model") + 1] if "--model" in argv and argv.index("--model") + 1 < len(argv) else "unknown"
 if mode == "model-unavailable":
     out({"type": "system", "subtype": "init", "model": want, "tools": ["Read"], "mcp_servers": [],
