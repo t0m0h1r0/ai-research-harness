@@ -21,8 +21,11 @@ from typing import Any, Iterable
 
 BIG_RESULT = 20_000            # これより長いツールの出力を「大きい」と数える（文字数。推定）
 CACHE_WRITE_BIG = 50_000       # これより大きいキャッシュの書きの応答を、失効の目安として数える（トークン。推定）
-ISSUE_VIEW = re.compile(r"\bgh\s+(?:issue|pr)\s+view\s+(\d+)")
-API_ISSUE = re.compile(r"\bgh\s+api\s+\S*?/(?:issues|pulls)/(\d+)(?:/comments)?\b")
+ISSUE_VIEW = re.compile(r"\bgh\s+(?:issue|pr)\s+view\s+(\d+)([^;&|\n]*)")
+API_ISSUE = re.compile(r"\bgh\s+api\s+([^;&|\n]*?)repos/([\w.-]+/[\w.-]+)/(?:issues|pulls)/(\d+)(/comments)?(\S*)([^;&|\n]*)")
+REPO_OPT = re.compile(r"(?:-R|--repo)\s+([\w.-]+/[\w.-]+)")
+MCP_ALLOWED = {"claude-code-remote"}   # ツールの名前の内訳に出してよい MCP のサーバ（ほかは mcp:other。C の軽微）
+SCHEDULED = re.compile(r"定期|サイクル|巡回|scheduled|reminder")
 
 
 def _day(ts: str | None) -> str | None:
@@ -48,32 +51,46 @@ def role_of_title(title: str | None, role_map: list[tuple[str, str]]) -> str:
     return "other"
 
 
-def _records(path: str) -> Iterable[dict]:
+def _records(path: str, bad: list | None = None) -> Iterable[dict]:
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
+            if not line.strip():
+                continue
             try:
                 o = json.loads(line)
             except ValueError:
+                if bad is not None:
+                    bad[0] += 1             # 読めない行の数（出力に出す。E の判定 PR #71 の Minor 3）
                 continue
             if isinstance(o, dict):
                 yield o
 
 
-def _origin(text: str) -> str:
-    """利用者の側の 1 回の入力の由来（推定）。本文は返さない。"""
+def _origin(text: str, meta: bool) -> str:
+    """利用者の側の 1 回の入力の由来（推定）。本文は返さない。自動の挿入（isMeta）も分ける（E の判定 PR #71 の Major 2）：
+    別のセッションの通知・背景の作業の通知・圧縮の後の続き・定期の起動（依頼文の先頭の語）・ほかの自動の挿入・不明・人。"""
     t = text.lstrip()
     if t.startswith("<cross-session-message"):
         return "cross_session"
     if t.startswith("[SYSTEM NOTIFICATION") or "<task-notification>" in t[:400]:
         return "task_notification"
-    if "<scheduled-" in t[:200] or t.startswith("G：") or t.startswith("G:"):
-        return "scheduled"
-    return "human_or_other"
+    if t.startswith("This session is being continued"):
+        return "compaction_continue"
+    if meta:
+        if SCHEDULED.search(t[:200]):
+            return "scheduled"
+        if t.startswith(("<local-command", "Base directory for", "[Image")):
+            return "auto_other"
+        return "auto_unknown"
+    return "human"
 
 
 def summarize_file(path: str, role_map: list[tuple[str, str]], since: str | None = None,
-                   until: str | None = None) -> tuple[str, dict[str, dict[str, Any]]]:
-    """1 つのセッションの記録を、日ごとに集計する。戻り値は（役割, {日: 集計}）。"""
+                   until: str | None = None, seen_ids: set | None = None,
+                   sub: bool = False) -> tuple[str, dict[str, dict[str, Any]], int]:
+    """1 つの記録を、日ごとに集計する。戻り値は（役割, {日: 集計}, 読めない行の数）。seen_ids はファイルをまたいだ
+    応答の ID（重ねて数えない）。sub はサブエージェントの記録（数は sub_ の欄にも入れる）。"""
+    seen_ids = set() if seen_ids is None else seen_ids
     titles: collections.Counter = collections.Counter()
     msgs: dict[str, dict] = {}
     days: dict[str, dict[str, Any]] = collections.defaultdict(lambda: collections.defaultdict(int))
@@ -87,7 +104,8 @@ def summarize_file(path: str, role_map: list[tuple[str, str]], since: str | None
     def inside(d: str | None) -> bool:
         return d is not None and (since is None or d >= since) and (until is None or d <= until)
 
-    for o in _records(path):
+    bad = [0]
+    for o in _records(path, bad):
         t = o.get("type")
         if t in ("agent-name", "custom-title"):
             v = o.get("agentName") or o.get("customTitle")
@@ -101,14 +119,14 @@ def summarize_file(path: str, role_map: list[tuple[str, str]], since: str | None
         if t == "user":
             m = o.get("message") or {}
             c = m.get("content")
-            if isinstance(c, str) and inside(d):
-                days[d]["est_turns_" + _origin(c)] += 1
+            text = c if isinstance(c, str) else " ".join(str(b.get("text", "")) for b in c if isinstance(b, dict)
+                                                           and b.get("type") == "text") if isinstance(c, list) else ""
+            if text.strip() and inside(d) and not sub:   # 1 つの入力の記録を 1 回（塊ごとに数えない）
+                days[d]["est_turns_" + _origin(text, bool(o.get("isMeta")))] += 1
             if isinstance(c, list):
                 for b in c:
                     if not isinstance(b, dict):
                         continue
-                    if b.get("type") == "text" and inside(d) and not o.get("isMeta"):
-                        days[d]["est_turns_" + _origin(str(b.get("text", "")))] += 1
                     if b.get("type") == "tool_result" and inside(d):
                         cc = b.get("content")
                         n = len(cc) if isinstance(cc, str) else sum(len(str(x.get("text", ""))) for x in cc
@@ -143,10 +161,13 @@ def summarize_file(path: str, role_map: list[tuple[str, str]], since: str | None
         mid = m.get("id") or o.get("requestId")
         if not mid or not inside(d):
             continue
+        if mid in seen_ids and mid not in msgs:
+            continue                              # 別のファイルで数えた応答（ファイルをまたいで 1 つ）
         u = m.get("usage") or {}
         prev = msgs.get(mid)
         out = int(u.get("output_tokens") or 0)
         if prev is None:
+            seen_ids.add(mid)
             msgs[mid] = {"day": d, "in": int(u.get("input_tokens") or 0), "out": out,
                          "cr": int(u.get("cache_read_input_tokens") or 0),
                          "cw": int(u.get("cache_creation_input_tokens") or 0),
@@ -158,15 +179,26 @@ def summarize_file(path: str, role_map: list[tuple[str, str]], since: str | None
                 seen_tools.add(b.get("id"))
                 days[d]["tool_calls"] += 1
                 name = str(b.get("name") or "?")
-                tool_names[d][name if not name.startswith("mcp__") else "mcp:" + name.split("__")[1]] += 1
+                if name.startswith("mcp__"):
+                    srv = name.split("__")[1] if name.count("__") >= 2 else "?"
+                    name_out = "mcp:" + (srv if srv in MCP_ALLOWED else "other")
+                else:
+                    name_out = name
+                tool_names[d][name_out] += 1
+                if sub:
+                    days[d]["sub_tool_calls"] += 1
                 inp = b.get("input") or {}
                 if name == "Read" and isinstance(inp.get("file_path"), str):
                     reads[d][inp["file_path"]] += 1
                 if name == "Bash" and isinstance(inp.get("command"), str):
-                    for mm in list(ISSUE_VIEW.finditer(inp["command"])) + list(API_ISSUE.finditer(inp["command"])):
-                        issues[d][mm.group(1)] += 1
+                    for key in _issue_reads(inp["command"]):
+                        issues[d][key] += 1
     for mid, v in msgs.items():
         dd = days[v["day"]]
+        if sub:
+            for k, src in (("sub_responses", None), ("sub_input_tokens", "in"), ("sub_output_tokens", "out"),
+                           ("sub_cache_read_tokens", "cr"), ("sub_cache_write_tokens", "cw")):
+                dd[k] += 1 if src is None else v[src]
         dd["responses"] += 1
         dd["input_tokens"] += v["in"]
         dd["output_tokens"] += v["out"]
@@ -180,7 +212,23 @@ def summarize_file(path: str, role_map: list[tuple[str, str]], since: str | None
         days[d]["est_repeated_issue_reads"] = sum(n - 1 for n in issues[d].values() if n > 1)
         days[d]["tools_by_name"] = dict(tool_names[d].most_common(8))
     role = role_of_title(titles.most_common(1)[0][0] if titles else None, role_map)
-    return role, {d: dict(v) for d, v in days.items()}
+    return role, {d: dict(v) for d, v in days.items()}, bad[0]
+
+
+def _issue_reads(cmd: str) -> list[str]:
+    """Bash の命令の中の、Issue・PR の**読み**（書き込み・ラベルの操作は除く）。キーは「リポジトリ#番号」（推定）。"""
+    out = []
+    for mm in ISSUE_VIEW.finditer(cmd):
+        r = REPO_OPT.search(mm.group(2) or "")
+        out.append(f"{r.group(1) if r else '?'}#{mm.group(1)}")
+    for mm in API_ISSUE.finditer(cmd):
+        opts = (mm.group(1) or "") + (mm.group(6) or "")
+        tail = mm.group(5) or ""
+        if re.search(r"(?:-X|--method)\s*(?:POST|PATCH|PUT|DELETE)", opts) or re.search(r"(?:^|\s)-[fF]\s", opts) \
+                or tail.startswith("/labels") or "/labels" in tail:
+            continue                              # 書き込み・ラベルの操作（E の判定 PR #71 の Minor 2）
+        out.append(f"{mm.group(2)}#{mm.group(3)}")
+    return out
 
 
 def summarize(projects_dir: str, role_map: list[tuple[str, str]], since: str | None = None,
@@ -188,13 +236,28 @@ def summarize(projects_dir: str, role_map: list[tuple[str, str]], since: str | N
     """全てのセッションを、役割別・日別に合わせる。セッションの数だけを出し、ID は出さない。"""
     agg: dict[str, dict[str, dict[str, Any]]] = collections.defaultdict(dict)
     sessions: collections.Counter = collections.Counter()
+    seen: set = set()
+    unreadable = 0
+    jobs = []
     for name in sorted(os.listdir(projects_dir)):
         if not name.endswith(".jsonl"):
             continue
-        role, days = summarize_file(os.path.join(projects_dir, name), role_map, since, until)
+        jobs.append((os.path.join(projects_dir, name), None))
+        subdir = os.path.join(projects_dir, name[:-len(".jsonl")], "subagents")   # サブエージェントの記録（親の役割に足す）
+        if os.path.isdir(subdir):
+            jobs += [(os.path.join(subdir, n), name) for n in sorted(os.listdir(subdir)) if n.endswith(".jsonl")]
+    parent_role: dict[str, str] = {}
+    for path, parent in jobs:
+        role, days, bad = summarize_file(path, role_map, since, until, seen, sub=parent is not None)
+        unreadable += bad
+        if parent is None:
+            parent_role[os.path.basename(path)] = role
+        else:
+            role = parent_role.get(parent, "other")
         if not days:
             continue
-        sessions[role] += 1
+        if parent is None:
+            sessions[role] += 1
         for d, v in days.items():
             cur = agg[role].setdefault(d, collections.defaultdict(int))
             for k, x in v.items():
@@ -203,7 +266,8 @@ def summarize(projects_dir: str, role_map: list[tuple[str, str]], since: str | N
                     tb.update(x)
                 else:
                     cur[k] += x
-    out = {"since": since, "until": until, "sessions_per_role": dict(sessions), "roles": {}}
+    out = {"since": since, "until": until, "sessions_per_role": dict(sessions), "unreadable_lines": unreadable,
+           "roles": {}}
     for role in sorted(agg):
         out["roles"][role] = {}
         for d in sorted(agg[role]):
