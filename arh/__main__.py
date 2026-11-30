@@ -181,13 +181,14 @@ def cmd_deploy(a: argparse.Namespace) -> int:
     if a.enable_timer and a.disable_timer:
         print("arh: --enable-timer と --disable-timer は一緒に使えない", file=sys.stderr)
         return 2
-    old_term = None
+    old_term = old_hup = None
     if a.system and a.apply:
         # SIGTERM を中断として上げる（deploy の包みが timer を止めてから上げる。#70 の 1）
         def on_term(signum, _frame):
             raise SystemExit(128 + signum)
         import signal as _signal
         old_term = _signal.signal(_signal.SIGTERM, on_term)
+        old_hup = _signal.signal(_signal.SIGHUP, on_term)     # 端末・ssh の切断も中断として（C の判定 PR #74 の軽微 2）
     try:
         rep = deploy.deploy(a.profile, a.local, os.path.abspath(a.prefix) if a.prefix else None, dry_run=a.dry_run,
                             claude_home=a.claude_home, run_doctor=not a.skip_doctor, network=not a.offline,
@@ -213,10 +214,18 @@ def cmd_deploy(a: argparse.Namespace) -> int:
         if getattr(e, "arh_timer", None):
             rep["timer"] = e.arh_timer
         code = 1
+    except (KeyboardInterrupt, SystemExit) as e:
+        # 中断の経路でも、timer の停止の結果を 1 行出す（C の判定 PR #74 の軽微 1・E の Minor 1）
+        info = getattr(e, "arh_timer", None)
+        print(json.dumps({"failed_step": "interrupted", "dry_run": a.dry_run,
+                          "timer": info if info is not None else {"ok": None, "detail": "停止の結果が無い（始める前の中断）"}},
+                         ensure_ascii=False))
+        raise
     finally:
         if old_term is not None:
             import signal as _signal
             _signal.signal(_signal.SIGTERM, old_term)
+            _signal.signal(_signal.SIGHUP, old_hup)
     print(json.dumps(rep, ensure_ascii=False, indent=2))
     return code
 

@@ -195,6 +195,47 @@ class StopTests(Base):
             jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="slow", launcher="systemd", run=slow, snapshot=False)
         self.assertTrue(seen and all(t is not None for t in seen))
 
+    def test_timeouts_check_the_unit_before_deciding(self):
+        # 時間切れのときは印を残し、unit の状態を確かめてから終わり方を決める（C の判定 PR #74 の軽微 3）
+        jid = "arh-job-calc-0123456789ab"
+        jb.write_json(self.st.rec(jid), {"id": jid, "status": "running"})
+
+        def run_for(active):
+            def run(argv, **k):
+                if argv[2] == "stop":
+                    raise subprocess.TimeoutExpired(argv, k.get("timeout") or 0)
+                if argv[2] == "is-active":
+                    return subprocess.CompletedProcess(argv, 0 if active else 3, "active\n" if active else "inactive\n", "")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return run
+        r = jb.stop(self.st, unit=jid, run=run_for(False))
+        self.assertIn("時間切れ", r["note"])
+        self.assertTrue(os.path.exists(self.st.stop_mark(jid)))        # 印は残す（後で stopped と読める）
+        with self.assertRaises(jb.JobError):
+            jb.stop(self.st, unit=jid, run=run_for(True))
+        self.assertTrue(os.path.exists(self.st.stop_mark(jid)))
+
+    def test_systemd_run_timeout_with_active_unit_is_launched(self):
+        def run_for(active):
+            def run(argv, **k):
+                if argv[0] == "systemd-run":
+                    raise subprocess.TimeoutExpired(argv, k.get("timeout") or 0)
+                if argv[:3] == ["systemctl", "--user", "is-active"]:
+                    if run.first:                                      # 投入の前の重複の確かめ：動いていない
+                        run.first = False
+                        return subprocess.CompletedProcess(argv, 3, "inactive\n", "")
+                    return subprocess.CompletedProcess(argv, 0 if active else 3, "active\n" if active else "inactive\n", "")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            run.first = True
+            return run
+        r = jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="slowrun", launcher="systemd", run=run_for(True),
+                       snapshot=False)
+        self.assertEqual(r["launched"], "systemd")                     # launch-failed と書かない
+        self.assertNotEqual(self.rec(r["id"]).get("end_reason"), "launch-failed")
+        with self.assertRaises(jb.JobError):
+            jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="slowrun2", launcher="systemd", run=run_for(False),
+                       snapshot=False)
+
     def test_stop_by_unit_name_validated(self):
         seen = []
 
