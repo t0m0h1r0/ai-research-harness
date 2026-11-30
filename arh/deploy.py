@@ -616,24 +616,40 @@ def _stop_timer(system_root: str) -> dict[str, Any]:
 TIMER_DISABLED = "動作の確認が全て PASS でない・展開が失敗で終わったので、判定の timer を止めて無効にした（R-DEP-6）"
 
 
+TIMER_PRE = "展開を始める前に判定の timer を止めて無効にした（流し直しの間に判定が役割を起こさないため。#70）"
+
+
 def deploy(profile_path: str, local_path: str | None, prefix: str | None, *args,
            timer_stop_fn: Callable[[str], dict] | None = None, **kw) -> dict[str, Any]:
-    """単一の入口。`--system --apply` が、**どの段で失敗しても**（preflight・展開の検査・書き込み・管理者の段・動作の確認）、
-    また確認が全て PASS でなく開始の条件を満たさずに終わっても、前に有効にした判定の timer を止めて無効にし、報告する
-    （R-DEP-6 の安全側。F の判断、PR #63）。止められたと確かめられなければ、そのことを報告して終了を失敗にする。
-    dry-run・--prefix・root でない場合の拒否では止めない。"""
+    """単一の入口。`--system --apply` では：
+    1. **展開を始める前に、判定の timer を止めて無効にする**（流し直しの間に判定が役割を起こさない。途中で SIGKILL されても
+       止まったまま。#70 の 1・2）。止められたと確かめられなければ、何も変えずに失敗にする。
+    2. **どの段で失敗しても**（preflight・展開の検査・書き込み・管理者の段・動作の確認・想定外の誤り）、**中断
+       （Ctrl-C・SIGTERM）されても**、timer を止めて無効にし報告する（R-DEP-6 の安全側。F の判断 PR #63、#70 の 1）。
+    3. 確認が全て PASS でなく開始の条件を満たさずに終わっても止める。有効に戻すのは、確認が全て PASS で `--enable-timer`
+       の明示があるときだけ（流し直すと、明示が無ければ timer は止まったまま）。
+    止められたと確かめられなければ、そのことを報告して終了を失敗にする。dry-run・--prefix・root でない場合の拒否では止めない。
+    **限界**：SIGKILL そのものは受けられない（1 のとおり、始める前に止めてあるので、timer は止まったまま残る）。"""
     live = kw.get("system") and kw.get("apply") and not (args[0] if args else kw.get("dry_run", False))
     stop = timer_stop_fn or _stop_timer
     root = kw.get("system_root", "/")
     box: dict = {}
+    pre = None
+    if live and (root != "/" or os.geteuid() == 0):
+        pre = stop(root)
+        if not pre["ok"]:
+            raise DeployError("timer", ["展開を始める前に判定の timer を止められたと確かめられない（何も変えていない）",
+                                        pre["detail"]], {"timer": pre})
     try:
         out = _deploy_once(profile_path, local_path, prefix, *args, report_box=box, **kw)
-    except Exception as e:
+    except BaseException as e:      # 中断（KeyboardInterrupt・SIGTERM で上げる SystemExit）も含む
         if not live or (isinstance(e, DeployError) and e.step == "system"):
             raise                     # 何も始めていない（root でない・引数の誤り）：止めない
         info = stop(root)
         part = box.get("report") or {}
         part["timer"] = info
+        if pre is not None:
+            part["timer_pre"] = pre
         if isinstance(e, DeployError):
             if e.report is None:
                 e.report = part
@@ -642,11 +658,14 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, *args,
             if not info["ok"]:
                 e.problems = list(e.problems) + [info["detail"]]
             raise
-        if isinstance(e, (_config.ConfigError, OSError, AssertionError)):
-            e.arh_timer = info        # 呼び出し側（CLI）が報告に足す（AssertionError は試験の網：形を変えずに上げる）
+        if isinstance(e, (_config.ConfigError, OSError, AssertionError, KeyboardInterrupt, SystemExit)):
+            e.arh_timer = info        # 呼び出し側（CLI）が報告に足す（AssertionError は試験の網、中断は形を変えずに上げる）
             raise
         raise DeployError("exception", [f"想定外の誤り（{type(e).__name__}）"]
                           + ([] if info["ok"] else [info["detail"]]), part) from e
+    if pre is not None:
+        out["timer_pre"] = pre
+        out["timer_pre_detail"] = TIMER_PRE
     if live and not out["ready_to_start"]:
         info = stop(root)
         out["timer"] = info

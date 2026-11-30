@@ -882,6 +882,17 @@ class SystemdLauncherTests(Env):
                 self.assertLessEqual(starts, 30)                       # main と同じ程度（3 回 + 1 時間ごとの頼み直し）
                 self.assertGreaterEqual(notes, 1)
 
+    def test_systemctl_start_timeout_is_not_requested(self):
+        # 戻らない systemctl start で判定が止まらない（#70 の 3）
+        def slow(argv, **k):
+            if argv[1] == "start":
+                self.assertIsNotNone(k.get("timeout"))
+                raise subprocess.TimeoutExpired(argv, k["timeout"])
+            return systemctl({})(argv, **k)
+        rep = dp.dispatch(self.c, self.paths, "/cfg", reads(it(1, "owner:a", "status:ready")), NOW, launcher="systemd",
+                          no_lease=True, run=slow, proc_root=self.fake_proc)
+        self.assertEqual(rep["launched"][0]["requested"], False)
+
     def test_failed_systemctl_start_is_counted(self):
         for k in range(3):
             rep, starts = self.cycle(k, start_rc=4)                    # polkit の拒否など

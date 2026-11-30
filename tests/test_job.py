@@ -180,6 +180,21 @@ class StopTests(Base):
         with self.assertRaises(jb.JobError):                     # ジョブでない PID は止めない
             jb.stop(self.st, pid=os.getpid())
 
+    def test_systemctl_timeouts_are_failures(self):
+        # 戻らない systemctl・systemd-run で投入・停止が止まらない（#70 の 3）
+        seen = []
+
+        def slow(argv, **k):
+            seen.append(k.get("timeout"))
+            raise subprocess.TimeoutExpired(argv, k.get("timeout") or 0)
+        with self.assertRaises(jb.JobError):
+            jb.stop(self.st, unit="arh-job-calc-0123456789ab", run=slow)
+        self.assertTrue(seen and all(t is not None for t in seen))
+        seen.clear()
+        with self.assertRaises(jb.JobError):
+            jb.run_job(self.st, [PY, "-c", "pass"], self.cwd, label="slow", launcher="systemd", run=slow, snapshot=False)
+        self.assertTrue(seen and all(t is not None for t in seen))
+
     def test_stop_by_unit_name_validated(self):
         seen = []
 

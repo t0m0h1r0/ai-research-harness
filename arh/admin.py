@@ -44,6 +44,9 @@ class AdminError(Exception):
         self.problems = problems
 
 
+CMD_TIMEOUT = 120.0     # 管理者の段の命令の時間の上限（秒）
+
+
 @dataclass
 class Sys:
     """利用者と所有の読み書き。試験では差し替える。root は実際の / の代わりの根（試験用の一時の場所）。"""
@@ -52,6 +55,8 @@ class Sys:
     fake: bool = False          # 命令も利用者も偽物（試験）。偽物でないのに根が / でなければ、dry-run だけ
 
     def call(self, argv: list[str], **kw):
+        # 命令の時間の上限（systemctl・useradd などが戻らないと、デプロイも戻らない：#70 の 3）
+        kw.setdefault("timeout", CMD_TIMEOUT)
         return (self.run or subprocess.run)(argv, **kw)
 
     def path(self, p: str) -> str:
@@ -99,7 +104,12 @@ def _cmd(sysx: Sys, argv: list[str], dry: bool, plan: Plan, what: str) -> None:
     plan.actions.append(what)
     if dry:
         return
-    p = sysx.call(argv, capture_output=True, text=True)
+    try:
+        p = sysx.call(argv, capture_output=True, text=True)
+    except subprocess.TimeoutExpired:
+        raise AdminError([f"{what}：時間切れ（{int(CMD_TIMEOUT)} 秒）"]) from None
+    except OSError:
+        raise AdminError([f"{what}：命令を動かせない"]) from None
     if p.returncode != 0:
         raise AdminError([f"{what}：失敗（終了 {p.returncode}）"])
 
@@ -490,7 +500,7 @@ def stage_scheduling(cfg: dict, sysx: Sys, dry: bool, plan: Plan, enable_timer: 
         try:
             p = sysx.call(["systemctl", "is-enabled", "arh-dispatch.timer"], capture_output=True, text=True)
             now = (p.stdout or "").strip() or "unknown"
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             now = "unknown"
     plan.ok.append(f"判定の timer の今の状態：{now}")
     plan.timer = now
@@ -511,13 +521,15 @@ def stop_timer(sysx: Sys) -> dict[str, Any]:
         p = sysx.call(["systemctl", "disable", "--now", "arh-dispatch.timer"], capture_output=True, text=True)
         if p.returncode != 0:
             problems.append(f"systemctl disable --now の終了 {p.returncode}")
+    except subprocess.TimeoutExpired:
+        problems.append("systemctl disable --now が時間切れ")
     except OSError:
         problems.append("systemctl を動かせない")
 
     def ask(verb: str) -> str:
         try:
             q = sysx.call(["systemctl", verb, "arh-dispatch.timer"], capture_output=True, text=True)
-        except OSError:
+        except (OSError, subprocess.SubprocessError):
             return "unknown"
         out = (q.stdout or "").strip()
         if not out and "No such file" in (q.stderr or ""):

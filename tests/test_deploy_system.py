@@ -9,6 +9,7 @@ import json
 import os
 import stat
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -18,6 +19,7 @@ from arh import deploy as dp
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
 TMP = os.path.realpath(tempfile.gettempdir())
+REAL_STOP_TIMER = dp._stop_timer      # 網の前の本物（配線の試験だけが、admin.stop_timer を差し替えて呼ぶ）
 _nets = []
 
 
@@ -346,7 +348,7 @@ class SingleEntryTests(SystemBase):
         for enable in (False, True):
             fs = FakeStop()
             rep = self.run_system(apply=True, timer_stop_fn=fs, enable_timer=enable)
-            self.assertEqual(fs.calls, [self.root], enable)
+            self.assertEqual(fs.calls, [self.root, self.root], enable)     # 始める前と、終わりに
             self.assertEqual(rep["timer_state"], "disabled")
             self.assertIn("R-DEP-6", rep["timer_disabled"])
         fs = FakeStop(ok=False)                                             # 止められたと確かめられない：失敗にする
@@ -374,7 +376,7 @@ class SingleEntryTests(SystemBase):
                 with self.assertRaises(dp.DeployError) as cm:
                     self.run_system(apply=True, timer_stop_fn=fs, **kw)
                 self.assertEqual(cm.exception.step, step)
-                self.assertEqual(fs.calls, [self.root])
+                self.assertEqual(fs.calls, [self.root, self.root])             # 始める前と、失敗の後に
                 self.assertEqual(cm.exception.report["timer"]["state"], "disabled")
         fresh = os.path.join(self.tmp.name, "root2")                         # 新しい根で、展開の検査の衝突を作る
         os.makedirs(os.path.join(fresh, "var", "lib", "arh", "basilisk-cupy"))
@@ -407,8 +409,114 @@ class SingleEntryTests(SystemBase):
             return r
         with mock.patch.object(dp, "_finish", ready):
             rep = self.run_system(apply=True, timer_stop_fn=fs, enable_timer=True)
-        self.assertEqual(fs.calls, [])                                       # 確認が通った：止めない
+        self.assertEqual(fs.calls, [self.root])                              # 始める前だけ。確認が通った：終わりには止めない
         self.assertEqual(rep["timer_state"], "enabled")                      # 有効にした後の状態（C の重要 2）
+
+    def test_timer_is_stopped_before_anything_changes(self):
+        # 流し直しの間に判定が役割を起こさないよう、展開を始める前に止める（#70 の 2）。止められなければ何も変えない
+        order = []
+        fs = FakeStop()
+        fa = FakeAdmin()
+        self.run_system(apply=True, timer_stop_fn=lambda r: (order.append("stop"), fs(r))[1],
+                        admin_fn=lambda *a, **k: (order.append("admin"), fa(*a, **k))[1])
+        self.assertEqual(order[:2], ["stop", "admin"])
+        before = self.files()
+        fa = FakeAdmin()
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_system(apply=True, timer_stop_fn=FakeStop(ok=False), admin_fn=fa)
+        self.assertEqual(cm.exception.step, "timer")
+        self.assertIn("何も変えていない", cm.exception.problems[0])
+        self.assertEqual((fa.calls, self.files()), ([], before))
+
+    def test_interrupts_stop_the_timer(self):
+        # Ctrl-C（KeyboardInterrupt）・SIGTERM で上げる SystemExit でも止める（E の判定 PR #63 の Minor 1、#70 の 1）
+        for exc in (KeyboardInterrupt(), SystemExit(143)):
+            with self.subTest(exc=type(exc).__name__):
+                fs = FakeStop()
+
+                def doctor(*a, **k):
+                    raise exc
+                with self.assertRaises(type(exc)) as cm:
+                    self.run_system(apply=True, timer_stop_fn=fs, run_doctor=True, doctor_fn=doctor)
+                self.assertEqual(fs.calls, [self.root, self.root])
+                self.assertEqual(cm.exception.arh_timer["state"], "disabled")
+
+    def test_cli_turns_sigterm_into_an_interrupt_and_restores_the_handler(self):
+        import signal as sg
+        from arh import __main__ as m
+        seen = {}
+
+        def fake_deploy(*a, **k):
+            seen["handler"] = sg.getsignal(sg.SIGTERM)
+            os.kill(os.getpid(), sg.SIGTERM)                          # 包みに届く中断になる
+            time.sleep(1)
+            return {}
+        original = sg.getsignal(sg.SIGTERM)
+
+        def guard(signum, frame):                                     # CLI が受け手を替えていなければ、ここに来て失敗
+            raise AssertionError("SIGTERM の受け手が設定されていない")
+        sg.signal(sg.SIGTERM, guard)
+        self.addCleanup(sg.signal, sg.SIGTERM, original)
+        with mock.patch.object(m.deploy, "deploy", fake_deploy), self.assertRaises(SystemExit) as cm:
+            m.main(["deploy", "--profile", PROFILE, "--system", "--apply"])
+        self.assertEqual(cm.exception.code, 128 + sg.SIGTERM)
+        self.assertIsNot(seen["handler"], guard)
+        self.assertIs(sg.getsignal(sg.SIGTERM), guard)                # 元に戻す
+
+    def test_default_stop_is_wired_to_admin_stop_timer(self):
+        # 既定の停止が「何もせず成功」にならないこと（E の判定 PR #63 の Minor 2）。網の前の本物の _stop_timer を呼ぶ
+        seen = []
+
+        def fake_stop(sysx):
+            seen.append(sysx.root)
+            return {"ok": True, "state": "disabled", "active": "inactive", "detail": "x"}
+        with mock.patch.object(ad, "stop_timer", fake_stop):
+            self.assertEqual(REAL_STOP_TIMER(self.root)["state"], "disabled")
+        self.assertEqual(seen, [self.root])
+
+    def test_config_and_io_errors_carry_the_timer(self):
+        # ConfigError・OSError の経路でも停止の情報を付け、CLI が報告に入れる（E の判定 PR #63 の Minor 2）
+        from arh import config as cfgm
+        bad_local = os.path.join(self.tmp.name, "bad.toml")
+        with open(bad_local, "w") as f:
+            f.write("[deploy]\nroot = 1\n")
+        fs = FakeStop()
+        with self.assertRaises(cfgm.ConfigError) as cm:
+            dp.deploy(PROFILE, bad_local, None, claude_home=self.home, run_doctor=False, system=True, apply=True,
+                      system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin(), timer_stop_fn=fs,
+                      verify_fn=FakeDef())
+        self.assertEqual(cm.exception.arh_timer["state"], "disabled")
+
+        def doctor(*a, **k):
+            raise PermissionError(13, "x")
+        with self.assertRaises(OSError) as cm2:
+            self.run_system(apply=True, run_doctor=True, doctor_fn=doctor)
+        self.assertEqual(cm2.exception.arh_timer["state"], "disabled")
+        from arh import __main__ as m
+        import contextlib
+        import io
+        err = PermissionError(13, "x")
+        err.arh_timer = {"ok": True, "state": "disabled"}
+        buf = io.StringIO()
+        with mock.patch.object(m.deploy, "deploy", side_effect=err), contextlib.redirect_stdout(buf):
+            self.assertEqual(m.main(["deploy", "--profile", PROFILE, "--system"]), 1)
+        self.assertEqual(json.loads(buf.getvalue())["timer"]["state"], "disabled")
+
+    def test_integration_of_def_and_timer(self):
+        # #62（(d)(e)(f)）と #63（timer の停止）の統合の回帰（#70 の 5）
+        fs = FakeStop()
+
+        def boom(*a):
+            raise RuntimeError("(d)(e)(f) の内部の誤り")
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_system(apply=True, timer_stop_fn=fs, verify_fn=boom)
+        self.assertEqual(cm.exception.step, "exception")
+        self.assertEqual(fs.calls, [self.root, self.root])
+        fs = FakeStop()
+        rep = self.run_system(apply=True, timer_stop_fn=fs, verify_fn=FakeDef("FAIL"), enable_timer=True)
+        self.assertFalse(rep["ready_to_start"])
+        self.assertIn("R-DEP-6", rep["timer_disabled"])
+        self.assertEqual(fs.calls, [self.root, self.root])
 
     def test_cli_reports_timer_on_failure(self):
         from arh import __main__ as m
