@@ -1,0 +1,6 @@
+killed            stopping looked at before the stop mark
+killed            a child killed by a signal read as failed
+SURVIVED          SIGTERM while launching not deferred (raise at once)
+SURVIVED          SIGTERM received while launching not forwarded
+killed            manager query without time limit
+SURVIVED          control: no change

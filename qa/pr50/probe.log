@@ -1,0 +1,52 @@
+Traceback (most recent call last):
+  File "<WORK>", line 706, in __enter__
+    fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+BlockingIOError: [Errno 11] Resource temporarily unavailable
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "<WORK>", line 766, in exec_job
+    got = lock.__enter__() if lock else True
+          ~~~~~~~~~~~~~~^^
+  File "<WORK>", line 713, in __enter__
+    time.sleep(0.1)
+    ~~~~~~~~~~^^^^^
+  File "<WORK>", line 745, in on_term
+    raise _Terminated()
+_Terminated
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "<WORK>", line 1015, in <module>
+    sys.exit(main())
+             ~~~~^^
+  File "<WORK>", line 1006, in main
+    return exec_job(st, a.id)
+  File "<WORK>", line 807, in exec_job
+    by_signal(exit_code=None)
+    ~~~~~~~~~^^^^^^^^^^^^^^^^
+  File "<WORK>", line 754, in by_signal
+    states = manager_states()
+  File "<WORK>", line 500, in manager_states
+    p = run(argv, capture_output=True, text=True, timeout=MANAGER_QUERY_TIMEOUT)
+  File "/usr/lib/python3.13/subprocess.py", line 556, in run
+    stdout, stderr = process.communicate(input, timeout=timeout)
+                     ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/subprocess.py", line 1222, in communicate
+    stdout, stderr = self._communicate(input, endtime, timeout)
+                     ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/usr/lib/python3.13/subprocess.py", line 2128, in _communicate
+    ready = selector.select(timeout)
+  File "/usr/lib/python3.13/selectors.py", line 398, in select
+    fd_event_list = self._selector.poll(timeout)
+  File "<WORK>", line 745, in on_term
+    raise _Terminated()
+_Terminated
+A: arh job stop, child ignores SIGTERM, then SIGKILL of wrapper and child      status=running end_reason(read)=interrupted stop mark=True
+B: arh job stop while waiting for the GPU, one SIGTERM                         status=ended end_reason(read)=stopped stop mark=True
+B: arh job stop while waiting for the GPU, two SIGTERMs                        status=running end_reason(read)=interrupted stop mark=True
+C: two SIGTERMs while running, system stopping, child saves and exits 0        status=ended end_reason(read)=interrupted stop mark=False
+D: child then wrapper SIGTERM, system stopping                                 status=ended end_reason(read)=interrupted stop mark=False
