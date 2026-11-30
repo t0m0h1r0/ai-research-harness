@@ -1,0 +1,10 @@
+all expected True | empty False
+keys whose corruption keeps all_match: []
+15-2 ended killed -9 False              match
+15-2 running interrupted None False     match
+15-2 ended interrupted None False       match
+15-2 ended failed 127 False             mismatch
+15-2 ended failed -9 False              mismatch
+15-2 ended killed -15 False             mismatch
+15-2 ended completed 0 False            mismatch
+15-2 TIMEOUT running None None True     timeout

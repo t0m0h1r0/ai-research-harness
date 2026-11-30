@@ -1,0 +1,14 @@
+wait_end [running stopped None False] -> rc=0 running stopped None False
+wait_end [running interrupted None False] -> rc=0 running interrupted None False
+wait_end [ended completed 0 False] -> rc=0 ended completed 0 False
+wait_end [running None None True] -> rc=1 TIMEOUT running None None True
+wait_end [submitted None None True] -> rc=1 TIMEOUT submitted None None True
+wait_end [missing] -> rc=1 TIMEOUT missing
+wait_end (status unreadable) -> rc=2
+nsleep (pgrep rc 0) -> rc=0 n=2
+nsleep (pgrep rc 1) -> rc=0 n=0
+nsleep (pgrep rc 2) -> rc=2 n=
+nsleep (pgrep rc 3) -> rc=2 n=
+nsleep (pgrep rc 127) -> rc=2 n=
+wait_sleeps 0 with broken pgrep -> rc=2 []
+rread line1=[v1] line2=[7] absent=[]
