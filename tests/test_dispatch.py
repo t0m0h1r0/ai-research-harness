@@ -708,7 +708,111 @@ class SystemdLauncherTests(Env):
             pend = json.load(f)
         self.assertTrue(pend["reason"].startswith("queue-changed"))
         self.assertRegex(pend["signature"], r"^[0-9a-f]{16}$")
-        self.assertTrue(rep["launched"][0]["started"])
+        self.assertEqual(pend["at"], dp.iso(NOW))
+        # --no-block の終了 0 は「頼んだ」だけ：started と書かない（開始は次の判定で答え合わせ。#26）
+        self.assertEqual(rep["launched"][0], {"role": "a", "requested": True, "attempt": 1, "via": "systemd"})
+        with open(self.paths.launch("a")) as f:
+            self.assertEqual(json.load(f), {"at": dp.iso(NOW), "attempts": 1, "reported": None})
+
+    def cycle(self, k, states=None, start_rc=0, dry_run=False, step=300):
+        seen = []
+        rep = dp.dispatch(self.c, self.paths, "/cfg", reads(it(1, "owner:a", "status:ready")), NOW + step * k,
+                          launcher="systemd", no_lease=True, dry_run=dry_run,
+                          run=systemctl(states or {}, seen, start_rc=start_rc), proc_root=self.fake_proc)
+        return rep, [x for x in seen if x[1] == "start"]
+
+    def test_unobserved_start_three_times_becomes_unknown_and_reported_once(self):
+        # unit が開始の段より前に失敗する（209 など）：開始の記録が書かれないまま頼み続けない（#26 の欠け 1）
+        for k in range(3):
+            rep, starts = self.cycle(k)
+            self.assertEqual(len(starts), 1, k)
+            self.assertEqual(rep["launched"][0]["attempt"], k + 1)
+            if k:
+                self.assertEqual(rep["handoff"], [{"role": "a", "requested_at": dp.iso(NOW + 300 * (k - 1)),
+                                                   "attempts": k, "started": False}])
+        rep, starts = self.cycle(3)
+        self.assertEqual(starts, [])                                   # 4 回目は頼まない
+        a = next(j for j in rep["judge"] if j["role"] == "a")
+        self.assertIsNone(a["wake"])                                   # 不明
+        probs = [n["problem"] for n in rep["notifications"] if n["role"] == "a"]
+        self.assertTrue(any("開始の記録が書かれない" in p for p in probs), probs)
+        rep, starts = self.cycle(4)
+        self.assertEqual(starts, [])
+        self.assertFalse(any("開始の記録が書かれない" in n["problem"] for n in rep["notifications"]))  # 知らせは 1 回
+        # 最後に頼んでから HANDOFF_RETRY_AFTER の後に、もう一度だけ頼む
+        k = 2 + dp.HANDOFF_RETRY_AFTER // 300
+        rep, starts = self.cycle(k)
+        self.assertEqual(len(starts), 1)
+        self.assertEqual(rep["launched"][0]["attempt"], 4)
+        rep, starts = self.cycle(k + 1)
+        self.assertEqual(starts, [])
+
+    def test_failed_systemctl_start_is_counted(self):
+        for k in range(3):
+            rep, starts = self.cycle(k, start_rc=4)                    # polkit の拒否など
+            self.assertEqual(rep["launched"][0]["requested"], False)
+        rep, starts = self.cycle(3, start_rc=4)
+        self.assertEqual(starts, [])
+
+    def test_observed_start_clears_handoff(self):
+        self.cycle(0)
+        dp.record_start(self.paths, "a", "ab", NOW + 10)              # 開始の段が動いた
+        rep, _ = self.cycle(1, states={"a": "active"})                 # 動作中：答え合わせはまだ（消さない）
+        self.assertTrue(os.path.exists(self.paths.launch("a")))
+        rec = self.record("a") if hasattr(self, "record") else dp.read_record(self.paths, "a")[1]
+        dp.write_json(self.paths.role_record("a"), {
+            "status": "ended", "started_at": rec["started_at"], "reason": rec["reason"],
+            "last_run": {"ended_at": dp.iso(NOW + 400), "end_reason": "completed", "signature": rec["signature"],
+                         "consecutive_failures": 0, "consecutive_rate_limits": 0, "jobs_done_since": []}})
+        rep, _ = self.cycle(2)
+        self.assertEqual(rep["handoff"], [{"role": "a", "requested_at": dp.iso(NOW), "attempts": 1, "started": True}])
+        self.assertFalse(os.path.exists(self.paths.launch("a")))       # 答え合わせできた
+        self.assertEqual(rep["launched"], [])                          # 仕事の要約が同じ：起こさない
+
+    def test_busy_return_also_confirms_handoff(self):
+        self.cycle(0)
+        rec = dp.read_record(self.paths, "a")[1]
+        dp.write_json(self.paths.role_record("a"), {**rec, "busy_count": 1, "busy_at": dp.iso(NOW + 5)})
+        rep, _ = self.cycle(1)
+        self.assertTrue(rep["handoff"][0]["started"])                  # 開始の段は動いた（本体が鍵を取れなかった）
+        self.assertEqual(rep["launched"][0]["attempt"], 1)             # 数え直し
+
+    def test_dry_run_does_not_touch_handoff(self):
+        self.cycle(0)
+        with open(self.paths.launch("a")) as f:
+            before = f.read()
+        rep, starts = self.cycle(1, dry_run=True)
+        self.assertEqual(starts, [])
+        self.assertEqual(rep["handoff"][0]["attempts"], 1)
+        with open(self.paths.launch("a")) as f:
+            self.assertEqual(f.read(), before)
+        for k in (1, 2):                                              # 3 回で不明：知らせの印を dry-run は書かない
+            self.cycle(k)
+        with open(self.paths.launch("a")) as f:
+            before = f.read()
+        rep, _ = self.cycle(3, dry_run=True)
+        self.assertTrue(any("開始の記録が書かれない" in n["problem"] for n in rep["notifications"]))
+        with open(self.paths.launch("a")) as f:
+            self.assertEqual(f.read(), before)
+        dp.write_json(self.paths.role_record("a"), {**dp.read_record(self.paths, "a")[1],
+                                                    "busy_count": 1, "busy_at": dp.iso(NOW + 900)})
+        rep, _ = self.cycle(4, dry_run=True)                           # 答え合わせできても、dry-run は消さない
+        self.assertTrue(rep["handoff"][0]["started"])
+        self.assertTrue(os.path.exists(self.paths.launch("a")))
+
+    def test_clear_handoff_and_broken_launch_record(self):
+        for k in range(4):
+            self.cycle(k)
+        self.assertTrue(dp.record_clear_handoff(self.paths, "a"))
+        self.assertFalse(dp.record_clear_handoff(self.paths, "a"))
+        rep, starts = self.cycle(4)
+        self.assertEqual(len(starts), 1)                               # 数え直して頼む
+        with open(self.paths.launch("a"), "w") as f:
+            f.write("{broken")
+        rep, starts = self.cycle(5)
+        self.assertEqual(starts, [])                                   # 壊れた記録：答え合わせできない物として不明
+        a = next(j for j in rep["judge"] if j["role"] == "a")
+        self.assertIsNone(a["wake"])
 
     def test_unit_state_decides_running_or_unknown(self):
         rd = reads(it(1, "owner:a", "status:ready"))
@@ -761,8 +865,27 @@ class RecordTests(Env):
             dp.record_start(self.paths, "a", "ab", NOW)
         self.assertEqual(self.record("a")["status"], "initial")
 
+    def test_stale_or_undated_pending_not_used(self):
+        # 起動に失敗して残った古い理由を、後の手の起動の記録に入れない（#26 の欠け 2）
+        ttl = dp.pending_ttl(self.c)
+        for at, used in ((NOW - ttl - 1, False), (NOW - ttl + 1, True), (None, False), (NOW + 3600, False)):
+            dp.record_init(self.paths, "a", NOW)
+            d = {"reason": "new-work：#1", "signature": "sig"}
+            if at is not None:
+                d["at"] = dp.iso(at)
+            dp.write_json(self.paths.pending("a"), d)
+            rec = dp.record_start(self.paths, "a", "ab", NOW, ttl)
+            self.assertEqual(rec["reason"], "new-work：#1" if used else "manual", at)
+            self.assertEqual(rec["signature"], "sig" if used else "", at)
+            self.assertFalse(os.path.exists(self.paths.pending("a")))     # 使わなくても消す
+            os.unlink(self.paths.role_record("a"))
+
+    def test_pending_ttl_is_two_cycles(self):
+        for v, want in (("5min", 600), ("1h", 7200), ("30s", 60), ("2d", 345600), ("x", 600), ("", 600)):
+            self.assertEqual(dp.pending_ttl({"dispatch": {"interval": v}}), want, v)
+
     def test_start_takes_pending_and_records_invocation(self):
-        dp.write_json(self.paths.pending("a"), {"reason": "new-work：#1", "signature": "sig"})
+        dp.write_json(self.paths.pending("a"), {"reason": "new-work：#1", "signature": "sig", "at": dp.iso(NOW - 60)})
         rec = dp.record_start(self.paths, "a", "0123abcd", NOW)
         self.assertEqual((rec["reason"], rec["signature"], rec["invocation"]), ("new-work：#1", "sig", "0123abcd"))
         self.assertFalse(os.path.exists(self.paths.pending("a")))

@@ -9,7 +9,8 @@
 | --- | --- | --- | --- |
 | 前回の実行の記録 | `<state>/<r>/record.json`（0644） | `role-record`（init はデプロイ、start・end は unit の `ExecStartPre=+`・`ExecStopPost=+`。管理者の権限） | 判定・その役割 |
 | 保留 | `<state>/<r>/hold`（0644） | `role-record end` | 判定・`role-record start` |
-| 判定が渡す起動の理由 | `<state>/dispatch/pending-<r>.json`（判定の場所） | 判定 | `role-record start`（**リンクをたどらず**、通常のファイルの 4 KiB までの JSON だけを取り込んで消す） |
+| 判定が渡す起動の理由 | `<state>/dispatch/pending-<r>.json`（判定の場所） | 判定 | `role-record start`（**リンクをたどらず**、通常のファイルの 4 KiB までの JSON だけを取り込んで消す。**頼んだ時刻 `at` が判定の周期の 2 回分より古い・無い・未来なら使わない**〔理由は `manual`〕。#26） |
+| 判定が起動を頼んだ記録 | `<state>/dispatch/launch-<r>.json`（`at`・`attempts`・`reported`） | 判定（`systemctl start` の前） | 判定（次の周期の答え合わせ）。運用者は `arh role-record clear-handoff <r>` で消す |
 | 会話の続きの ID | `<state>/<r>/session`（0600、役割の利用者の所有） | `role-record end --owner <役割の利用者>` | 本体（役割） |
 | 役割の排他・判定の排他 | `<state>/locks/role-<r>`・`dispatch` | — | flock は**読み取りの開き方**で取る（役割の利用者は鍵のファイルを書けない） |
 | 不明の回数・報告・鍵の使用の開始 | `<state>/dispatch/unknown-<r>`・`notifications.jsonl`・`lock-since-<r>` | 判定 | 判定・運用者 |
@@ -22,7 +23,8 @@
 1. **起動を拒む条件**（R-SAFE-1、R-DEP-8）：既存の Remote Control のサーバが動いている（本番の研究の環境の可能性）、プロセスの一覧を読めない（**doctor の `count_rc_servers` が -1**。検出は doctor の `is_rc_server` と同じもの）、設定に稼働の権利（`dispatch.lease_branch`）があるのに `--no-lease`（単一のホストの試験であることの明示）が無い（世代の番号の検査は M4 で未実装）、ほかの判定が動いている。`--dry-run` は判定だけを出し、何も書かず起動しない（**判定の鍵のファイルも、無ければ作らない**。#23 の段 11 の実機で、初回の dry-run が `locks/dispatch` を作ることを見つけて直した）。
 2. 役割ごとの状態（**材料は役割の鍵・unit の状態・記録だけ**。役割の `~/.claude` は読まない）：保留がある → 不明。**役割の鍵（`<state>/locks/role-<r>`）が使われている → 動作中**（`attach` など。起動の方式によらない。C の判定 PR #30）。unit が `active`・`activating`・`deactivating` など → 動作中。unit の状態を読めない・知らない値 → **不明**。**記録が無い → 不明**（デプロイの直後の初期の記録 `status=initial` だけは「前回の実行なし」）。**出力の場所 `<state>/<r>/out` が無い → 不明**（unit が開始の段より前に失敗し、記録が変わらないので、起こし続けてしまう）。記録が `running` のまま unit が動いていない → **中断（失敗として数える）**。**記録の終わり方が `rate_limited` → `{"state": "rate_limited", "reset_passed": 今 ≥ 解除の時刻}` として渡す**（解除の前は起こさない。R-REC-2。**解除の時刻が出力に無ければ、終わりの時刻 + 5 時間**〔利用枠の 5 時間の窓〕とみなし、記録の `resets_at` に入れて、解除の後に `limit-lifted` で 1 回起こす）。記録が読めない → 不明。
 3. `arh queue` の判定（#11）で `wake` が真の役割だけを、1 つずつ起動する。不明が 3 回続いた役割は報告する（R-ORC-5）。
-4. 起動：`--launcher systemd`（既定）は理由と要約を `<state>/<r>/pending` に置いて `systemctl start --no-block arh-role@<r>.service`。`--launcher inline` は開始の記録・本体・終わりの記録をその場で順に行う（試験と単一のホストの確認用。この場合は役割の排他で動作中を判定する）。
+4. 起動：`--launcher systemd`（既定）は、**頼んだ記録 `launch-<r>.json`（時刻・回数）を先に書き**、理由と要約と時刻を `pending-<r>.json` に置いて `systemctl start --no-block arh-role@<r>.service`。**`--no-block` の終了 0 は「頼んだ」だけ**なので、報告の `launched` は `requested`（と何回目か `attempt`）で、`started` と書かない。
+5. **受け渡しの答え合わせ**（#26。F の決定 2026-11-29）：次の周期で、記録の開始の時刻（`started_at`。`ExecStartPre` が書く）か、本体が鍵を取れずに戻した時刻（`busy_at`）が頼んだ時刻以後なら、受け渡しは成功（`launch-<r>.json` を消す）。報告の `handoff` に `started` を出す。**答え合わせできないまま 3 回頼んだら不明**（unit が開始の段より前に失敗する〔209・203・`User=` の誤り〕・polkit の拒否で `systemctl start` が非 0、など。記録が変わらないので、そのままでは毎周期起こし続け、失敗にも数えない）。知らせは 1 回（`reported`）、不明の報告は 3 回で届く。**最後に頼んでから 1 時間で、もう一度だけ頼む**（75 の 3 回とそろえる）。壊れた `launch-<r>.json` は答え合わせできない物（不明）。dry-run は答え合わせを報告するが、何も書かず消さない。`--launcher inline` は開始の記録・本体・終わりの記録をその場で順に行う（試験と単一のホストの確認用。この場合は役割の排他で動作中を判定する）。
 
 ## 1 役割の 1 回の起動（unit）
 - `ExecStartPre=+ … role-record start <r>`：保留がある・記録が無い・壊れていれば**起動しない**（終了 1）。判定の理由を取り込み、記録を `running`（開始の時刻・理由・要約・**unit の起動の ID**）にする。前回が `running` のままなら、中断として失敗の回数を足す。
@@ -74,6 +76,9 @@ C の判定（PR #30 の 16:42・16:57・17:32）の再現を足した試験：
 
 壊して確かめた（2026-11-29、G）：記録が無い場合を idle にする、分割の行のつなぎ直しを外す、起動の ID の照合を外す（開始が拒まれた後の end で記録が変わる）、知らない unit の状態を動作中にする、不完全な出力の保留を外す、出力のファイルを空にしない、**利用枠を idle にする、解除の時刻の代わりを記録に入れない、役割の鍵を調べない、75 の戻しを外す、出力の場所の確認を外す**、**形の検査を外す、例外の囲みを外す、秒の範囲の検査を外す、過ぎた解除の時刻を使う（記録と判定の両方）、利用枠の回数の上限を外す、役割ごとの例外の囲みを外す、Skill の検査を外す** → どれも試験が失敗した。
 
+受け渡しの答え合わせ（#26）の試験：開始の記録が書かれないまま 3 回頼むと 4 回目は頼まず不明・知らせは 1 回・1 時間後にもう一度だけ頼む、`systemctl start` が非 0 でも数える、開始の記録（`started_at`）か 75 の戻し（`busy_at`）で答え合わせして消す（動作中の間は消さない）、dry-run は知らせを出すが書かず消さない、`clear-handoff` で数え直す、壊れた `launch-<r>.json` は不明、報告の `launched` は `requested`・`attempt`（`started` を書かない）。`pending` の期限：周期の 2 回分（`5min` → 600 秒、読めない値は 600 秒）、古い・時刻の無い・未来の `pending` は使わずに消す。
+壊して確かめた（2026-11-30、G）：不明にしない、答え合わせを常に失敗にする、`busy_at` を見ない、答え合わせで消さない、回数を足さない、1 時間後に頼み直さない、知らせを毎周期出す、期限を見ない、未来の時刻を受ける、時刻の無い物を受ける、dry-run で消す・知らせの印を書く、壊れた記録を「無い」と読む、期限を 1 周期にする → どれも試験が失敗した。
+
 今のホスト（2026-11-29、G）：dry-run で全ての役割の判定を出した（起動・書き込みなし。設計 0.5 の前の版で）。dry-run でない実行は「既存の Remote Control のサーバ」で拒否された。
 
 ## 不明になった役割の戻し方（運用者）
@@ -82,6 +87,7 @@ C の判定（PR #30 の 16:42・16:57・17:32）の再現を足した試験：
 | --- | --- | --- |
 | 保留（`<state>/<r>/hold` がある：モデルの不一致・出力が読めない・不完全・起動の経路の道具） | 戻らない | `hold` の `problems` を読み、原因（設定・CLI の版・deny）を直してから `hold` を消す |
 | 75 が 3 回続いた（記録の `busy_count`・`busy_at`） | 鍵が空いたまま 1 時間たてば、もう一度起こす | 鍵を持つ物（`attach` など）が無いことを確かめて、`arh role-record clear-busy <r>`（root） |
+| 起動を頼んでも開始が観測されない（報告「開始の記録が書かれない」、`launch-<r>.json` の `attempts` が 3 以上） | 最後に頼んでから 1 時間で、もう一度頼む | unit の失敗の理由（`systemctl status arh-role@<r>`・journal）を直してから `arh role-record clear-handoff <r>`（root。判定の利用者でも消せる） |
 | 記録が無い（`record.json` が無い） | 戻らない（失った記録は不明：設計 8.1） | 失った理由を確かめてから `arh role-record init <r>`（root） |
 | 鍵のファイル・出力の場所が無い | 戻らない | `arh deploy`（展開）をやり直す |
 | unit の状態・記録が読めない | 読めるようになれば戻る | systemd・記録の場所を確かめる |
