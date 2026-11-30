@@ -1,0 +1,23 @@
+rc 0 
+HOME=/nonexistent
+LANG=C.UTF-8
+LC_ALL=C.UTF-8
+LOGNAME=nobody
+PATH=/usr/local/bin:/usr/bin:/bin
+PWD=/tmp
+USER=nobody
+/tmp
+
+== role lock held by someone else
+RoleBusy
+RoleLockMissing
+== timeout 1s, grace 5s
+child obeys SIGTERM          returned after 3.2 s
+grandchild ignores SIGTERM   returned after 3.2 s
+grandchild ignoring TERM: left over after return: []
+grandchild with setsid       returned after 8.2 s; left over: ['Ss nobody sleep 32.7'] (documented limit)
+== interrupt while waiting
+KeyboardInterrupt raised; left over: []
+== the lock after those
+role lock free: True
+--- exit 0; real commands reached: 0

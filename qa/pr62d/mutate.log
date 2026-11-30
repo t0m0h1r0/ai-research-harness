@@ -1,0 +1,7 @@
+no-op control                    pass (SURVIVED)
+no group stop on interrupt       fail (killed)
+no group stop on timeout         fail (killed)
+role lock not checked            fail (killed)
+verify results ignored           fail (killed)
+verify also on --prefix          fail (killed)
+--- exit 0; real commands reached: 0
