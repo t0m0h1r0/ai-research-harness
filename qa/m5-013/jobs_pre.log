@@ -1,0 +1,13 @@
+clone at srv/arh/basilisk-cupy/a/research | inside a work tree: True
+  0.11's place (role a's work root): T-14              rc 2 作業の場所が git の作業のツリーでない（写しを作れない。写さないなら --no-snapshot を明示）
+  T-14  m5keep in the research clone                   rc 0 started (id)
+  T-14  status read from the work root: rc 0, the job listed True
+  T-14/T-41 record: label m5keep, status submitted, has pid False
+  T-32  role a  --gpu (the clone)                      rc 0 started (id)
+  T-30  role c  snap                                   rc 0 started (id)
+  T-30  the same again (duplicate)                     rc 3 同じジョブが動いている（重複を拒否）
+  T-31  role c  mem                                    rc 0 started (id)
+  T-32  role c  --gpu                                  rc 0 started (id)
+  T-33  role c  kill                                   rc 0 started (id)
+research clone clean after the jobs: True
+fake calls: {'systemd-run': 6, 'systemctl reset-failed': 6, 'systemctl is-active': 7}

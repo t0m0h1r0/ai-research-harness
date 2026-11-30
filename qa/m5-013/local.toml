@@ -1,0 +1,39 @@
+# (e)(f) は F の決定（A の提案と実測：cpu.lock の環境・GPU とネットワークなし・ファイルを書かない）。合否は終了の状態
+[resources]
+gpus = 0                                           # GPU の無いホスト（計画 P2）
+[roles.a]
+gpu = false                                        # gpus = 0 と矛盾しないように（設定の検証。GPU の鍵の T-32 は arh job --gpu で鍵のファイルだけを使う）
+[roles.c]
+gpu = false
+[roles.e]
+gpu = false
+[runtimes.impl]
+requirements = "requirements/cpu.lock"
+extras = ["dev"]                                   # CPU の環境は .[dev]（basilisk #313 の README）             # GPU の無いホストなので、全ての runtime を cpu.lock に（F の判断。プロファイルは PR #90）
+[runtimes.audit]
+requirements = "requirements/cpu.lock"
+extras = ["dev"]
+[runtimes.qa]
+requirements = "requirements/cpu.lock"
+extras = ["dev"]
+[deploy]
+git_author_name = "arh-m5"                         # 合成の値（M5 では push しない。4 節の 11）
+git_author_email = "<synthetic noreply address, as in the draft>"
+[dependencies]
+[verification.research_tests]                      # (e) 約 33 秒・30 件
+repo = "research"
+role = "e"
+argv = ["env", "OMP_NUM_THREADS=1", "PYTHONPATH=.", "PYTHONDONTWRITEBYTECODE=1", "python", "-m", "pytest", "-q",
+        "-p", "no:cacheprovider", "tests/test_boundary_and_operators.py", "tests/test_ccd.py", "tests/test_face_divergence.py"]
+timeout = "10min"
+[verification.reproduction]                        # (f) 約 52 秒。判定が通ったときだけ ok の 1 行を書く（合否は終了の状態。sha256 は "ok\n" の物）
+repo = "research"
+role = "e"
+argv = ["env", "OMP_NUM_THREADS=1", "PYTHONPATH=.", "PYTHONDONTWRITEBYTECODE=1", "python", "-c",
+        "import sys; from cases.r0_layers_exact import check; r = check(); m = max(e / u for *_, e, u in r); print('max rel %.2e' % m); assert m <= 1e-5, m; open(sys.argv[1], 'w').write('ok\\n')",
+        "{out}"]
+expect_sha256 = "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"
+timeout = "15min"
+[dependencies.pin_exceptions]                      # M5 の上書きにだけ書く例外（4 節の 3、F の判断）。項目 = 理由
+"dependencies.claude_code" = "版は M1 で決める（M5 では本物の claude を起動しない）"
+"dependencies.reference_solver" = "取得元が未記録（M5 では使わない）"

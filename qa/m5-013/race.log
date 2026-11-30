@@ -1,0 +1,2 @@
+first status read right after `job run` returns (20 trials): {'running True': 20}
+record running at the latest 0.03 s after the return
