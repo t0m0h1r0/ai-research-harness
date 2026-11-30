@@ -29,6 +29,7 @@ from . import dispatch as _dispatch
 PASS, FAIL, MISSING, NOT_RUN = "PASS", "FAIL", "MISSING", "NOT RUN"
 _UNIT_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
 OUT_MAX = 64 * 1024 * 1024       # (f) の出力のファイルの大きさの上限
+DIRTY_COUNTS = False             # 未コミットの変更がある木の (e)(f) を合格に数えるか（F の判断待ち。既定は数えない：安全側）
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"   # 役割の利用者のプロセスの PATH（root の PATH を渡さない）
 ADMIN_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"   # runuser を解く場所（Debian では /usr/sbin。C・E の判定 PR #62）
 KILL_GRACE = 5.0                 # 時間切れの後、SIGTERM から SIGKILL までの猶予（秒）
@@ -271,31 +272,41 @@ def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dic
     r, repo = sec["role"], sec["repo"]
     clone, py = paths.clone(cfg, r, repo), paths.python(cfg, r)
     if clone is None or py is None:
-        return None, "研究のリポジトリを取得しない設定か、実行の環境が venv でない"
+        return None, "研究のリポジトリを取得しない設定か、実行の環境が venv でない", None
     if not os.path.isdir(clone) or not os.path.lexists(py):
-        return None, "研究のリポジトリのクローン・実行の環境の解釈系が無い"
-    # 確かめた版を結果に付ける（E の判定 PR #75 の Major 2）
+        return None, "研究のリポジトリのクローン・実行の環境の解釈系が無い", None
+    # 確かめた版を結果に付ける（E の判定 PR #75 の Major 2）。版・作業の木の状態が分からない、または
+    # 未コミットの変更があれば、再現できない確認なので合格に数えない（E の判定 50a95d5 の Minor 1）
+    head, clean = None, None
     try:
         h = runner.as_role(r, ["git", "-C", clone, "rev-parse", "HEAD"], None, 60)
         st = runner.as_role(r, ["git", "-C", clone, "status", "--porcelain"], None, 120)
-        head = (h.stdout or "").strip()
-        ver = (head[:12] if re.match(r"^[0-9a-f]{40}$", head) else "版は不明") + (
-            ("" if not (st.stdout or "").strip() else "、未コミットの変更あり") if st.returncode == 0
-            else "、作業の木の状態は不明")
+        out = (h.stdout or "").strip()
+        if h.returncode == 0 and re.match(r"^[0-9a-f]{40}$", out):
+            head = out[:12]
+        if st.returncode == 0:
+            clean = not (st.stdout or "").strip()
     except (RoleBusy, RoleLockMissing, OSError, subprocess.TimeoutExpired):
-        ver = "版は不明"
+        pass
+    ver = (head or "版は不明") + {True: "", False: "、未コミットの変更あり", None: "、作業の木の状態は不明"}[clean]
+    if head is None or clean is None:
+        doubt = "版・作業の木の状態が分からない"
+    elif not clean and not DIRTY_COUNTS:
+        doubt = "未コミットの変更がある"
+    else:
+        doubt = None
     argv = [py if a == "python" else a for a in sec["argv"]]
     argv = [a.replace("{out}", extra["out"]) if extra else a for a in argv]
     try:
-        return runner.as_role(r, argv, clone, seconds(sec["timeout"])), f"（{r} の {repo}：{ver}）"
+        return runner.as_role(r, argv, clone, seconds(sec["timeout"])), f"（{r} の {repo}：{ver}）", doubt
     except RoleBusy:
-        return None, "役割が動いている（役割の鍵が使用中）"
+        return None, "役割が動いている（役割の鍵が使用中）", None
     except RoleLockMissing:
-        return None, "役割の鍵が無い"
+        return None, "役割の鍵が無い", None
     except subprocess.TimeoutExpired:
-        return "timeout", "時間切れ"
+        return "timeout", "時間切れ", None
     except OSError:
-        return "oserror", "起動できない"
+        return "oserror", "起動できない", None
 
 
 def check_research_tests(cfg: dict, runner: Runner, paths: Paths) -> tuple[str, str]:
@@ -303,12 +314,19 @@ def check_research_tests(cfg: dict, runner: Runner, paths: Paths) -> tuple[str, 
     sec = (cfg.get("verification") or {}).get("research_tests")
     if sec is None:
         return NOT_RUN, "設定に verification.research_tests が無い"
-    p, why = _run_in_clone(cfg, sec, runner, paths)
+    p, why, doubt = _run_in_clone(cfg, sec, runner, paths)
     if p is None:
         return NOT_RUN, why
     if isinstance(p, str):
         return FAIL, why
-    return (PASS, "終了 0" + why) if p.returncode == 0 else (FAIL, f"終了 {p.returncode}" + why)
+    if p.returncode != 0:
+        return FAIL, f"終了 {p.returncode}" + why
+    return _passed("終了 0" + why, doubt)
+
+
+def _passed(why: str, doubt: str | None) -> tuple[str, str]:
+    """(e)(f) が通ったとき：確かめた版が再現できなければ PASS にせず MISSING（E の判定 50a95d5 の Minor 1）。"""
+    return (MISSING, f"{doubt}ので合格に数えない：{why}") if doubt else (PASS, why)
 
 
 def out_dir_for(r: str) -> str:
@@ -329,7 +347,7 @@ def check_reproduction(cfg: dict, runner: Runner, paths: Paths,
     if clone is None or py is None or not os.path.isdir(clone) or not os.path.lexists(py):
         return NOT_RUN, _run_in_clone(cfg, sec, runner, paths)[1]     # 前提が無い：場所も作らない
     out = os.path.join(out_dir_fn(sec["role"]), "reproduction.out")
-    p, why = _run_in_clone(cfg, sec, runner, paths, {"out": out})
+    p, why, doubt = _run_in_clone(cfg, sec, runner, paths, {"out": out})
     if p is None:
         return NOT_RUN, why
     if isinstance(p, str):
@@ -347,7 +365,7 @@ def check_reproduction(cfg: dict, runner: Runner, paths: Paths,
     if len(data) > OUT_MAX:
         return FAIL, "出力のファイルが大きすぎる"
     got = hashlib.sha256(data).hexdigest()
-    return (PASS, "sha256 が一致" + why) if got == sec["expect_sha256"] else (FAIL, f"sha256 が違う（{got[:12]}…）{why}")
+    return _passed("sha256 が一致" + why, doubt) if got == sec["expect_sha256"] else (FAIL, f"sha256 が違う（{got[:12]}…）{why}")
 
 
 def run_def(cfg: dict, config_dir: str, locks_dir: str | None = None, runner: Runner | None = None,
