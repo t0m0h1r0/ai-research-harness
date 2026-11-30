@@ -1,0 +1,8 @@
+== the redirections of region A's tool output (not in raw.log)
+> "$WORK/d0" > "$WORK/doctor.json" > "$WORK/doctor.sum" > "$WORK/p3-1.json" > "$WORK/p3-2.json" > "$WORK/p3-dry.json" > "$WORK/p4.json" > "$WORK/p6.json" > "$WORK/p8-dry.json" > "$WORK/p8-live.json" > "$WORK/p8-queue.json" > "$WORK/t08.stat" 
+tee in region C: 0
+== t10.layout's sed
+作った N0、同じ N12
+== snap() sees names only
+content and mode changed: same hash
+syntax-ok-with-placeholder-filled
