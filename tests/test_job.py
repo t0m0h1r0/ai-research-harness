@@ -40,9 +40,23 @@ class Base(unittest.TestCase):
         self.cwd = os.path.join(self.tmp.name, "work")
         os.makedirs(self.cwd)
         self.procs = []
-        env = mock.patch.dict(os.environ, {jb.DIRECT_ENV: "1"})      # direct は試験の専用
+        # 偽の systemctl（終わり方を決める時の is-system-running の問い合わせ）。本物の systemctl に届かない
+        self.fakesys = os.path.join(self.tmp.name, "fake")
+        os.makedirs(os.path.join(self.fakesys, "bin"))
+        with open(os.path.join(self.fakesys, "bin", "systemctl"), "w") as f:
+            f.write('#!/bin/sh\necho "$*" >> "$ARH_FAKE/calls"\n'
+                    'if [ "$1" = "--user" ]; then cat "$ARH_FAKE/user"; else cat "$ARH_FAKE/system"; fi\nexit 1\n')
+        os.chmod(os.path.join(self.fakesys, "bin", "systemctl"), 0o755)
+        self.manager("running", "running")
+        env = mock.patch.dict(os.environ, {jb.DIRECT_ENV: "1", "ARH_FAKE": self.fakesys,
+                                           "PATH": os.path.join(self.fakesys, "bin") + os.pathsep + os.environ["PATH"]})
         env.start()
         self.addCleanup(env.stop)
+
+    def manager(self, system: str, user: str) -> None:
+        for name, v in (("system", system), ("user", user)):
+            with open(os.path.join(self.fakesys, name), "w") as f:
+                f.write(v + "\n")
 
     def tearDown(self):
         for p in self.procs:
@@ -160,7 +174,8 @@ class StopTests(Base):
         res = jb.stop(self.st, pid=pid)
         self.assertEqual(res["job"], a["id"])
         a["_proc"].wait(timeout=10)
-        self.assertEqual(self.rec(a["id"])["end_reason"], "killed")
+        r = self.rec(a["id"])
+        self.assertEqual((r["end_reason"], r["term_signal"], r["stop_requested"]), ("stopped", "SIGTERM", True))  # #27
         with self.assertRaises(jb.JobError):                     # ジョブでない PID は止めない
             jb.stop(self.st, pid=os.getpid())
 
@@ -739,6 +754,148 @@ class Review2Tests(Base):
         res["_proc"].wait(timeout=10)
         self.assertEqual(oct(os.stat(self.st.rec(res["id"])).st_mode & 0o777), "0o644")
         self.assertEqual(oct(os.stat(self.st.argv(res["id"])).st_mode & 0o777), "0o600")
+
+class EndReasonTests(Base):
+    """#27：止められたジョブの終わり方（stopped・interrupted・killed）。systemd の状態は偽の systemctl。"""
+
+    def start(self, label, code="import time;time.sleep(30)", **kw):
+        a = self.run_direct([PY, "-c", code], label=label, **kw)
+        self.assertTrue(wait_for(lambda: (self.rec(a["id"]) or {}).get("phase") == "running"))
+        return a
+
+    def test_sigterm_while_system_stopping_is_interrupted(self):
+        a = self.start("reboot")
+        self.manager("stopping", "running")
+        os.kill(self.rec(a["id"])["pid"], signal.SIGTERM)          # 系の停止の時に systemd が送る形
+        a["_proc"].wait(timeout=10)
+        r = self.rec(a["id"])
+        self.assertEqual((r["end_reason"], r["stop_requested"]), ("interrupted", False))
+        self.assertEqual(r["manager_state"], {"system": "stopping", "user": "running"})
+        self.assertEqual(jb.status(self.st)[0]["end_reason"], "interrupted")
+
+    def test_sigterm_while_user_manager_stopping_is_interrupted(self):
+        a = self.start("logout")
+        self.manager("running", "stopping")
+        os.kill(self.rec(a["id"])["pid"], signal.SIGTERM)
+        a["_proc"].wait(timeout=10)
+        self.assertEqual(self.rec(a["id"])["end_reason"], "interrupted")
+
+    def test_sigterm_from_unknown_sender_is_killed(self):
+        a = self.start("other")
+        os.kill(self.rec(a["id"])["pid"], signal.SIGTERM)
+        a["_proc"].wait(timeout=10)
+        r = self.rec(a["id"])
+        self.assertEqual((r["end_reason"], r["term_signal"]), ("killed", "SIGTERM"))
+        with open(os.path.join(self.fakesys, "calls")) as f:             # 問い合わせは偽物に届いた
+            self.assertIn("--user is-system-running", f.read())
+
+    def test_stop_wins_over_system_stopping(self):
+        a = self.start("both")
+        self.manager("stopping", "stopping")
+        jb.stop(self.st, pid=self.rec(a["id"])["pid"])
+        a["_proc"].wait(timeout=10)
+        self.assertEqual(self.rec(a["id"])["end_reason"], "stopped")
+
+    def test_child_exiting_zero_after_sigterm_is_not_completed(self):
+        code = ("import signal,sys,time\n"
+                "signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n"      # 途中の保存をして 0 で終わる計算
+                "time.sleep(30)")
+        a = self.start("ckpt", code)
+        self.manager("stopping", "running")
+        os.kill(self.rec(a["id"])["pid"], signal.SIGTERM)
+        a["_proc"].wait(timeout=10)
+        r = self.rec(a["id"])
+        self.assertEqual((r["end_reason"], r["exit_code"]), ("interrupted", 0))
+        self.assertNotEqual(jb.end_reason_of(r), "completed")            # resume で続けられる
+
+    def test_child_killed_by_signal_without_sigterm_is_killed(self):
+        a = self.start("oom")
+        child = [int(p) for p in open(f"/proc/{self.rec(a['id'])['pid']}/task/{self.rec(a['id'])['pid']}/children").read().split()]
+        self.assertEqual(len(child), 1)
+        os.kill(child[0], signal.SIGKILL)                               # OOM などで子だけが殺された
+        a["_proc"].wait(timeout=10)
+        r = self.rec(a["id"])
+        self.assertEqual((r["end_reason"], r["exit_code"], r["term_signal"]), ("killed", -9, None))
+
+    def test_sigterm_while_waiting_for_gpu_is_recorded(self):
+        hold = self.start("gpu-hold", gpu=True)
+        b = self.run_direct([PY, "-c", "open('ran','w')"], label="gpu-wait", gpu=True, gpu_wait=60)
+        self.assertTrue(wait_for(lambda: (self.rec(b["id"]) or {}).get("phase") == "waiting-gpu"))
+        time.sleep(0.3)
+        self.manager("stopping", "running")
+        os.kill(b["_proc"].pid, signal.SIGTERM)
+        b["_proc"].wait(timeout=10)
+        r = self.rec(b["id"])
+        self.assertEqual((r["status"], r["end_reason"], r["exit_code"]), ("ended", "interrupted", None))
+        self.assertFalse(os.path.exists(os.path.join(self.cwd, "ran")))   # 子は起こしていない
+        self.assertTrue(jb.running(self.rec(hold["id"])))                 # 保持者はそのまま
+
+    def test_resume_clears_stop_mark(self):
+        a = self.start("again")
+        jb.stop(self.st, pid=self.rec(a["id"])["pid"])
+        a["_proc"].wait(timeout=10)
+        self.assertTrue(os.path.isfile(self.st.stop_mark(a["id"])))
+        r = jb.resume(self.st, a["id"], launcher="direct")
+        self.procs.append(r["_proc"])
+        self.assertFalse(os.path.exists(self.st.stop_mark(a["id"])))   # 前の stop を次の実行に持ち込まない
+        self.assertTrue(wait_for(lambda: (self.rec(a["id"]) or {}).get("phase") == "running"))
+        os.kill(self.rec(a["id"])["pid"], signal.SIGTERM)
+        r["_proc"].wait(timeout=10)
+        self.assertEqual(self.rec(a["id"])["end_reason"], "killed")
+        self.assertEqual(self.rec(a["id"])["previous_end"], "stopped")
+
+    def test_resume_of_snapshot_job_clears_stop_mark(self):
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "s.txt"), "v1\n")
+        subprocess.run(["git", "-C", self.cwd, "add", "s.txt"], check=True, env=env)
+        subprocess.run(["git", "-C", self.cwd, "commit", "-qm", "c"], check=True, env=env)
+        a = self.run_direct([PY, "-c", "import time;time.sleep(30)"], label="snap", snapshot=True)
+        self.assertTrue(wait_for(lambda: (self.rec(a["id"]) or {}).get("phase") == "running"))
+        jb.stop(self.st, pid=self.rec(a["id"])["pid"])
+        a["_proc"].wait(timeout=10)
+        self.assertEqual(self.rec(a["id"])["end_reason"], "stopped")
+        r = jb.resume(self.st, a["id"], launcher="direct")              # 同じ写しで起動し直す経路
+        self.procs.append(r["_proc"])
+        self.assertTrue(r.get("resumed"))
+        self.assertFalse(os.path.exists(self.st.stop_mark(a["id"])))
+
+    def test_rerun_clears_stop_mark(self):
+        cmd = [PY, "-c", "import time;time.sleep(30)"]
+        a = self.start("rerun")
+        jb.stop(self.st, pid=self.rec(a["id"])["pid"])
+        a["_proc"].wait(timeout=10)
+        b = self.run_direct(cmd, label="rerun")
+        self.assertEqual(b["id"], a["id"])
+        self.assertFalse(os.path.exists(self.st.stop_mark(a["id"])))
+
+    def test_unit_stop_marks_and_clears_on_failure(self):
+        jid = "arh-job-calc-0123456789ab"
+        jb.write_json(self.st.rec(jid), {"id": jid, "status": "running"})
+        ok = lambda argv, **k: subprocess.CompletedProcess(argv, 0, "", "")
+        jb.stop(self.st, unit=jid, run=ok)
+        self.assertTrue(os.path.isfile(self.st.stop_mark(jid)))
+        os.unlink(self.st.stop_mark(jid))
+        bad = lambda argv, **k: subprocess.CompletedProcess(argv, 5, "", "")
+        with self.assertRaises(jb.JobError):
+            jb.stop(self.st, unit=jid, run=bad)
+        self.assertFalse(os.path.exists(self.st.stop_mark(jid)))        # 止められなかった：印を残さない
+        jb.stop(self.st, unit="arh-job-none-0123456789ab", run=ok)       # 記録の無い unit：印を置かない
+        self.assertFalse(os.path.exists(self.st.stop_mark("arh-job-none-0123456789ab")))
+
+    def test_manager_states_parsing(self):
+        def run(out=None, exc=None):
+            def f(argv, **k):
+                self.assertEqual(k.get("timeout"), jb.MANAGER_QUERY_TIMEOUT)
+                if exc:
+                    raise exc
+                return subprocess.CompletedProcess(argv, 1, out, "")
+            return f
+        self.assertEqual(jb.manager_states(run("stopping\n")), {"system": "stopping", "user": "stopping"})
+        self.assertEqual(jb.manager_states(run("")), {"system": None, "user": None})
+        self.assertEqual(jb.manager_states(run(exc=FileNotFoundError())), {"system": None, "user": None})
+        self.assertEqual(jb.manager_states(run(exc=subprocess.TimeoutExpired("x", 5))), {"system": None, "user": None})
+        st = {"system": None, "user": None}
+        self.assertEqual(jb.term_reason(self.st, "arh-job-x-0123456789ab", st), "killed")   # 分からなければ killed
 
 
 if __name__ == "__main__":
