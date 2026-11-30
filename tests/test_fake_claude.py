@@ -48,6 +48,15 @@ class FakeClaudeTests(unittest.TestCase):
         self.assertFalse(chk["model_mismatch"])                                  # 代わりのモデルで応答していない
         self.assertFalse(chk["models"] | chk["usage_models"])
 
+    def test_unknown_mode_fails_instead_of_passing(self):
+        # 綴りの誤りなどを黙って ok にしない（E の判定 PR #87 の Minor 1）
+        for mode in ("model_unavailable", "OK", ""):
+            with self.subTest(mode=mode):
+                p, chk, end = run(mode)
+                self.assertEqual((p.returncode, end), (2, "failed"))
+                self.assertEqual(p.stdout, "")
+                self.assertIn("FAKE_MODE", p.stderr)
+
     def test_log_keeps_flags_but_not_the_prompt(self):
         import json
         import tempfile
