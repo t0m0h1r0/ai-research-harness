@@ -1,0 +1,26 @@
+  responses                      baseline 6671         re-run 6671         
+  tool_calls                     baseline 6740         re-run 6740         
+  input_tokens                   baseline 14696        re-run 14696        
+  output_tokens                  baseline 8481898      re-run 8481898      
+  cache_read_tokens              baseline 3411829152   re-run 3411829152   
+  cache_write_tokens             baseline 34586280     re-run 34586280     
+  thinking_tokens                baseline 2553637      re-run 2553637      
+  limit_stops                    baseline 20           re-run 20           
+  sub_responses                  baseline 27           re-run 27           
+  sub_tool_calls                 baseline 52           re-run 52           
+  sub_cache_write_tokens         baseline 638516       re-run 638516       
+  est_repeated_issue_reads       baseline 999          re-run 999          
+  est_turns_auto_other           baseline 1            re-run 1            
+  est_turns_auto_unknown         baseline 14           re-run 14           
+  est_turns_compaction_continue  baseline 17           re-run 17           
+  est_turns_cross_session        baseline 405          re-run 405          
+  est_turns_human                baseline 44           re-run 44           
+  est_turns_scheduled            baseline 141          re-run 141          
+  est_turns_task_notification    baseline 97           re-run 97           
+unreadable 0 0
+scheduled turns: {'matched 定期/サイクル/巡回/scheduled': 141}
+issue/pr 'gh api' calls in the window: {'gh api with a literal repository': 1052, 'gh api with a variable repository': 191}
+   counted by the tool? 'gh api repos/$R/issues/5/comments' []
+   counted by the tool? 'gh api "repos/$H/pulls/5"' []
+   counted by the tool? 'gh api repos/{owner}/{repo}/issues/5' []
+   counted by the tool? 'for n in 1 2; do gh pr view $n; done' []
