@@ -1,0 +1,8 @@
+lock file exists: True
+  a dispatch run holds the lock past the limit   timer left disabled | DeployError(dispatch) report=None | 動いている判定の 1 回が上限の時間までに終わらない（何も変えていない）
+  Ctrl-C while waiting for it                    timer left disabled | KeyboardInterrupt, arh_timer=None
+== while the deploy runs, a dispatch cannot take the lock
+  dispatch got the lock during deploy: [False] | after: True
+== SIGHUP when it was already ignored (nohup)
+  during the deploy SIGHUP is turned into an interrupt
+--- exit 0; real commands reached: 0

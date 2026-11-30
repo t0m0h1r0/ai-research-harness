@@ -1,0 +1,10 @@
+no-op control                              pass (SURVIVED)
+lock released before deploying             fail (killed)
+lock wait failure ignored                  fail (killed)
+shield does not ignore SIGINT              pass (SURVIVED)
+interrupt line dropped                     fail (killed)
+SIGHUP handler not restored                fail (killed)
+job stop timeout: deactivating = stopped   pass (SURVIVED)
+job stop timeout: unknown = stopped        fail (killed)
+job launch timeout: unknown = started      pass (SURVIVED)
+--- exit 0; real commands reached: 0
