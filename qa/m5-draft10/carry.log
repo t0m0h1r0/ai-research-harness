@@ -1,0 +1,2 @@
+vars: python3 -I /t/bin/arh | job --x | 1 | running True pid=3 | <TMP>
+RA abort dsum jpid obs pj snap 

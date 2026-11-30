@@ -1,0 +1,6 @@
+a-versions = FAIL | Claude Code の版：2.1.0（設定の版が未固定）
+b-auth = MISSING | 検査されていない：github:auth（--offline など）
+c-separation = NOT RUN | 未実装
+d-models = NOT RUN | 設定に verification.models が無い
+e-research-tests = NOT RUN | 流していない
+f-reproduction = NOT RUN | 流していない

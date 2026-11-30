@@ -1,0 +1,5 @@
+bash blocks 6
+A1: lines 100 | variables used but neither set here nor carried: [] | functions called but neither defined here nor carried: []
+A2: lines 40 | variables used but neither set here nor carried: [] | functions called but neither defined here nor carried: []
+A3: lines 45 | variables used but neither set here nor carried: [] | functions called but neither defined here nor carried: []
+A4: lines 103 | variables used but neither set here nor carried: [] | functions called but neither defined here nor carried: []
