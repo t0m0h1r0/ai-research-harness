@@ -1,0 +1,12 @@
+== 1. the environment of the command the Runner starts (the real runuser, user nobody, a harmless command)
+   HOME=/nonexistent CLAUDE_CODE_OAUTH_TOKEN=fake-root-token ANTHROPIC_API_KEY=fake-root-key GH_TOKEN=fake-gh cwd=/
+  env passed to subprocess by Runner: not set
+== 2. (d) results for outputs of one short run
+   normal                                   -> PASS
+   the run failed (is_error, exit 1)        -> MISSING
+   exit 1, result success                   -> MISSING
+   an unreadable line in the output         -> MISSING
+   only unreadable after init+result        -> MISSING
+   another model in modelUsage              -> FAIL
+   a forbidden tool in init                 -> PASS
+--- exit 0; real commands reached: 0

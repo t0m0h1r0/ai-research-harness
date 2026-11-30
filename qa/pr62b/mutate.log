@@ -1,0 +1,9 @@
+no-op control                  pass (SURVIVED) Ran 19 tests in 0.075s
+inherit root env               fail (killed) Ran 19 tests in 0.076s
+add os.environ to role env     fail (killed) Ran 19 tests in 0.079s
+cwd from caller                fail (killed) Ran 19 tests in 0.075s
+exit status ignored            fail (killed) Ran 19 tests in 0.075s
+is_error ignored               fail (killed) Ran 19 tests in 0.078s
+parse errors ignored           fail (killed) Ran 19 tests in 0.074s
+non-regular file read          fail (killed) Ran 19 tests in 0.075s
+--- exit 0; real commands reached: 0

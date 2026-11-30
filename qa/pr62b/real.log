@@ -1,0 +1,12 @@
+which runuser with SYSTEM_PATH: None | real location: /usr/sbin/runuser
+real Runner: FileNotFoundError [Errno 2] No such file or directory: 'runuser'
+HOME=/nonexistent
+LANG=C.UTF-8
+LC_ALL=C.UTF-8
+LOGNAME=nobody
+PATH=/usr/local/bin:/usr/bin:/bin
+PWD=/tmp
+USER=nobody
+/tmp
+
+--- exit 0; real commands reached: 0
