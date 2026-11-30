@@ -178,15 +178,21 @@ def cmd_deploy(a: argparse.Namespace) -> int:
         code = 0 if rep["ready_to_start"] else 3
     except deploy.DeployError as e:
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": e.step, "problems": e.problems}
+        if e.report is not None:      # 途中まで進んだ段（管理者の段の済んだ操作・timer の停止）
+            rep.update({k: e.report[k] for k in ("stages", "admin", "timer") if k in e.report})
         code = 1
     except config.ConfigError as e:   # 誤りの文はパスや値を含みうるので、件数だけ（#15 の M1 と同じ扱い）
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": "config",
                "problems": [f"設定の誤り {len(e.errors)} 件（内容は手元で `arh config-check` で確かめる）"]}
+        if getattr(e, "arh_timer", None):
+            rep["timer"] = e.arh_timer
         code = 1
     except OSError as e:   # 報告に絶対パスを出さない
         import errno as _errno
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": "io",
                "problems": [f"入出力の誤り（{_errno.errorcode.get(e.errno, 'OSError')}）"]}
+        if getattr(e, "arh_timer", None):
+            rep["timer"] = e.arh_timer
         code = 1
     print(json.dumps(rep, ensure_ascii=False, indent=2))
     return code
@@ -216,6 +222,11 @@ def cmd_deploy_admin(a: argparse.Namespace) -> int:
     """デプロイの管理者の段（root。--prefix の展開の後）。終了：0 = 済み・計画どおり、1 = 止めた、2 = 使い方の誤り。"""
     if a.root != "/" and not a.dry_run:
         print("arh: --root が / でないときは --dry-run だけ（命令は本物の計算機に対して動くため）", file=sys.stderr)
+        return 2
+    if a.enable_timer:
+        # timer を有効にできるのは 1 つの入口だけ（動作の確認が全て PASS のとき。R-DEP-6。F の判断 PR #63）
+        print("arh: deploy-admin は --enable-timer を受けない。arh deploy --system --apply --enable-timer で"
+              "（動作の確認が全て PASS のときだけ有効にする）", file=sys.stderr)
         return 2
     cfg = config.load(a.profile, a.local)
     try:
@@ -361,7 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     da.add_argument("--root", default="/", help="実際の / の代わりの根（試験用）")
     da.add_argument("--python", default="/usr/bin/python3")
     da.add_argument("--runtime-max", default="6h", help="役割の 1 回の起動の時間の上限（unit の RuntimeMaxSec）")
-    da.add_argument("--enable-timer", action="store_true", help="判定の timer を有効にする（自動の起動が始まる）")
+    da.add_argument("--enable-timer", action="store_true",
+                    help="受けない（timer を有効にできるのは arh deploy --system --apply --enable-timer だけ。R-DEP-6）")
     da.add_argument("--disable-timer", action="store_true", help="判定の timer を止める（自動の起動を止める）")
     da.add_argument("--no-lease", action="store_true", help="判定に --no-lease を渡す（単一のホストの試験だけ。M4 は未実装）")
     da.set_defaults(func=cmd_deploy_admin)

@@ -55,9 +55,10 @@ class Item:
 
 
 class DeployError(Exception):
-    def __init__(self, step: str, problems: list[str]):
+    def __init__(self, step: str, problems: list[str], report: dict | None = None):
         super().__init__(f"{step}: " + "；".join(problems))
         self.step, self.problems = step, problems
+        self.report = report      # 途中まで進んだ段の報告（管理者の段が途中で止まったときの済んだ操作・timer の状態）
 
 
 # ---------------------------------------------------------------- 2 展開先
@@ -440,15 +441,15 @@ def _admin_problems(rep: dict) -> list[str]:
     return out or list(rep.get("problems") or ["管理者の段が止まった"])
 
 
-def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_run: bool = False,
+def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, dry_run: bool = False,
            claude_home: str = "~/.claude", home: str = "~", run_doctor: bool = True,
            doctor_fn: Callable[..., list] | None = None,
            create_fn: Callable[[Item], None] | None = None, network: bool = True,
            system: bool = False, apply: bool = False, system_root: str = "/",
            homes_fn: Callable[[], list[str]] | None = None,
            admin_fn: Callable[..., dict] | None = None, admin_kw: dict | None = None,
-           enable_timer: bool = False) -> dict[str, Any]:
-    """単一の入口。段の失敗は DeployError（何も書かずに止まる段は、書く前に止まる）。
+           enable_timer: bool = False, report_box: dict | None = None) -> dict[str, Any]:
+    """単一の入口の中身（deploy が包む）。段の失敗は DeployError（何も書かずに止まる段は、書く前に止まる）。
     返す報告の decision が「研究を開始しない」なら、呼び出し側は終了の状態 3 にする。
     system では、展開 → 管理者の段（deploy-admin の 5 段）→ 動作の確認（R-DEP-9）→ 開始の条件 の順に 1 回で行う
     （R-DEP-10 の 1 つの入口。F の判断、PR #55・#37）。前の段が成功した同じ実行の中でだけ、次の段に進む。"""
@@ -466,6 +467,8 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
     report: dict[str, Any] = {"prefix": "<SYSTEM>" if system else "<PREFIX>", "dry_run": dry_run, "steps": [],
                               "stages": [{"stage": k, "title": t, "status": NOT_IMPL, "detail": "未実装"}
                                          for k, t in STAGES]}
+    if report_box is not None:
+        report_box["report"] = report        # 途中で失敗したときに、包む側が timer の停止を報告に足す
 
     def stage(key, status, detail):
         st = next(x for x in report["stages"] if x["stage"] == key)
@@ -570,7 +573,7 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
         arep = admin_fn(cfg, False, system_root, **{**admin_kw, "enable_timer": False})
         _admin_stage(report, stage, arep, dry=False)
         if not arep.get("ok"):
-            raise DeployError("admin", _admin_problems(arep))
+            raise DeployError("admin", _admin_problems(arep), report)
     out = _finish(report, cfg, checks)
     if system and enable_timer:
         # 開始の条件（R-DEP-6）：動作の確認が全て PASS で、未実装の段が無いときだけ、timer を有効にする
@@ -578,10 +581,63 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
             arep = admin_fn(cfg, False, system_root, **{**admin_kw, "enable_timer": True})
             out["timer_enabled"] = bool(arep.get("ok"))
             if not arep.get("ok"):
-                raise DeployError("admin", _admin_problems(arep))
+                raise DeployError("admin", _admin_problems(arep), report)
+            # 状態は、有効にした呼び出しの後の物を使う（1 回目の報告の disabled を出さない。C の判定 PR #63 の重要 2）
+            sch = next((st for st in arep.get("stages", []) if st["stage"] == "scheduling"), None)
+            out["timer_state"] = sch.get("timer") if sch else None
         else:
             out["timer_enabled"] = False
             out["timer_refused"] = "動作の確認が全て PASS でない、または未実装の段がある（R-DEP-6）：timer を有効にしない"
+    return out
+
+
+def _stop_timer(system_root: str) -> dict[str, Any]:
+    """判定の timer だけを止める（arh.admin.stop_timer）。試験は全体で差し替える（本物の systemctl に届かせない）。"""
+    from . import admin as _admin
+    return _admin.stop_timer(_admin.Sys(root=system_root))
+
+
+TIMER_DISABLED = "動作の確認が全て PASS でない・展開が失敗で終わったので、判定の timer を止めて無効にした（R-DEP-6）"
+
+
+def deploy(profile_path: str, local_path: str | None, prefix: str | None, *args,
+           timer_stop_fn: Callable[[str], dict] | None = None, **kw) -> dict[str, Any]:
+    """単一の入口。`--system --apply` が、**どの段で失敗しても**（preflight・展開の検査・書き込み・管理者の段・動作の確認）、
+    また確認が全て PASS でなく開始の条件を満たさずに終わっても、前に有効にした判定の timer を止めて無効にし、報告する
+    （R-DEP-6 の安全側。F の判断、PR #63）。止められたと確かめられなければ、そのことを報告して終了を失敗にする。
+    dry-run・--prefix・root でない場合の拒否では止めない。"""
+    live = kw.get("system") and kw.get("apply") and not (args[0] if args else kw.get("dry_run", False))
+    stop = timer_stop_fn or _stop_timer
+    root = kw.get("system_root", "/")
+    box: dict = {}
+    try:
+        out = _deploy_once(profile_path, local_path, prefix, *args, report_box=box, **kw)
+    except Exception as e:
+        if not live or (isinstance(e, DeployError) and e.step == "system"):
+            raise                     # 何も始めていない（root でない・引数の誤り）：止めない
+        info = stop(root)
+        part = box.get("report") or {}
+        part["timer"] = info
+        if isinstance(e, DeployError):
+            if e.report is None:
+                e.report = part
+            else:
+                e.report["timer"] = info
+            if not info["ok"]:
+                e.problems = list(e.problems) + [info["detail"]]
+            raise
+        if isinstance(e, (_config.ConfigError, OSError, AssertionError)):
+            e.arh_timer = info        # 呼び出し側（CLI）が報告に足す（AssertionError は試験の網：形を変えずに上げる）
+            raise
+        raise DeployError("exception", [f"想定外の誤り（{type(e).__name__}）"]
+                          + ([] if info["ok"] else [info["detail"]]), part) from e
+    if live and not out["ready_to_start"]:
+        info = stop(root)
+        out["timer"] = info
+        out["timer_state"] = info["state"]
+        if not info["ok"]:
+            raise DeployError("timer", [info["detail"]], out)
+        out["timer_disabled"] = TIMER_DISABLED
     return out
 
 

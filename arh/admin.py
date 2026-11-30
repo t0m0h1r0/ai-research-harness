@@ -496,6 +496,42 @@ def stage_scheduling(cfg: dict, sysx: Sys, dry: bool, plan: Plan, enable_timer: 
     plan.timer = now
 
 
+STOPPED_TIMER_STATES = ("disabled", "not-found", "masked")
+
+
+def stop_timer(sysx: Sys) -> dict[str, Any]:
+    """判定の timer だけを止めて無効にする（5 段を流し直さない：前の段の失敗で届かなくならないように。C の判定 PR #63）。
+    止めた後に有効・動作の状態を読み直し、止まったと確かめられたときだけ ok（E の判定 PR #63 の Minor 1）。
+    状態が何であっても流す（無効の timer に流しても害が無い。`enabled-runtime`・start だけの timer も止める）。"""
+    if sysx.root != "/" and not sysx.fake:
+        return {"ok": False, "state": "unknown", "active": "unknown",
+                "detail": "代わりの根では本物の計算機の timer を止めない"}
+    problems = []
+    try:
+        p = sysx.call(["systemctl", "disable", "--now", "arh-dispatch.timer"], capture_output=True, text=True)
+        if p.returncode != 0:
+            problems.append(f"systemctl disable --now の終了 {p.returncode}")
+    except OSError:
+        problems.append("systemctl を動かせない")
+
+    def ask(verb: str) -> str:
+        try:
+            q = sysx.call(["systemctl", verb, "arh-dispatch.timer"], capture_output=True, text=True)
+        except OSError:
+            return "unknown"
+        out = (q.stdout or "").strip()
+        if not out and "No such file" in (q.stderr or ""):
+            return "not-found"
+        return out or "unknown"
+    state, active = ask("is-enabled"), ask("is-active")
+    ok = state in STOPPED_TIMER_STATES and active not in ("active", "activating", "reloading", "unknown")
+    if ok:
+        detail = f"判定の timer を止めた（{state}・{active}）"
+    else:
+        detail = f"判定の timer を止められたと確かめられない（{state}・{active}" + (f"、{'、'.join(problems)}" if problems else "") + "）"
+    return {"ok": ok, "state": state, "active": active, "detail": detail}
+
+
 def dropin_text(cfg: dict, r: str) -> str:
     wd = os.path.join(cfg["deploy"]["root"], cfg["roles"][r]["workdir"])
     return f"# arh：役割 {r} の作業の場所（デプロイの管理者の段が置く）\n[Service]\nWorkingDirectory={wd}\n"

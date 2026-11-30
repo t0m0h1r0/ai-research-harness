@@ -23,6 +23,45 @@ class User:
         self.pw_name, self.pw_uid, self.pw_gid = name, uid, uid
 
 
+class TimerSys:
+    """stop_timer の試験の偽物（命令の終了と出力を決める）。"""
+
+    def __init__(self, disable_rc=0, enabled="disabled", active="inactive", root="/", fake=True, missing=False):
+        self.root, self.fake, self.calls = root, fake, []
+        self.disable_rc, self.enabled, self.active, self.missing = disable_rc, enabled, active, missing
+
+    def call(self, argv, **k):
+        self.calls.append(argv)
+        if argv[1] == "disable":
+            return subprocess.CompletedProcess(argv, self.disable_rc, "", "")
+        if self.missing:
+            return subprocess.CompletedProcess(argv, 1, "", "Failed: No such file or directory")
+        return subprocess.CompletedProcess(argv, 0, (self.enabled if argv[1] == "is-enabled" else self.active) + "\n", "")
+
+
+class StopTimerTests(unittest.TestCase):
+    def test_stops_whatever_the_state_and_reads_back(self):
+        for state in ("enabled", "enabled-runtime", "disabled", "static"):
+            ts = TimerSys(enabled="disabled")
+            r = ad.stop_timer(ts)
+            self.assertEqual(ts.calls[0], ["systemctl", "disable", "--now", "arh-dispatch.timer"], state)
+            self.assertTrue(r["ok"])
+        self.assertTrue(ad.stop_timer(TimerSys(missing=True))["ok"])          # unit が無い
+        self.assertEqual(ad.stop_timer(TimerSys(missing=True))["state"], "not-found")
+
+    def test_not_ok_when_still_enabled_active_or_failed(self):
+        for kw in (dict(enabled="enabled"), dict(enabled="enabled-runtime"), dict(active="active"),
+                   dict(enabled="unknown"), dict(disable_rc=1, enabled="enabled")):
+            r = ad.stop_timer(TimerSys(**kw))
+            self.assertFalse(r["ok"], kw)
+            self.assertIn("確かめられない", r["detail"])
+
+    def test_alternate_root_is_refused(self):
+        ts = TimerSys(root="/tmp/x", fake=False)
+        self.assertFalse(ad.stop_timer(ts)["ok"])
+        self.assertEqual(ts.calls, [])
+
+
 class FakeSys(ad.Sys):
     """利用者は辞書、命令は記録。useradd・loginctl の効果だけを真似る。所有の付け替えは本物（root の試験だけ）。"""
 
