@@ -888,3 +888,165 @@ class TextAndFileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GzipTests(BinaryPolicyTests):
+    """研究の記録の .json.gz（F の指示）：展開して中身を文として検査する。上限つき、壊れた物・上限超えは通さない。"""
+
+    def gz(self, text, mtime=0):
+        import gzip
+        return gzip.compress(text.encode() if isinstance(text, str) else text, mtime=mtime)
+
+    def test_clean_json_gz_passes_and_secret_inside_is_found(self):
+        self.add_bin("run.json.gz", self.gz('{"step": 1, "dt": 0.001}\n'))
+        self.assertEqual(self.push()[0], 0)
+        tok = SYN["github-token"]
+        self.add_bin("run2.json.gz", self.gz('{"a": 1}\n{"note": "' + tok + '"}\n'))
+        code, out = self.push()
+        self.assertEqual(code, 1)
+        self.assertIn("run2.json.gz:gz:2", out)                       # 展開した中身の行の番号
+        self.assertIn("github-token", out)
+        self.assertNotIn(tok, out)
+
+    def test_multi_member_gzip_checks_every_member(self):
+        tok = SYN["github-token"]
+        self.add_bin("multi.json.gz", self.gz("{}\n") + self.gz('{"x": "' + tok + '"}\n'))
+        code, out = self.push()
+        self.assertEqual(code, 1)
+        self.assertIn("github-token", out)
+
+    def test_broken_truncated_trailing_and_nested_are_not_checked(self):
+        good = self.gz('{"a": 1}\n' * 50)
+        cases = {"broken.gz": good[:10] + b"\xff" * 20 + good[30:],
+                 "cut.gz": good[:-12],
+                 "tail.gz": good + b"plain tail with no gzip header",
+                 "nested.gz": self.gz(self.gz("inner\n")),
+                 "bin.gz": self.gz(b"\0\1\2 opaque")}
+        for name, data in cases.items():
+            with self.subTest(name):
+                self.add_bin(name, data)
+                code, out = self.push()
+                self.assertEqual(code, 1)
+                self.assertIn("gz-not-checked", out)
+
+    def test_over_the_limit_is_not_checked(self):
+        with mock.patch.object(lk, "GZ_TEXT_MAX", 1000):
+            self.add_bin("big.json.gz", self.gz("0" * 1001))
+            code, out = self.push()
+            self.assertEqual(code, 1)
+            self.assertIn("gz-not-checked", out)
+            self.add_bin("ok.json.gz", self.gz("0" * 1000))             # 上限ちょうどは検査して通す
+            self.assertEqual(self.push()[0], 0)
+
+    def test_bomb_stops_without_expanding_everything(self):
+        import zlib
+        bomb = self.gz(b"a" * (8 << 20))                                 # 8 MiB が数 KiB に縮む
+        with mock.patch.object(lk, "GZ_TEXT_MAX", 1 << 20):
+            text, why, _ = lk.gunzip_text(bomb)
+        self.assertIsNone(text)
+        self.assertIn("上限", why)
+        self.assertLess(len(bomb), 64 << 10)
+        # 1 回の展開で上限 + 1 を超えて取り出さない（全てを展開してから上限を見る形では、メモリを使い切りうる）
+        real = zlib.decompressobj
+        sizes = []
+
+        class Spy:
+            def __init__(self, *a):
+                self.d = real(*a)
+
+            def decompress(self, buf, max_length=0):
+                out = self.d.decompress(buf, max_length)
+                sizes.append(len(out))
+                return out
+
+            def __getattr__(self, k):
+                return getattr(self.d, k)
+        with mock.patch.object(lk, "GZ_TEXT_MAX", 1 << 20), mock.patch.object(zlib, "decompressobj", Spy):
+            self.assertIsNone(lk.gunzip_text(bomb)[0])
+        self.assertTrue(sizes)
+        self.assertLessEqual(max(sizes), (1 << 20) + 1)
+
+    def test_gzip_magic_alone_routes_to_the_gzip_check(self):
+        # 中身の判定が NUL だけだと、NUL の無い頭（FEXTRA などで作れる）の gzip を文として読んで見落とす
+        data = b"\x1f\x8b" + b"x" * 200
+        self.assertNotIn(b"\0", data)
+        self.assertTrue(lk._is_binary(data))
+        self.assertEqual(lk.scan_binary(data, rules(), "w"), [lk.Finding("w", "gz-not-checked")])
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "odd.gz")
+            with open(p, "wb") as f:
+                f.write(data)
+            lk.BINARY_ALLOW = set()
+            self.assertEqual(lk.scan_files([p], rules()), [lk.Finding("odd.gz", "gz-not-checked")])
+
+    def gz_with(self, body, flags=0, extra=b"", name=b"", comment=b"", hcrc=False):
+        """見出しの欄を自分で組み立てた gzip の 1 つの部分（C の判定 PR #88 の重要の再現）。"""
+        import struct
+        import zlib
+        c = zlib.compressobj(6, zlib.DEFLATED, -15)
+        raw = c.compress(body) + c.flush()
+        head = b"\x1f\x8b\x08" + bytes([flags]) + struct.pack("<I", 0) + b"\x00\xff"
+        if flags & 0x04:
+            head += struct.pack("<H", len(extra)) + extra
+        if flags & 0x08:
+            head += name + b"\0"
+        if flags & 0x10:
+            head += comment + b"\0"
+        if flags & 0x02:
+            head += struct.pack("<H", zlib.crc32(head) & 0xFFFF)
+        return head + raw + struct.pack("<II", zlib.crc32(body), len(body))
+
+    def test_header_fields_are_checked_in_every_member(self):
+        tok = SYN["github-token"].encode()
+        clean = b'{"a": 1}\n'
+        cases = {"fname": dict(flags=0x08, name=tok), "fcomment": dict(flags=0x10, comment=b"note " + tok),
+                 "fextra": dict(flags=0x04, extra=b"XY" + tok), "all-with-hcrc": dict(flags=0x1E, extra=b"ok",
+                                                                                      name=b"run.json", comment=tok)}
+        for label, kw in cases.items():
+            for second in (False, True):
+                with self.subTest(label=label, second_member=second):
+                    data = self.gz_with(clean, **kw)
+                    if second:                                         # 2 つ目以降の部分の見出しも見る
+                        data = self.gz_with(clean) + data
+                    found = lk.scan_binary(data, rules(), "w")
+                    self.assertTrue(any(f.rule == "github-token" and f.where.startswith("w:gz-header-")
+                                        for f in found), found)
+                    self.assertNotIn(lk.GZ_RULE, [f.rule for f in found])
+        # 普通の FNAME（gzip の命令・Python の gzip.open が付ける）は通る
+        self.assertEqual(lk.scan_binary(self.gz_with(clean, flags=0x08, name=b"run.json"), rules(), "w"), [])
+        import gzip
+        import io as _io
+        buf = _io.BytesIO()
+        with gzip.GzipFile(filename="run.json", mode="wb", fileobj=buf, mtime=0) as g:
+            g.write(clean)
+        self.assertEqual(lk.scan_binary(buf.getvalue(), rules(), "w"), [])
+
+    def test_header_field_in_a_member_that_cannot_be_expanded_is_still_checked(self):
+        tok = SYN["github-token"].encode()
+        data = self.gz_with(b"{}\n", flags=0x10, comment=tok)[:-12]       # 途中で切れた
+        rules_found = [f.rule for f in lk.scan_binary(data, rules(), "w")]
+        self.assertIn("github-token", rules_found)
+        self.assertIn(lk.GZ_RULE, rules_found)
+
+    def test_malformed_or_reserved_header_is_not_checked(self):
+        good = self.gz_with(b"{}\n")
+        bad = {"reserved-flag": good[:3] + b"\x20" + good[4:],
+               "name-without-nul": self.gz_with(b"{}\n", flags=0x08, name=b"x")[:11] + b"y" * 3,
+               "extra-too-long": good[:3] + b"\x04" + good[4:10] + b"\xff\xff" + b"ab",
+               "not-deflate": good[:2] + b"\x07" + good[3:]}
+        for label, data in bad.items():
+            with self.subTest(label):
+                self.assertIsNone(lk.gzip_header_fields(data) if label != "name-without-nul" else
+                                  lk.gzip_header_fields(data[:14]))
+                self.assertIn(lk.GZ_RULE, [f.rule for f in lk.scan_binary(data, rules(), "w")])
+
+    def test_files_mode_gz(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "run.json.gz")
+            with open(p, "wb") as f:
+                f.write(self.gz('{"ok": 1}\n'))
+            lk.BINARY_ALLOW = set()
+            self.assertEqual(lk.scan_files([p], rules()), [])
+            with open(p, "wb") as f:
+                f.write(self.gz('{"pid": "' + SYN["pid"] + '"}\n'))
+            self.assertIn(lk.Finding("run.json.gz:gz:1", "pid"), lk.scan_files([p], rules()))

@@ -135,13 +135,19 @@ def load_binary_allow(local: str | None) -> set[str]:
 # ---------------------------------------------------------------- 二進のファイル
 # 方針：黙って通さない。(1) 内容の SHA-256 が許可の一覧（検査される側の外）にあれば通す。
 # (2) PNG は、文字列を持ちうる塊（tEXt・zTXt・iTXt）を取り出して検査し、ほかの塊が画像の標準の塊だけなら通す。
-# (3) それ以外は binary-not-checked（検出あり）。
+# (3) gzip（研究の記録の .json.gz など）は展開して、中身を文として検査する。全ての部分の見出しの欄
+#     （FEXTRA・FNAME・FCOMMENT）にも規則を当てる。見出しの形が違う・予約の旗も gz-not-checked。展開の大きさに上限を置き、壊れた・
+#     途中で切れた・後ろに gzip でない物が付いた・上限を超えた・中身が二進のものは gz-not-checked（検出あり。通さない）。
+# (4) それ以外は binary-not-checked（検出あり）。
 BINARY_ALLOW: set[str] = set()
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
 PNG_IMAGE_CHUNKS = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"bKGD", b"pHYs",
                     b"sBIT", b"tIME", b"hIST"}   # sPLT は名前の欄（自由な文字列）を持つので含めない（C の軽微）
 PNG_TEXT_MAX = 1 << 20   # 文字の塊の展開の上限（E の Minor 2）
 PNG_TEXT_CHUNKS = {b"tEXt", b"zTXt", b"iTXt"}
+GZ_SIG = b"\x1f\x8b"
+GZ_TEXT_MAX = 64 << 20   # gzip の展開の上限（展開の爆弾で止まらない・メモリを使い切らない）
+GZ_RULE = "gz-not-checked"
 
 
 def _after_zlib(b: bytes) -> bytes:
@@ -208,9 +214,81 @@ def png_texts(data: bytes) -> tuple[list[str], bytes] | None:
     return None  # IEND が無い
 
 
+def gzip_header_fields(member: bytes) -> list[bytes] | None:
+    """1 つの部分の見出しの、自由な文字を持てる欄（FEXTRA・FNAME・FCOMMENT）の中身。形が違う・途中で切れた・
+    予約の旗が立っていれば None（検査できない）。見出しの欄も規則を当てる（C の判定 PR #88 の重要）。"""
+    if len(member) < 10 or not member.startswith(GZ_SIG) or member[2] != 8:
+        return None
+    flg, i, out = member[3], 10, []
+    if flg & 0xE0:
+        return None
+    if flg & 0x04:                                   # FEXTRA：長さ（2 バイト）と中身
+        if i + 2 > len(member):
+            return None
+        n = int.from_bytes(member[i:i + 2], "little")
+        if i + 2 + n > len(member):
+            return None
+        out.append(member[i + 2:i + 2 + n])
+        i += 2 + n
+    for bit in (0x08, 0x10):                         # FNAME・FCOMMENT：NUL で終わる文字列
+        if flg & bit:
+            j = member.find(b"\0", i)
+            if j < 0:
+                return None
+            out.append(member[i:j])
+            i = j + 1
+    if flg & 0x02 and i + 2 > len(member):           # FHCRC
+        return None
+    return out
+
+
+def gunzip_text(data: bytes, limit: int | None = None) -> tuple[str | None, str, list[str]]:
+    """gzip（複数の部分のつながりを含む）を上限つきで展開する。(中身の文 or None, 理由, 見出しの欄の文の一覧)。
+    壊れた・途中で切れた・見出しの形が違う・後ろに gzip でない物がある・上限を超えた・中身が二進なら None。"""
+    import zlib
+    limit = GZ_TEXT_MAX if limit is None else limit
+    out = bytearray()
+    heads: list[str] = []
+    rest = data
+    while rest:
+        if not rest.startswith(GZ_SIG):
+            return None, "gzip の後ろに gzip でない物がある", heads
+        fields = gzip_header_fields(rest)
+        if fields is None:
+            return None, "gzip の見出しの形が違う", heads
+        heads += [f.decode("latin-1") for f in fields]
+        d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        buf = rest
+        while buf:
+            try:
+                chunk = d.decompress(buf, limit + 1 - len(out))
+            except zlib.error:
+                return None, "壊れた gzip", heads
+            out += chunk
+            if len(out) > limit:
+                return None, "展開の大きさが上限を超える", heads
+            buf = d.unconsumed_tail
+            _check_deadline()
+        if not d.eof:
+            return None, "途中で切れた gzip", heads
+        rest = d.unused_data
+    body = bytes(out)
+    if b"\0" in body[:8192] or body.startswith(PNG_SIG) or body.startswith(GZ_SIG):
+        return None, "中身が二進（入れ子は展開しない）", heads
+    return body.decode("utf-8", "replace"), "", heads
+
+
 def scan_binary(data: bytes, rules: list[Rule], where: str) -> list[Finding]:
     if hashlib.sha256(data).hexdigest() in BINARY_ALLOW:
         return []
+    if data.startswith(GZ_SIG):
+        text, _why, heads = gunzip_text(data)
+        # 見出しの欄（FEXTRA・FNAME・FCOMMENT）には、展開できない場合も含めて規則を当てる
+        out = [Finding(f"{where}:gz-header-{i}", r) for i, h in enumerate(heads, start=1)
+               for r in sorted({f.rule for f in scan_text(h, rules, "x")})]
+        if text is None:
+            return out + [Finding(where, GZ_RULE)]
+        return out + [Finding(f"{where}:gz:{f.where.rsplit(':', 1)[1]}", f.rule) for f in scan_text(text, rules, "x")]
     parsed = png_texts(data)
     if parsed is None:
         return [Finding(where, BINARY_RULE)]
@@ -273,7 +351,7 @@ def scan_files(paths: Iterable[str], rules: list[Rule]) -> list[Finding]:
         except OSError:
             raise CheckError(f"{n} 番目のファイルを読めない") from None
         shown = namer.show(_shown_path(p), "")
-        if b"\0" in data[:8192] or data.startswith(PNG_SIG):
+        if _is_binary(data):
             out += scan_binary(data, rules, shown)
             continue
         out += scan_text(data.decode("utf-8", "replace"), rules, shown)
@@ -333,7 +411,7 @@ EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 def _is_binary(data: bytes) -> bool:
     """中身で決める（検査される側の .gitattributes・差分の表示に依らない）。"""
-    return b"\0" in data[:8192] or data.startswith(PNG_SIG)
+    return b"\0" in data[:8192] or data.startswith(PNG_SIG) or data.startswith(GZ_SIG)
 
 
 def _changed_blobs(c: str, cwd: str) -> dict[str, tuple[str, list[str | None]]]:
