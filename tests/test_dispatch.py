@@ -540,8 +540,15 @@ class SymlinkTests(Env):
         with open(secret) as f:
             self.assertIn("秘密", f.read())                          # リンク先は残る
 
+    def test_fresh_small_pending_is_read(self):
+        # 対照：通常のファイルの小さい新しい依頼は読む（下の 3 つの試験が、古い依頼の経路で空に通らないことの確かめ）
+        dp.write_json(self.paths.pending("a"), {"reason": "ok-work", "signature": "s", "at": dp.iso(NOW - 60)})
+        self.assertEqual(dp.record_start(self.paths, "a", "0123abcd", NOW)["reason"], "ok-work")
+
     def test_oversized_pending_is_ignored(self):
-        dp.write_json(self.paths.pending("a"), {"reason": "x" * (dp.PENDING_MAX + 10), "signature": "s"})
+        # 時刻は新しい（古い依頼として理由を捨てる経路に頼らず、大きさの上限そのものを確かめる。#26 の残りの洗い出し）
+        dp.write_json(self.paths.pending("a"), {"reason": "x" * (dp.PENDING_MAX + 10), "signature": "s",
+                                               "at": dp.iso(NOW - 60)})
         self.assertEqual(dp.record_start(self.paths, "a", "0123abcd", NOW)["reason"], "manual")
 
     def test_out_symlink_refuses_and_leaves_target(self):
@@ -623,13 +630,13 @@ class RemainderTests(Env):
         os.mkfifo(self.paths.pending("a"))
         w = os.open(self.paths.pending("a"), os.O_RDWR | os.O_NONBLOCK)     # 先にデータを入れておく
         self.addCleanup(os.close, w)
-        os.write(w, b'{"reason": "fifo", "signature": "s"}')
+        os.write(w, ('{"reason": "fifo", "signature": "s", "at": "%s"}' % dp.iso(NOW - 60)).encode())   # 時刻は新しい
         self.assertEqual(dp.record_start(self.paths, "a", "0123abcd", NOW)["reason"], "manual")
 
     def test_oversized_pending_with_valid_prefix_is_not_read(self):
         os.makedirs(os.path.dirname(self.paths.pending("a")), exist_ok=True)
         with open(self.paths.pending("a"), "w") as f:            # 先頭は読める JSON、後ろは空白で埋めて大きく
-            f.write('{"reason": "big", "signature": "s"}' + " " * (dp.PENDING_MAX + 100))
+            f.write('{"reason": "big", "signature": "s", "at": "%s"}' % dp.iso(NOW - 60) + " " * (dp.PENDING_MAX + 100))
         self.assertEqual(dp.record_start(self.paths, "a", "0123abcd", NOW)["reason"], "manual")
 
     def test_temp_name_symlink_is_not_followed(self):
