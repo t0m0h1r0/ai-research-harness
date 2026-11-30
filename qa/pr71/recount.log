@@ -1,0 +1,6 @@
+files: top-level 14, nested 9; unreadable lines 0
+top-level files, first line (+ max output)     {'responses': 6644, 'input_tokens': 14640, 'output_tokens': 8436095, 'cache_read_input_tokens': 3411313241, 'cache_creation_input_tokens': 33947764, 'thinking': 2534630, 'tool_calls': 6688}
+top-level files, max over the id's lines       {'responses': 6644, 'input_tokens': 14640, 'output_tokens': 8436095, 'cache_read_input_tokens': 3411313241, 'cache_creation_input_tokens': 33947764, 'thinking': 2534630, 'tool_calls': 6688}
+all files (with nested), max                   {'responses': 6671, 'input_tokens': 14696, 'output_tokens': 8481898, 'cache_read_input_tokens': 3411829152, 'cache_creation_input_tokens': 34586280, 'thinking': 2553637, 'tool_calls': 6740}
+nested files only, max                         {'responses': 27, 'input_tokens': 56, 'output_tokens': 45803, 'cache_read_input_tokens': 515911, 'cache_creation_input_tokens': 638516, 'thinking': 19007, 'tool_calls': 52}
+ids whose lines disagree: {} | ids present in more than one file: 0

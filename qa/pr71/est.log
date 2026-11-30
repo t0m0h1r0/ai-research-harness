@@ -1,0 +1,10 @@
+rate-limit notices 39 | episodes (a notice after a successful response) 20 | the tool says 20
+same 40-char key seen again more than 12 h later (merged by the tool): 0
+notice shapes: 4
+    15 You've hit your N-hour limit · resets NN:NNpm (UTC)
+    11 You've hit your N-hour limit · resets N:NNpm (UTC)
+     7 You've hit your Fable limit · resets Nam (UTC). Switch to another model to continue.
+     6 You've hit your N-hour limit · resets N:NNam (UTC)
+matches counted as issue reads: {'read': 2117, 'write or label call': 117}
+turn origins by record kind: {('cross_session', 'isMeta'): 405, ('human_or_other', 'compact summary'): 17, ('human_or_other', 'isMeta'): 155, ('human_or_other', 'plain'): 44, ('task_notification', 'plain'): 97}
+cross-session text in other record types: {('queue-operation', 'enqueue'): 524, ('queue-operation', 'remove'): 114, ('attachment', 'queued_command'): 114, ('attachment', 'deferred_tools_record'): 3}
