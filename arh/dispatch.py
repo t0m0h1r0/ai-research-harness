@@ -257,25 +257,25 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
                 st: dict, sessions: dict) -> None:
     """1 つの役割の状態（build_state の中身）。"""
     if os.path.lexists(paths.hold(r)):
-        sessions[r] = {"state": "unknown"}      # 保留（モデルの不一致など）：運用者が確かめるまで起こさない
+        sessions[r] = {"state": "unknown", "cause": "hold"}      # 保留（モデルの不一致など）：運用者が確かめるまで起こさない
         return
     held = lock_held(paths.lock(f"role-{r}"))
     if held is None:
-        sessions[r] = {"state": "unknown"}      # 役割の鍵のファイルが無い（デプロイが作る）：起こさない
+        sessions[r] = {"state": "unknown", "cause": "lock-missing"}      # 役割の鍵のファイルが無い（デプロイが作る）：起こさない
         return
     if held:
         sessions[r] = {"state": "running", "via": "lock"}   # 役割の鍵が使われている（attach など。C の判定 PR #30）
         return
     act = active(r)
     if act is None:
-        sessions[r] = {"state": "unknown"}      # unit の状態を確かめられない
+        sessions[r] = {"state": "unknown", "cause": "unit-state"}      # unit の状態を確かめられない
         return
     if act:
         sessions[r] = {"state": "running"}      # 動作中（開始の前後の段を含む）は起こさない
         return
     kind, rec = read_record(paths, r)
     if kind == "none":
-        sessions[r] = {"state": "unknown"}      # 記録が無い = 不明（初期の記録はデプロイが書く）
+        sessions[r] = {"state": "unknown", "cause": "record-missing"}      # 記録が無い = 不明（初期の記録はデプロイが書く）
         return
     if kind == "invalid":
         st["roles"][r] = "invalid"
@@ -283,7 +283,7 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
         return
     if not os.path.isdir(os.path.dirname(paths.stream(r))):
         # 出力の場所が無いと unit は開始の段より前に失敗し、記録が変わらないので、周期ごとに起こし直してしまう
-        sessions[r] = {"state": "unknown"}
+        sessions[r] = {"state": "unknown", "cause": "out-missing"}
         return
     try:
         busy = int(rec.get("busy_count", 0))
@@ -295,7 +295,7 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
         # 運用者は `arh role-record clear-busy <r>` で、すぐに数え直せる
         at = _queue._parse_ts(str(rec.get("busy_at") or ""))
         if at is None or now - at < BUSY_RETRY_AFTER:
-            sessions[r] = {"state": "unknown"}
+            sessions[r] = {"state": "unknown", "cause": "busy"}
             return
     lc = read_launch(paths, r)
     handoff = None
@@ -307,7 +307,7 @@ def _role_state(paths: Paths, r: str, active: Callable[[str], bool | None], now:
             # 起動を頼んでも開始の記録が書かれない（unit が開始の段より前に失敗する・polkit の拒否など）：
             # 記録が変わらないので、起こし続けてしまう。不明にする（報告は不明の回数で届く）。最後に頼んでから
             # HANDOFF_RETRY_AFTER の後にもう一度起こす。運用者は `arh role-record clear-handoff <r>` で数え直せる
-            sessions[r] = {"state": "unknown", "handoff": handoff}
+            sessions[r] = {"state": "unknown", "cause": "handoff", "handoff": handoff}
             return
     if rec.get("status") == "initial":
         sessions[r] = {"state": "idle"}         # デプロイの直後：前回の実行なし
@@ -356,7 +356,7 @@ def build_state(paths: Paths, roles: list[str],
             _role_state(paths, r, active, now, st, sessions)
         except (TypeError, ValueError, AttributeError, KeyError, OverflowError):
             st["roles"].pop(r, None)                # 1 つの役割の壊れた記録で全体を止めない：その役割だけ不明
-            sessions[r] = {"state": "unknown"}
+            sessions[r] = {"state": "unknown", "cause": "broken-record"}
     return st, sessions
 
 
@@ -805,36 +805,48 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
             p = paths.unknown_count(e["role"])
             n = 0
             if e["wake"] is None:
-                reported, kind = None, None
+                # 不明の原因：判定の種類と、役割の状態の細目（保留・鍵の欠け・受け渡しなど。C の判定 PR #58 の軽微）
+                cause = sessions.get(e["role"], {}).get("cause")
+                key = e["reason_kind"] + (f"/{cause}" if cause else "")
+                seen: dict = {}
                 try:
                     with open(p) as f:
                         d = json.loads(f.read() or "0")
-                    if isinstance(d, dict):    # {"n", "reported", "kind"}。前の版は回数だけ
-                        n, reported, kind = int(d.get("n", 0)), d.get("reported"), d.get("kind")
-                        reported = float(reported) if reported is not None else None
+                    if isinstance(d, dict):    # {"n", "seen": {原因: 最後の知らせの時刻}}。前の版は回数だけ、か "reported"・"kind"
+                        n = int(d.get("n", 0))
+                        if isinstance(d.get("seen"), dict):
+                            seen = {str(k): float(v) for k, v in d["seen"].items() if v is not None}
+                        elif d.get("reported") is not None:
+                            seen = {str(d.get("kind") or key): float(d["reported"])}
                     else:
                         n = int(d)
                 except (OSError, ValueError, TypeError, OverflowError):
-                    n, reported = 0, None
+                    n, seen = 0, {}
                 n += 1
-                # 3 回で 1 回知らせ、その後は 12 時間おき（周期ごとに重ねない。E の判定 PR #51 の Minor 1：
-                # 周期ごとだと 24 時間で 1 役割 200 件を超える）。役割の鍵の長い使用の知らせと同じ間隔
-                # 不明の原因（reason_kind）が変わったら、12 時間を待たずに知らせ直す（E の判定 PR #56 の Minor 2）
-                due = n >= UNKNOWN_REPORT_AFTER and (reported is None or now - reported >= UNKNOWN_REPEAT_AFTER
-                                                     or (kind is not None and kind != e["reason_kind"]))
-                if due:
-                    notes.append({"role": e["role"], "problem": f"不明が {n} 回続いた（{e['reason_kind']}）",
+                # 3 回で 1 回知らせ、その後は**原因ごとに** 12 時間おき（周期ごとに重ねない。原因が変われば知らせ直すが、
+                # 原因が入れ替わり続けても、同じ原因は 12 時間に 1 回だけ。E の判定 PR #51・#56・#58 の Minor）
+                last = seen.get(key)
+                if n >= UNKNOWN_REPORT_AFTER and (last is None or now - last >= UNKNOWN_REPEAT_AFTER):
+                    notes.append({"role": e["role"], "problem": f"不明が {n} 回続いた（{key}）",
                                   "notify": cfg["dispatch"].get("anomaly_role")})
-                    reported = now
+                    seen[key] = now
                 if not dry_run:
-                    write_json(p, {"n": n, "reported": reported, "kind": e["reason_kind"]})
-            elif os.path.exists(p) and not dry_run:
+                    write_json(p, {"n": n, "seen": seen})
+            elif not dry_run:
                 h = sessions.get(e["role"], {}).get("handoff")
-                if h is not None and not h["started"]:
-                    # 受け渡しが答え合わせできないまま 1 時間ごとに頼み直す周：まだ不明が続いている。回数と知らせの時刻を
-                    # 持ち越す（消すと、頼み直しのたびに数え直して知らせる。E の判定 PR #56 の Minor 1）
+                if e["wake"] is True and h is not None and not h["started"]:
+                    # 受け渡しが答え合わせできないまま、仕事があって頼み直す周：まだ不明が続いている。回数と知らせの
+                    # 時刻を持ち越す（E の判定 PR #56 の Minor 1）。持ち越すのはこの周だけ（PR #58 の E の Minor 2）
                     continue
-                os.unlink(p)
+                if os.path.exists(p):
+                    os.unlink(p)
+                if e["wake"] is False and h is not None and not h["started"]:
+                    # 仕事が無くなった：出ている頼みは無い。答え合わせできない頼みの記録を残し続けない（後の回数が
+                    # 実際の連続でなくなる。E の判定 PR #58 の Minor 2）
+                    try:
+                        os.unlink(paths.launch(e["role"]))
+                    except FileNotFoundError:
+                        pass
         # 役割の鍵が長く使われ続けている（ほかの役割が読み取りで開いて持ち続けると、不明でなく動作中になる）
         for r in roles:
             p = paths.lock_since(r)
