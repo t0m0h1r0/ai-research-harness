@@ -82,7 +82,10 @@ def check_models(cfg: dict, config_dir: str, runner: Runner, paths: Paths) -> tu
     sec = (cfg.get("verification") or {}).get("models")
     if sec is None:
         return NOT_RUN, "設定に verification.models が無い"
-    roles = sec.get("roles") or sorted(cfg["roles"])
+    roles = sec.get("roles") or []
+    if not roles:
+        # 既定は空（書いた役割だけを起こす。F の判断 PR #62：Fable の役割をデプロイごとに起こさない）
+        return NOT_RUN, "verification.models.roles に役割が無い"
     per: dict[str, str] = {}
     for r in roles:
         if not any(os.path.lexists(p) for p in paths.auth(r)):

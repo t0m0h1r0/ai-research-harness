@@ -148,15 +148,17 @@ class ModelTests(Base):
         fr = FakeRunner(lambda r, argv, cwd: done(0, stream(model="claude-sonnet-5-5") if r == "c" else ""))
         self.assertEqual(vf.check_models(self.cfg, "/cfg", fr, self.paths)[0], vf.FAIL)
 
-    def test_default_roles_and_missing_section(self):
+    def test_default_roles_is_empty_and_missing_section(self):
+        # 既定は空：役割を書かなければ誰も起こさず NOT RUN（F の判断 PR #62）
         del self.cfg["verification"]["models"]["roles"]
         self.login(*self.cfg["roles"])
         fr = FakeRunner(lambda r, argv, cwd: done(0, stream()))
-        vf.check_models(self.cfg, "/cfg", fr, self.paths)
-        self.assertEqual([c["role"] for c in fr.calls], sorted(self.cfg["roles"]))
+        self.assertEqual(vf.check_models(self.cfg, "/cfg", fr, self.paths)[0], vf.NOT_RUN)
+        self.cfg["verification"]["models"]["roles"] = []
+        self.assertEqual(vf.check_models(self.cfg, "/cfg", fr, self.paths)[0], vf.NOT_RUN)
+        self.assertEqual(fr.calls, [])
         del self.cfg["verification"]["models"]
         self.assertEqual(vf.check_models(self.cfg, "/cfg", fr, self.paths)[0], vf.NOT_RUN)
-
 
 class ResearchTests(Base):
     def setUp(self):

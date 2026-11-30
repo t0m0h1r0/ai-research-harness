@@ -126,7 +126,7 @@ VERIFICATION = {
     "models": {                                        # (d) 役割ごとのモデルの一致
         "prompt": F(str, True),
         "timeout": F(str, True, _str(DURATION, "期間")),
-        "roles": F(list, False, _list_of(str)),         # 省略は全ての役割
+        "roles": F(list, False, _list_of(str)),         # 照らす役割。省略・空は NOT RUN（既定で全ての役割を起こさない）
     },
     "research_tests": {                                # (e) 研究のリポジトリの試験（小さい組）
         "repo": F(str, True),
