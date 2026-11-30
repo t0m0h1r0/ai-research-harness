@@ -1,0 +1,4 @@
+== 1. the repositories / dependencies stages as the deploy report reads them, runtime without a lock list
+  dependencies stage: done 操作 0、同じ 0、導入しなかった 2
+  all verification items PASS and the 'start' stage implemented -> not_implemented [], ready_to_start True
+--- exit 0; real commands reached: 0
