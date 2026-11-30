@@ -1,0 +1,7 @@
+one role's clones in a snapshot list: 1952 lines, 205487 bytes (path prefix of the real layout)
+bundle with 5 full snapshot lists of 7 roles: 68386 lines, 7193146 bytes (with the 2 pre-deploy lists empty: about 3/5, 4.3 MB)
+redaction with synthetic identifiers: replaced hostname, FQDN, other user, home head, IPv4, IPv6, UUID, MAC
+not replaced, caught by leakcheck (so the whole copy is withheld): session id, trigger id, e-mail, root home path
+not replaced and not caught: 32-hex machine / invocation ids
+git index of a fresh clone: unchanged by two later `git status --porcelain`
+region A and C bash: `bash -n` passes with a placeholder SHA; the local override passes `arh config-check` (main profile)
