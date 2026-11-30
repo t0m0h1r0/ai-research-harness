@@ -429,15 +429,34 @@ def _touch(p: str) -> None:
         pass
 
 
+def _run_admin(cfg: dict, dry_run: bool, system_root: str, **kw) -> dict[str, Any]:
+    """管理者の段（arh deploy-admin と同じ 5 段）。試験は全体で差し替える（本物の命令に届かせない）。"""
+    from . import admin as _admin
+    return _admin.run_admin(cfg, dry_run=dry_run, sysx=_admin.Sys(root=system_root), **kw)
+
+
+def _admin_problems(rep: dict) -> list[str]:
+    out = [f"{st['stage']}：{p}" for st in rep.get("stages", []) for p in st.get("problems", [])]
+    return out or list(rep.get("problems") or ["管理者の段が止まった"])
+
+
 def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_run: bool = False,
            claude_home: str = "~/.claude", home: str = "~", run_doctor: bool = True,
            doctor_fn: Callable[..., list] | None = None,
            create_fn: Callable[[Item], None] | None = None, network: bool = True,
            system: bool = False, apply: bool = False, system_root: str = "/",
-           homes_fn: Callable[[], list[str]] | None = None) -> dict[str, Any]:
+           homes_fn: Callable[[], list[str]] | None = None,
+           admin_fn: Callable[..., dict] | None = None, admin_kw: dict | None = None,
+           enable_timer: bool = False) -> dict[str, Any]:
     """単一の入口。段の失敗は DeployError（何も書かずに止まる段は、書く前に止まる）。
-    返す報告の decision が「研究を開始しない」なら、呼び出し側は終了の状態 3 にする。"""
+    返す報告の decision が「研究を開始しない」なら、呼び出し側は終了の状態 3 にする。
+    system では、展開 → 管理者の段（deploy-admin の 5 段）→ 動作の確認（R-DEP-9）→ 開始の条件 の順に 1 回で行う
+    （R-DEP-10 の 1 つの入口。F の判断、PR #55・#37）。前の段が成功した同じ実行の中でだけ、次の段に進む。"""
     create_fn = create_fn or _create     # 呼ぶときに引く（試験は全体で差し替えて、一時の場所の外に書かせない）
+    admin_fn = admin_fn or _run_admin    # 同じく呼ぶときに引く
+    admin_kw = dict(admin_kw or {})
+    if enable_timer and not system:
+        raise DeployError("system", ["--enable-timer は --system と一緒だけ"])
     if system:
         # 本物の計算機への展開（R-DEP-10）：既定は dry-run と同じ表示だけ。変更は --apply の明示だけ（F の条件 #37）
         prefix = system_root
@@ -499,6 +518,14 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
         raise DeployError("inspect", conflicts)
     if dry_run:
         stage("layout", SKIPPED, "dry-run（検査と計画だけ）")
+        if system:
+            if todo:
+                # 展開がまだ無いと、管理者の段の計画（所有・権限・信頼）は正しく出せない：展開の後に計画する
+                for k in ("os-users", "scheduling"):
+                    stage(k, SKIPPED, "dry-run：展開がまだ無いので、管理者の段は展開の後に計画する")
+                report["admin"] = {"dry_run": True, "skipped": "展開の後に計画する（作る物が残っている）"}
+            else:
+                _admin_stage(report, stage, admin_fn(cfg, True, system_root, **admin_kw), dry=True)
         return _finish(report, cfg, checks, dry_run=True)
     # 5 apply（親から順に。plan の順は親が先）
     if not os.path.isdir(prefix):
@@ -538,7 +565,40 @@ def deploy(profile_path: str, local_path: str | None, prefix: str | None, dry_ru
     if not os.path.exists(mark):   # 最後まで終わったときだけ（途中で止まった後の再実行は、記録の無さを衝突にしない）
         _touch(mark)
     stage("layout", DONE, f"作った {len(todo)}、同じ {len(items) - len(todo)}")
-    return _finish(report, cfg, checks)
+    if system:
+        # 管理者の段：展開が成功したこの実行の中でだけ呼ぶ。timer は、ここでは有効にしない（開始の条件の後）
+        arep = admin_fn(cfg, False, system_root, **{**admin_kw, "enable_timer": False})
+        _admin_stage(report, stage, arep, dry=False)
+        if not arep.get("ok"):
+            raise DeployError("admin", _admin_problems(arep))
+    out = _finish(report, cfg, checks)
+    if system and enable_timer:
+        # 開始の条件（R-DEP-6）：動作の確認が全て PASS で、未実装の段が無いときだけ、timer を有効にする
+        if out["ready_to_start"]:
+            arep = admin_fn(cfg, False, system_root, **{**admin_kw, "enable_timer": True})
+            out["timer_enabled"] = bool(arep.get("ok"))
+            if not arep.get("ok"):
+                raise DeployError("admin", _admin_problems(arep))
+        else:
+            out["timer_enabled"] = False
+            out["timer_refused"] = "動作の確認が全て PASS でない、または未実装の段がある（R-DEP-6）：timer を有効にしない"
+    return out
+
+
+def _admin_stage(report: dict, stage: Callable, arep: dict, dry: bool) -> None:
+    """管理者の段の報告を、入口の報告に入れる（os-users と scheduling の段の状態、全体は report["admin"]）。"""
+    report["admin"] = arep
+    by = {st["stage"]: st for st in arep.get("stages", [])}
+    for k in ("os-users", "scheduling"):
+        st = by.get(k)
+        if st is None:
+            stage(k, FAILED_S if not arep.get("ok") else NOT_IMPL, "管理者の段がこの段の前で止まった")
+        elif st["status"] == "failed":
+            stage(k, FAILED_S, "；".join(st.get("problems") or ["止まった"]))
+        elif dry:
+            stage(k, SKIPPED, f"dry-run：計画 {len(st.get('actions') or [])} 件")
+        else:
+            stage(k, DONE, f"操作 {len(st.get('actions') or [])} 件" + (f"、timer {st['timer']}" if st.get("timer") else ""))
 
 
 def _finish(report: dict, cfg: dict, checks: list | None, dry_run: bool = False) -> dict:

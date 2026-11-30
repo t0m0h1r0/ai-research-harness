@@ -161,10 +161,20 @@ def cmd_deploy(a: argparse.Namespace) -> int:
     if a.apply and not a.system:
         print("arh: --apply は --system と一緒だけ", file=sys.stderr)
         return 2
+    if not a.system and (a.enable_timer or a.disable_timer or a.no_lease or a.python != "/usr/bin/python3"
+                         or a.runtime_max != "6h"):
+        print("arh: 管理者の段への引数（--python・--runtime-max・--no-lease・--enable-timer・--disable-timer）は --system と一緒だけ",
+              file=sys.stderr)
+        return 2
+    if a.enable_timer and a.disable_timer:
+        print("arh: --enable-timer と --disable-timer は一緒に使えない", file=sys.stderr)
+        return 2
     try:
         rep = deploy.deploy(a.profile, a.local, os.path.abspath(a.prefix) if a.prefix else None, dry_run=a.dry_run,
                             claude_home=a.claude_home, run_doctor=not a.skip_doctor, network=not a.offline,
-                            system=a.system, apply=a.apply)
+                            system=a.system, apply=a.apply, enable_timer=a.enable_timer,
+                            admin_kw={"python": a.python, "runtime_max": a.runtime_max, "no_lease": a.no_lease,
+                                      "disable_timer": a.disable_timer} if a.system else None)
         code = 0 if rep["ready_to_start"] else 3
     except deploy.DeployError as e:
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": e.step, "problems": e.problems}
@@ -306,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
     dr.add_argument("--json", action="store_true")
     dr.add_argument("--offline", action="store_true", help="GitHub への問い合わせをしない")
     dr.set_defaults(func=cmd_doctor)
-    dp = sub.add_parser("deploy", help="展開（今は --prefix の下だけ。管理者の権限の段は無い）")
+    dp = sub.add_parser("deploy", help="展開（--prefix：試験の展開。--system：本物の計算機に、展開 → 管理者の段 → 動作の確認を 1 回で）")
     dp.add_argument("--profile", required=True)
     dp.add_argument("--local")
     dp.add_argument("--prefix", help="展開先の親（試験用の一時のディレクトリ）")
@@ -317,6 +327,13 @@ def main(argv: list[str] | None = None) -> int:
     dp.add_argument("--skip-doctor", action="store_true", help="前提の検査を省く（試験用）")
     dp.add_argument("--offline", action="store_true", help="GitHub への問い合わせをしない（認証の確認は MISSING）")
     dp.add_argument("--claude-home", default="~/.claude")
+    # --system では管理者の段（deploy-admin と同じ 5 段）も続けて行う：その段への引数
+    dp.add_argument("--python", default="/usr/bin/python3", help="--system：unit の解釈系（既定の系の python を使う）")
+    dp.add_argument("--runtime-max", default="6h", help="--system：役割の 1 回の起動の時間の上限")
+    dp.add_argument("--no-lease", action="store_true", help="--system：判定に --no-lease を渡す（単一のホストの試験だけ）")
+    dp.add_argument("--enable-timer", action="store_true",
+                    help="--system：動作の確認が全て PASS のときだけ、判定の timer を有効にする（R-DEP-6）")
+    dp.add_argument("--disable-timer", action="store_true", help="--system：判定の timer を止める")
     dp.set_defaults(func=cmd_deploy)
     q = sub.add_parser("queue", help="GitHub のキューから、役割ごとに起こすべきかを出す（読み取りだけ・dry-run）")
     q.add_argument("--profile", required=True)
