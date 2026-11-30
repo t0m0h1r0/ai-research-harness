@@ -942,7 +942,7 @@ class GzipTests(BinaryPolicyTests):
         import zlib
         bomb = self.gz(b"a" * (8 << 20))                                 # 8 MiB が数 KiB に縮む
         with mock.patch.object(lk, "GZ_TEXT_MAX", 1 << 20):
-            text, why = lk.gunzip_text(bomb)
+            text, why, _ = lk.gunzip_text(bomb)
         self.assertIsNone(text)
         self.assertIn("上限", why)
         self.assertLess(len(bomb), 64 << 10)
@@ -978,6 +978,67 @@ class GzipTests(BinaryPolicyTests):
                 f.write(data)
             lk.BINARY_ALLOW = set()
             self.assertEqual(lk.scan_files([p], rules()), [lk.Finding("odd.gz", "gz-not-checked")])
+
+    def gz_with(self, body, flags=0, extra=b"", name=b"", comment=b"", hcrc=False):
+        """見出しの欄を自分で組み立てた gzip の 1 つの部分（C の判定 PR #88 の重要の再現）。"""
+        import struct
+        import zlib
+        c = zlib.compressobj(6, zlib.DEFLATED, -15)
+        raw = c.compress(body) + c.flush()
+        head = b"\x1f\x8b\x08" + bytes([flags]) + struct.pack("<I", 0) + b"\x00\xff"
+        if flags & 0x04:
+            head += struct.pack("<H", len(extra)) + extra
+        if flags & 0x08:
+            head += name + b"\0"
+        if flags & 0x10:
+            head += comment + b"\0"
+        if flags & 0x02:
+            head += struct.pack("<H", zlib.crc32(head) & 0xFFFF)
+        return head + raw + struct.pack("<II", zlib.crc32(body), len(body))
+
+    def test_header_fields_are_checked_in_every_member(self):
+        tok = SYN["github-token"].encode()
+        clean = b'{"a": 1}\n'
+        cases = {"fname": dict(flags=0x08, name=tok), "fcomment": dict(flags=0x10, comment=b"note " + tok),
+                 "fextra": dict(flags=0x04, extra=b"XY" + tok), "all-with-hcrc": dict(flags=0x1E, extra=b"ok",
+                                                                                      name=b"run.json", comment=tok)}
+        for label, kw in cases.items():
+            for second in (False, True):
+                with self.subTest(label=label, second_member=second):
+                    data = self.gz_with(clean, **kw)
+                    if second:                                         # 2 つ目以降の部分の見出しも見る
+                        data = self.gz_with(clean) + data
+                    found = lk.scan_binary(data, rules(), "w")
+                    self.assertTrue(any(f.rule == "github-token" and f.where.startswith("w:gz-header-")
+                                        for f in found), found)
+                    self.assertNotIn(lk.GZ_RULE, [f.rule for f in found])
+        # 普通の FNAME（gzip の命令・Python の gzip.open が付ける）は通る
+        self.assertEqual(lk.scan_binary(self.gz_with(clean, flags=0x08, name=b"run.json"), rules(), "w"), [])
+        import gzip
+        import io as _io
+        buf = _io.BytesIO()
+        with gzip.GzipFile(filename="run.json", mode="wb", fileobj=buf, mtime=0) as g:
+            g.write(clean)
+        self.assertEqual(lk.scan_binary(buf.getvalue(), rules(), "w"), [])
+
+    def test_header_field_in_a_member_that_cannot_be_expanded_is_still_checked(self):
+        tok = SYN["github-token"].encode()
+        data = self.gz_with(b"{}\n", flags=0x10, comment=tok)[:-12]       # 途中で切れた
+        rules_found = [f.rule for f in lk.scan_binary(data, rules(), "w")]
+        self.assertIn("github-token", rules_found)
+        self.assertIn(lk.GZ_RULE, rules_found)
+
+    def test_malformed_or_reserved_header_is_not_checked(self):
+        good = self.gz_with(b"{}\n")
+        bad = {"reserved-flag": good[:3] + b"\x20" + good[4:],
+               "name-without-nul": self.gz_with(b"{}\n", flags=0x08, name=b"x")[:11] + b"y" * 3,
+               "extra-too-long": good[:3] + b"\x04" + good[4:10] + b"\xff\xff" + b"ab",
+               "not-deflate": good[:2] + b"\x07" + good[3:]}
+        for label, data in bad.items():
+            with self.subTest(label):
+                self.assertIsNone(lk.gzip_header_fields(data) if label != "name-without-nul" else
+                                  lk.gzip_header_fields(data[:14]))
+                self.assertIn(lk.GZ_RULE, [f.rule for f in lk.scan_binary(data, rules(), "w")])
 
     def test_files_mode_gz(self):
         with tempfile.TemporaryDirectory() as d:
