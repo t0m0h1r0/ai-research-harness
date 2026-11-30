@@ -1,0 +1,6 @@
+1. stop whose wrapper was SIGKILLed, status line: running stopped None False
+2. wait_end (bound 30): 1|TIMEOUT running stopped None False
+3. judge: all expected -> True | nothing observed -> False
+   15-3 with the status of (1) after TIMEOUT -> timeout
+   15-2 'ended failed 127' (the command could not run) -> match
+   keys whose corruption leaves all_match true: []
