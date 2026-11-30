@@ -186,6 +186,23 @@ def cmd_pr_mix(a: argparse.Namespace) -> int:
         return 2
     print(json.dumps(out, ensure_ascii=False, indent=1))
     return 0
+def cmd_gate(a: argparse.Namespace) -> int:
+    """変化が無いときの巡回の省き（#81）。check の終了の状態：0 = 起こす（確認する）／3 = 変化が無い（省いてよい）
+    ／2 = 使い方の誤り。**呼ぶ側は 3 のときだけ省く**（ほかの終了の状態は確認する側に倒す）。"""
+    from . import gate
+    try:
+        if a.gate_cmd == "ack":
+            print(json.dumps(gate.ack(a.state), ensure_ascii=False))
+            return 0
+        sessions = None
+        if a.sessions:
+            sessions = gate.load_sessions(a.sessions, tuple(x for x in a.stopped.split(",") if x))
+        r = gate.check(a.state, a.repo, a.role, gate.duration(a.stale), gate.duration(a.heartbeat), sessions)
+    except gate.GateError as e:
+        print(f"arh: {e}", file=sys.stderr)
+        return 2
+    print(json.dumps(r, ensure_ascii=False, indent=1))
+    return 0 if r["wake"] else 3
 
 
 def cmd_deploy(a: argparse.Namespace) -> int:
@@ -379,6 +396,19 @@ def main(argv: list[str] | None = None) -> int:
     pmp.add_argument("base")
     pmp.add_argument("trial")
     pm.set_defaults(func=cmd_pr_mix)
+    g = sub.add_parser("gate", help="変化が無いときの巡回の省き（GitHub は読むだけ。#81）")
+    gs = g.add_subparsers(dest="gate_cmd", required=True)
+    gc = gs.add_parser("check", help="確認済みの状態と比べる（終了 0 = 起こす、3 = 変化が無い）")
+    gc.add_argument("--state", required=True, help="手元の状態のファイル（公開のリポジトリの外に置く）")
+    gc.add_argument("--repo", action="append", required=True, help="owner/name（複数可）")
+    gc.add_argument("--role", required=True, help="自分の担当（owner:<role> の項目の更新を見る）")
+    gc.add_argument("--stale", default="12h", help="止まっていると見なす更新の古さ（既定 12h）")
+    gc.add_argument("--heartbeat", default="6h", help="変化が無くても確認する間隔（既定 6h）")
+    gc.add_argument("--sessions", help="セッションの名前 → 状態の区分の JSON（任意。ID を入れない）")
+    gc.add_argument("--stopped", default=",".join(("failed", "blocked")), help="止まっている区分（既定 failed,blocked）")
+    ga = gs.add_parser("ack", help="確認が終わった後に、check のときの状態を確認済みにする")
+    ga.add_argument("--state", required=True)
+    g.set_defaults(func=cmd_gate)
     s = sub.add_parser("sessions", help="役割のセッションの状態（読み取りだけ）")
     s.add_argument("--claude-home", default="~/.claude")
     s.add_argument("--roles", help="対象の役割（例 a,c,e）。省略時は見つかった全て")
