@@ -1,0 +1,3 @@
+4x3 both: control 0.003 | split x1.45 0.025 | work x0.7 0.019 | work x0.7 and split x1.3 0.14 | drift -5%/day 0.01
+8x4 both: control 0.008 | split x1.45 0.049 | work x0.7 0.044 | work x0.7 and split x1.3 0.40 | drift -5%/day 0.03
+light PRs (same count, each 0.7 of the usage): 4x3 0.20, 8x4 0.45
