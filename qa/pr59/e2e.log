@@ -1,0 +1,14 @@
+== 1. real admin stage through the entry
+  apply                                            os-users done, scheduling done, verification failed, ready False
+  apply again                                      os-users done, scheduling done, verification failed, ready False
+  dry-run after layout                             os-users skipped, scheduling skipped, verification failed, ready False
+== 2. --enable-timer when the timer is already enabled and the verification does not pass
+  timer_enabled False | timer_refused '実装の段がある（R-DEP-6）：timer を有効にしない'
+  admin report's timer state: enabled | disable called: False
+== 3. the verification items with --offline (no GitHub checks) and with the doctor skipped
+  offline: [('a-versions', 'FAIL'), ('b-auth', 'MISSING')]
+== 4. the command line on the real '/' (read-only here): --system, and --system --enable-timer, without --apply
+  -                  exit 3, dry_run True, admin {'dry_run': True, 'skipped': '展開の後に計画する（作る物が残っている）'}, timer_enabled None
+  ['--enable-timer'] exit 3, dry_run True, admin {'dry_run': True, 'skipped': '展開の後に計画する（作る物が残っている）'}, timer_enabled None
+  created: []
+--- exit 0; real commands reached: 0

@@ -1,0 +1,8 @@
+killed    dry-run admin run as apply                       (--- exit 1; real commands reached: 0)
+killed    verification not required for the timer          (--- exit 1; real commands reached: 0)
+killed    first admin call enables the timer               (--- exit 1; real commands reached: 0)
+killed    admin before the layout is verified              (--- exit 1; real commands reached: 0)
+killed    CLI: --enable-timer with --prefix accepted       (--- exit 1; real commands reached: 0)
+killed    net on _run_admin not installed                  (--- exit 1; real commands reached: 0)
+killed    net on the admin commands not installed          (--- exit 1; real commands reached: 0)
+SURVIVED  control: no change                               (--- exit 0; real commands reached: 0)
