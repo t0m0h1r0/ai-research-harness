@@ -1,0 +1,4 @@
+research_tests: rc 0 in 32 s | 30 passed in 31.96s
+reproduction: rc 0 in 52 s | max rel 4.77e-06
+  output sha256 == expect_sha256: True
+clone clean by the harness's reading: True

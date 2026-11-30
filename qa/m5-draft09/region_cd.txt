@@ -1,0 +1,4 @@
+M5 draft 0.9 (issue 23 comment 7282014823), region C tail + region D on a synthetic work directory (477 KB bundle):
+parts 3, largest region D output 19646 characters, region C tail 3522 characters
+part_sha256, evidence_b64_sha256 and evidence_redacted_sha256 all match after joining; unit names are kept, mail
+addresses replaced; an out-of-range K aborts. `bash -n` passes for regions A, C and D.

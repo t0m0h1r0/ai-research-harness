@@ -1,0 +1,3 @@
+claude_code pin: unpinned | exceptions: ['dependencies.claude_code', 'dependencies.reference_solver'] | unpinned: ['dependencies.claude_code', 'dependencies.reference_solver']
+doctor claude:version -> WARN | 2.1.0（設定の版が未固定）
+item a-versions -> FAIL | Claude Code の版：2.1.0（設定の版が未固定）
