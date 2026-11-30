@@ -43,6 +43,7 @@ FORBIDDEN_TOOLS = ("CronCreate", "CronDelete", "ScheduleWakeup", "RemoteTrigger"
 FORBIDDEN_TOOL_PREFIXES = ("mcp__claude-code-remote__",)
 DENY_SKILLS = ("Skill(loop)", "Skill(schedule)")
 UNKNOWN_REPORT_AFTER = 3     # 不明が続いたら報告する回数（R-ORC-5）
+UNKNOWN_REPEAT_AFTER = 12 * 3600   # 不明の報告の後、続いていればこの間隔で知らせ直す（周期ごとに重ねない）
 LOCK_REPORT_AFTER = 12 * 3600   # 役割の鍵がこれより長く使われ続けたら知らせる（ほかの役割が持ち続ける場合。E の判定 PR #12）
 PENDING_MAX = 4096          # 判定が渡す起動の理由の大きさの上限
 LOCK_WAIT = 1.0             # 本体が役割の鍵を待つ時間（判定が確かめるために一瞬取るのと衝突しないため）
@@ -544,7 +545,7 @@ def record_start(paths: Paths, r: str, invocation: str, now: float,
     kind, rec = read_record(paths, r)
     if kind != "ok":
         raise RecordError("前回の実行の記録が無い・読めない（不明。初期の記録はデプロイが書く）")
-    reason, sig = "manual", ""
+    reason, sig, stale = "manual", "", False
     try:   # 管理者の権限で、判定の利用者の場所の物を読む：リンクをたどらず、通常のファイルの小さい JSON だけ
         fd = os.open(paths.pending(r), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
@@ -554,10 +555,15 @@ def record_start(paths: Paths, r: str, invocation: str, now: float,
             os.close(fd)
         d = json.loads(raw.decode("utf-8")) if 0 < len(raw) <= PENDING_MAX else None
         at = _queue._parse_ts(str(d.get("at") or "")) if isinstance(d, dict) else None
-        # 期限（判定の周期の 2 回分）より古い・時刻の無い理由は使わない：起動に失敗して残った物を、後の手の起動の
-        # 記録に入れない（要約が実際の仕事と合わなくなる。#26）。未来の時刻（時計のずれ）も使わない
-        if isinstance(d, dict) and at is not None and now - ttl <= at <= now + 60:
-            reason, sig = str(d.get("reason", reason))[:1000], str(d.get("signature", ""))[:64]
+        if isinstance(d, dict):
+            # 要約は期限に関わらず使う：要約を落とすと、次の判定が「前回と違う」と読み、同じ仕事を起動し直す（E の判定
+            # PR #51 の Minor 3）。古い要約は、今のキューと違えば「変化あり」に倒れて 1 回多く起こすだけ（安全側）。
+            # 期限（判定の周期の 2 回分）より古い・時刻の無い・未来の依頼は、理由の文だけを使わず、その旨を記録に残す（#26）
+            sig = str(d.get("signature", ""))[:64]
+            if at is not None and now - ttl <= at <= now + 60:
+                reason = str(d.get("reason", reason))[:1000]
+            else:
+                stale = True
     except (OSError, ValueError, UnicodeDecodeError):
         pass
     try:
@@ -578,7 +584,7 @@ def record_start(paths: Paths, r: str, invocation: str, now: float,
                 "end_reason": "interrupted"}
     before = {k: v for k, v in rec.items() if k != "before"}   # 本体が鍵を取れなかったとき（75）に戻す
     new = {"status": "running", "started_at": iso(now), "reason": reason, "signature": sig,
-           "invocation": invocation, "last_run": prev or None,
+           "invocation": invocation, "last_run": prev or None, "pending_stale": stale,
            "anomaly_signature": rec.get("anomaly_signature"), "before": before}
     write_json(paths.role_record(r), new, mode=0o644)
     return new
@@ -799,17 +805,27 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
             p = paths.unknown_count(e["role"])
             n = 0
             if e["wake"] is None:
+                reported = None
                 try:
                     with open(p) as f:
-                        n = int(f.read().strip() or 0)
-                except (OSError, ValueError):
-                    n = 0
+                        d = json.loads(f.read() or "0")
+                    if isinstance(d, dict):    # {"n", "reported"}。前の版は回数だけ
+                        n, reported = int(d.get("n", 0)), d.get("reported")
+                        reported = float(reported) if reported is not None else None
+                    else:
+                        n = int(d)
+                except (OSError, ValueError, TypeError, OverflowError):
+                    n, reported = 0, None
                 n += 1
-                if not dry_run:
-                    write_json(p, n)
-                if n >= UNKNOWN_REPORT_AFTER:
+                # 3 回で 1 回知らせ、その後は 12 時間おき（周期ごとに重ねない。E の判定 PR #51 の Minor 1：
+                # 周期ごとだと 24 時間で 1 役割 200 件を超える）。役割の鍵の長い使用の知らせと同じ間隔
+                due = n >= UNKNOWN_REPORT_AFTER and (reported is None or now - reported >= UNKNOWN_REPEAT_AFTER)
+                if due:
                     notes.append({"role": e["role"], "problem": f"不明が {n} 回続いた（{e['reason_kind']}）",
                                   "notify": cfg["dispatch"].get("anomaly_role")})
+                    reported = now
+                if not dry_run:
+                    write_json(p, {"n": n, "reported": reported})
             elif os.path.exists(p) and not dry_run:
                 os.unlink(p)
         # 役割の鍵が長く使われ続けている（ほかの役割が読み取りで開いて持ち続けると、不明でなく動作中になる）
@@ -848,7 +864,9 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                 # 答え合わせできていなければ回数を足す（できていれば上で消してある）
                 h = sessions.get(r, {}).get("handoff")
                 attempts = (h["attempts"] if h and not h["started"] else 0) + 1
-                write_json(paths.launch(r), {"at": iso(now), "attempts": attempts, "reported": None}, mode=0o644)
+                # 答え合わせできないまま頼み直すときは、知らせの印を持ち越す（1 時間ごとに知らせ直さない。E の判定 PR #51 の Minor 1）
+                carried = h["reported"] if h and not h["started"] else None
+                write_json(paths.launch(r), {"at": iso(now), "attempts": attempts, "reported": carried}, mode=0o644)
                 write_json(paths.pending(r), {"reason": f"{e['reason_kind']}：{e['reason']}",
                                               "signature": e["signature"], "at": iso(now)}, mode=0o644)
                 p = run(["systemctl", "start", "--no-block", f"arh-role@{r}.service"], capture_output=True, text=True)
