@@ -81,6 +81,8 @@ class UsageTests(unittest.TestCase):
         self.assertEqual(a1["est_compactions"], 1)
         self.assertEqual(a1["tools_by_name"], {"Bash": 2, "Read": 2})
         self.assertEqual(a1["context_tokens_per_response"], (2000 + 20 + 4) // 2)
+        self.assertEqual(a1["models"], {"claude-x": 2})            # 同じ条件の確かめ（応答ごとのモデル・版。E の判定 PR #72）
+        self.assertEqual(a1["cc_versions"], {"other": 2})
         a2 = out["roles"]["a"][d2]
         self.assertEqual(a2["est_turns_cross_session"], 1)
         self.assertEqual(a2["est_big_cache_writes"], 1)

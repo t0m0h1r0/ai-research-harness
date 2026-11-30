@@ -97,6 +97,8 @@ def summarize_file(path: str, role_map: list[tuple[str, str]], since: str | None
     reads: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     issues: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     tool_names: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
+    models: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)    # 同じ条件の確かめ（T2）
+    versions: dict[str, collections.Counter] = collections.defaultdict(collections.Counter)
     seen_tools: set[str] = set()
     limit_open: float | None = None
     limit_seen: set[tuple[str, str]] = set()
@@ -168,6 +170,10 @@ def summarize_file(path: str, role_map: list[tuple[str, str]], since: str | None
         out = int(u.get("output_tokens") or 0)
         if prev is None:
             seen_ids.add(mid)
+            mm_ = m.get("model")
+            models[d][mm_ if isinstance(mm_, str) and re.match(r"^claude-[\w.-]+$", mm_) else "other"] += 1
+            vv = o.get("version")
+            versions[d][vv if isinstance(vv, str) and re.match(r"^\d+\.\d+\.\d+$", vv) else "other"] += 1
             msgs[mid] = {"day": d, "in": int(u.get("input_tokens") or 0), "out": out,
                          "cr": int(u.get("cache_read_input_tokens") or 0),
                          "cw": int(u.get("cache_creation_input_tokens") or 0),
@@ -211,6 +217,8 @@ def summarize_file(path: str, role_map: list[tuple[str, str]], since: str | None
         days[d]["est_repeated_reads"] = sum(n - 1 for n in reads[d].values() if n > 1)
         days[d]["est_repeated_issue_reads"] = sum(n - 1 for n in issues[d].values() if n > 1)
         days[d]["tools_by_name"] = dict(tool_names[d].most_common(8))
+        days[d]["models"] = dict(models[d])
+        days[d]["cc_versions"] = dict(versions[d])
     role = role_of_title(titles.most_common(1)[0][0] if titles else None, role_map)
     return role, {d: dict(v) for d, v in days.items()}, bad[0]
 
@@ -261,8 +269,8 @@ def summarize(projects_dir: str, role_map: list[tuple[str, str]], since: str | N
         for d, v in days.items():
             cur = agg[role].setdefault(d, collections.defaultdict(int))
             for k, x in v.items():
-                if k == "tools_by_name":
-                    tb = cur.setdefault("tools_by_name", collections.Counter())
+                if k in ("tools_by_name", "models", "cc_versions"):
+                    tb = cur.setdefault(k, collections.Counter())
                     tb.update(x)
                 else:
                     cur[k] += x
@@ -273,6 +281,8 @@ def summarize(projects_dir: str, role_map: list[tuple[str, str]], since: str | N
         for d in sorted(agg[role]):
             v = dict(agg[role][d])
             v["tools_by_name"] = dict(collections.Counter(v.get("tools_by_name", {})).most_common(8))
+            for k in ("models", "cc_versions"):
+                v[k] = dict(v.get(k, {}))
             tot_in = v.get("input_tokens", 0) + v.get("cache_read_tokens", 0) + v.get("cache_write_tokens", 0)
             v["est_cache_read_ratio"] = round(v.get("cache_read_tokens", 0) / tot_in, 3) if tot_in else None
             # 応答 1 回あたりの入力の側の大きさ（記録の数から割り出す値。キャッシュの読みを含む：毎回の文脈の全体）
