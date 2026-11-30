@@ -7,8 +7,10 @@
 逆で、ここで怖いのは変化の見落とし（確認を省いたせいで、判断が遅れる）。省けるのは、変化が無いと確かめられたときだけ。
 
   check：今の状態（スナップショット）を作り、確認済みの状態（ack）と比べる。違えば wake。今の状態を「保留」に書く。
-  ack  ：確認が終わった後に流す。**check のときの保留**を確認済みにする（ack の時点の状態ではない：確認の途中に
-         ほかの担当が変えた物を、確かめずに確認済みにしない）。確認が失敗して ack しなければ、次の check でもまた起こす。
+  ack  ：確認が終わった後に、確認を始めた check の出力の pending_id を付けて流す。**その check のときの保留**を
+         確認済みにする（ack の時点の状態ではない：確認の途中にほかの担当が変えた物を、確かめずに確認済みにしない）。
+         番号が違う（途中に別の check が流れた）・保留が無い（読めなかった回・誤りで終わった回）なら誤り。
+         check は最初に前の保留を消すので、確認が失敗して ack しなければ、次の check でもまた起こす。
 
 スナップショット（リポジトリごと。本文・題名・コメントは読まない）
   items   開いている Issue・PR の番号・種類・全てのラベル（担当・状態・判定の札 needs:* の付け替えを拾う）
@@ -25,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import subprocess
 import tempfile
 import time
@@ -196,12 +199,19 @@ def _write_state(path: str, d: dict) -> None:
 
 def check(state_path: str, repos: list[str], role: str, stale_s: float, heartbeat_s: float,
           sessions: list[str] | None = None, now: float | None = None,
-          run: Callable[..., Any] | None = None) -> dict:
-    """{"wake": bool, "reasons": [...], "changed": {部分: [項目]}}。保留を書く（読めないリポジトリがあれば書かない）。"""
+          run: Callable[..., Any] | None = None, sessions_path: str | None = None,
+          stopped: tuple[str, ...] = DEFAULT_STOPPED) -> dict:
+    """{"wake": bool, "reasons": [...], "changed": {部分: [項目]}, "pending_id": 番号 or None}。
+    **最初に前の保留を消す**（読めない回・途中で誤りになった回の後に、確認していない古い保留を ack させない。
+    C の判定 PR #82 の重要）。読めた回だけ、新しい保留を番号つきで書く（ack はその番号を求める）。"""
     now = time.time() if now is None else now
     if not repos or not all(_SLUG.match(r) for r in repos):
         raise GateError("リポジトリは owner/name の形で 1 つ以上")
     st = _load_state(state_path)
+    if st and st.get("pending") is not None:
+        _write_state(state_path, {"version": VERSION, "acked": st.get("acked"), "pending": None})
+    if sessions_path is not None:                               # 前の保留を消した後に読む（表が読めなくても古い保留は残らない）
+        sessions = load_sessions(sessions_path, stopped)
     snap, unread = snapshot(repos, role, now, stale_s, sessions, run)
     reasons: list[str] = []
     changed: dict[str, list[str]] = {}
@@ -222,16 +232,22 @@ def check(state_path: str, repos: list[str], role: str, stale_s: float, heartbea
                "sessions": acked["snap"].get("sessions")}
         changed = diff(old, {"repos": known, "sessions": snap["sessions"]})
         reasons += [f"changed:{p}" for p in PARTS if p in changed]
+    pid = None
     if not unread:                                              # 読めた全体だけを保留にする（ack で確認済みになる）
-        _write_state(state_path, {"version": VERSION, "acked": acked, "pending": {"at": now, "snap": snap}})
+        pid = secrets.token_hex(8)
+        _write_state(state_path, {"version": VERSION, "acked": acked, "pending": {"at": now, "snap": snap, "id": pid}})
     return {"wake": bool(reasons), "reasons": reasons, "changed": changed,
-            "unread": unread, "pending": not unread}
+            "unread": unread, "pending": not unread, "pending_id": pid}
 
 
-def ack(state_path: str) -> dict:
-    """check のときの保留を確認済みにする。保留が無ければ何もしない（誤り）。"""
+def ack(state_path: str, pending_id: str) -> dict:
+    """check のときの保留を確認済みにする。**番号は、確認を始めた check の出力の pending_id**：確認の途中に別の
+    check が流れて保留が置き換わっていれば、誤りにする（確認していない変化を確認済みにしない。C の軽微・E の Minor 1、
+    PR #82）。保留が無ければ誤り。"""
     st = _load_state(state_path)
     if not st or st.get("pending") is None:
         raise GateError("保留が無い（check の後に流す。check がリポジトリを読めなかった回は ack できない）")
+    if st["pending"].get("id") != pending_id:
+        raise GateError("保留の番号が違う（確認の途中に別の check が流れた。確認済みにしない：もう一度 check から）")
     _write_state(state_path, {"version": VERSION, "acked": st["pending"], "pending": None})
     return {"acked_at": st["pending"]["at"]}

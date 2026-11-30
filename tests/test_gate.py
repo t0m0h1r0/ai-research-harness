@@ -83,8 +83,12 @@ class Base(unittest.TestCase):
         self.state = os.path.join(self.tmp.name, "gate-f.json")
         self.gh = FakeGh(base())
 
-    def check(self, now=NOW, sessions=None, repos=(A, B), heartbeat=6 * H):
-        return gate.check(self.state, list(repos), "f", 12 * H, heartbeat, sessions, now=now, run=self.gh)
+    def check(self, now=NOW, sessions=None, repos=(A, B), heartbeat=6 * H, **kw):
+        self.last = gate.check(self.state, list(repos), "f", 12 * H, heartbeat, sessions, now=now, run=self.gh, **kw)
+        return self.last
+
+    def ack(self):
+        return gate.ack(self.state, self.last["pending_id"])
 
     def read(self):
         with open(self.state, encoding="utf-8") as f:
@@ -93,7 +97,7 @@ class Base(unittest.TestCase):
     def settled(self, now=NOW, sessions=None):
         """確認が済んだ状態にする（check → ack）。"""
         self.check(now, sessions)
-        gate.ack(self.state)
+        self.ack()
 
 
 
@@ -101,7 +105,7 @@ class GateTests(Base):
     def test_first_run_wakes_then_no_change_does_not(self):
         r = self.check()
         self.assertEqual((r["wake"], r["reasons"]), (True, ["first-run"]))
-        gate.ack(self.state)
+        self.ack()
         r = self.check(NOW + 60)
         self.assertEqual((r["wake"], r["reasons"], r["changed"]), (False, [], {}))
 
@@ -146,12 +150,12 @@ class GateTests(Base):
     def test_stale_crossing_wakes_once(self):
         hb = 48 * H                                                 # heartbeat と分けて見る
         self.check(heartbeat=hb)
-        gate.ack(self.state)
+        self.ack()
         self.assertFalse(self.check(NOW + 11.9 * H, heartbeat=hb)["wake"])        # まだ止まっていない
         r = self.check(NOW + 12.1 * H, heartbeat=hb)                             # 更新から 12 時間を超えた
         self.assertEqual(r["reasons"], ["changed:stale"])
         self.assertEqual(r["changed"]["stale"], [f"{A}#1", f"{A}#2", f"{A}#3"])  # backlog（B#9）は数えない
-        gate.ack(self.state)
+        self.ack()
         self.assertFalse(self.check(NOW + 13 * H, heartbeat=hb)["wake"])          # 止まったままは繰り返さない
 
     def test_unreadable_time_counts_as_stale(self):
@@ -179,11 +183,52 @@ class GateTests(Base):
         self.gh.data[A]["pulls"][0]["sha"] = "d" * 40
         self.check(NOW + 60)
         self.gh.data[A]["issues"][1]["labels"] = ["owner:f", "status:decision"]   # 確認の途中の変化
-        gate.ack(self.state)
+        self.ack()
         r = self.check(NOW + 120)
         self.assertTrue(r["wake"])
         self.assertEqual(r["changed"]["items"], [f"{A}#2"])
         self.assertNotIn("heads", r["changed"])                     # 確認した push は繰り返さない
+
+    def test_old_pending_is_not_acked_after_an_unread_check(self):
+        # 起こした回の確認が失敗 → 次の回は読めない → ack しても、前の保留を確認済みにしない（C の重要、PR #82）
+        self.settled()
+        self.gh.data[A]["issues"][2]["labels"][0] = "owner:f"
+        first = self.check(NOW + 60)
+        self.assertTrue(first["wake"])                              # 確認が失敗して ack しない
+        self.gh.fail = {(A, "issues"): "exit"}
+        self.assertFalse(self.check(NOW + 120)["pending"])
+        with self.assertRaises(gate.GateError):
+            gate.ack(self.state, first["pending_id"])               # 古い保留は消えている
+        self.gh.fail = {}
+        r = self.check(NOW + 180)
+        self.assertTrue(r["wake"])                                  # 確認していない変化をまだ起こす
+        self.assertIn(f"{A}#3", r["changed"]["items"])
+
+    def test_old_pending_is_not_acked_after_a_check_that_failed(self):
+        # セッションの表が読めず誤りで終わった check の後も、前の保留は残らない
+        self.settled()
+        self.gh.data[A]["pulls"][0]["sha"] = "e" * 40
+        first = self.check(NOW + 60)
+        with self.assertRaises((OSError, ValueError, gate.GateError)):
+            self.check(NOW + 120, sessions_path=os.path.join(self.tmp.name, "missing.json"))
+        with self.assertRaises(gate.GateError):
+            gate.ack(self.state, first["pending_id"])
+        self.assertTrue(self.check(NOW + 180)["wake"])
+
+    def test_ack_needs_the_pending_id_of_the_check_it_confirms(self):
+        # 確認の途中に別の check が流れたら、最初の check の番号の ack は誤り（C の軽微・E の Minor 1、PR #82）
+        self.settled()
+        self.gh.data[A]["pulls"][0]["sha"] = "f" * 40
+        first = self.check(NOW + 60)
+        self.gh.data[A]["issues"][1]["labels"] = ["owner:f", "status:decision"]   # 2 回目だけが見る変化
+        second = self.check(NOW + 90)
+        self.assertNotEqual(first["pending_id"], second["pending_id"])
+        with self.assertRaises(gate.GateError) as cm:
+            gate.ack(self.state, first["pending_id"])
+        self.assertIn("番号が違う", str(cm.exception))
+        r = self.check(NOW + 120)
+        self.assertTrue(r["wake"])                                  # どちらも確認済みにならない
+        self.assertIn(f"{A}#2", r["changed"]["heads"])
 
     def test_unread_wakes_and_writes_no_pending(self):
         self.settled()
@@ -213,14 +258,15 @@ class GateTests(Base):
 
     def test_ack_needs_pending(self):
         with self.assertRaises(gate.GateError):
-            gate.ack(self.state)                                    # check の前
+            gate.ack(self.state, "0" * 16)                          # check の前
         self.settled()
         with self.assertRaises(gate.GateError):
-            gate.ack(self.state)                                    # 2 回目（保留は使った）
+            gate.ack(self.state, self.last["pending_id"])           # 2 回目（保留は使った）
         self.gh.fail = {(B, "issues"): "exit"}
-        self.check(NOW + 60)
+        r = self.check(NOW + 60)
+        self.assertIsNone(r["pending_id"])
         with self.assertRaises(gate.GateError):
-            gate.ack(self.state)                                    # 読めなかった回
+            gate.ack(self.state, "0" * 16)                          # 読めなかった回
 
     def test_invalid_state_wakes(self):
         for text in ("{not json", json.dumps({"version": 99}), json.dumps([1]),
@@ -230,7 +276,7 @@ class GateTests(Base):
                     f.write(text)
                 r = self.check()
                 self.assertEqual(r["reasons"], ["state-invalid"])
-                gate.ack(self.state)                                # 壊れた物は、読めた状態で置き直す
+                self.ack()                                # 壊れた物は、読めた状態で置き直す
                 self.assertFalse(self.check(NOW + 60)["wake"])
 
     def test_repo_set_change_wakes(self):
@@ -244,7 +290,7 @@ class GateTests(Base):
         self.assertFalse(self.check(NOW + 60, sessions=[])["wake"])
         r = self.check(NOW + 60, sessions=["e"])
         self.assertEqual(r["changed"], {"sessions": ["e"]})
-        gate.ack(self.state)
+        self.ack()
         self.assertFalse(self.check(NOW + 120, sessions=["e"])["wake"])          # 止まったままは繰り返さない
         self.assertFalse(self.check(NOW + 120, sessions=None)["wake"])           # 表を渡さない回は比べない
 
@@ -281,11 +327,16 @@ class CliTests(Base):
         args = ["check", "--state", self.state, "--repo", A, "--repo", B, "--role", "f"]
         rc, out = self.cli(*args)
         self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(out)["reasons"], ["first-run"])
-        self.assertEqual(self.cli("ack", "--state", self.state)[0], 0)
-        self.assertEqual(self.cli(*args)[0], 3)                    # 変化が無い：省いてよい
-        self.assertEqual(self.cli("ack", "--state", self.state)[0], 0)
-        self.assertEqual(self.cli("ack", "--state", self.state)[0], 2)   # 保留が無い
+        o = json.loads(out)
+        self.assertEqual(o["reasons"], ["first-run"])
+        self.assertEqual(self.cli("ack", "--state", self.state, "--pending", "0" * 16)[0], 2)   # 番号が違う
+        self.assertEqual(self.cli("ack", "--state", self.state, "--pending", o["pending_id"])[0], 0)
+        rc, out = self.cli(*args)
+        self.assertEqual(rc, 3)                                    # 変化が無い：省いてよい
+        pid = json.loads(out)["pending_id"]
+        self.assertEqual(self.cli("ack", "--state", self.state, "--pending", pid)[0], 0)
+        self.assertEqual(self.cli("ack", "--state", self.state, "--pending", pid)[0], 2)   # 保留が無い
+        self.assertNotEqual(self.cli(*args, "--sessions", os.path.join(self.tmp.name, "none.json"))[0], 3)
         self.assertEqual(self.cli(*args, "--stale", "12x")[0], 2)
         self.assertEqual(self.cli("check", "--state", self.state, "--repo", "bad", "--role", "f")[0], 2)
 
@@ -294,8 +345,8 @@ class CliTests(Base):
         with open(p, "w", encoding="utf-8") as f:
             json.dump({"e": "failed"}, f)
         args = ["check", "--state", self.state, "--repo", A, "--role", "f", "--sessions", p]
-        self.cli(*args)
-        self.cli("ack", "--state", self.state)
+        pid = json.loads(self.cli(*args)[1])["pending_id"]
+        self.cli("ack", "--state", self.state, "--pending", pid)
         self.assertEqual(self.cli(*args)[0], 3)
         with open(p, "w", encoding="utf-8") as f:
             json.dump({"e": "failed", "c": "blocked"}, f)

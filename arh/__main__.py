@@ -192,12 +192,10 @@ def cmd_gate(a: argparse.Namespace) -> int:
     from . import gate
     try:
         if a.gate_cmd == "ack":
-            print(json.dumps(gate.ack(a.state), ensure_ascii=False))
+            print(json.dumps(gate.ack(a.state, a.pending), ensure_ascii=False))
             return 0
-        sessions = None
-        if a.sessions:
-            sessions = gate.load_sessions(a.sessions, tuple(x for x in a.stopped.split(",") if x))
-        r = gate.check(a.state, a.repo, a.role, gate.duration(a.stale), gate.duration(a.heartbeat), sessions)
+        r = gate.check(a.state, a.repo, a.role, gate.duration(a.stale), gate.duration(a.heartbeat),
+                       sessions_path=a.sessions, stopped=tuple(x for x in a.stopped.split(",") if x))
     except gate.GateError as e:
         print(f"arh: {e}", file=sys.stderr)
         return 2
@@ -408,6 +406,7 @@ def main(argv: list[str] | None = None) -> int:
     gc.add_argument("--stopped", default=",".join(("failed", "blocked")), help="止まっている区分（既定 failed,blocked）")
     ga = gs.add_parser("ack", help="確認が終わった後に、check のときの状態を確認済みにする")
     ga.add_argument("--state", required=True)
+    ga.add_argument("--pending", required=True, help="確認を始めた check の出力の pending_id")
     g.set_defaults(func=cmd_gate)
     s = sub.add_parser("sessions", help="役割のセッションの状態（読み取りだけ）")
     s.add_argument("--claude-home", default="~/.claude")
