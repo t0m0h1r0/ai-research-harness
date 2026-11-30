@@ -1,0 +1,14 @@
+   own tree, all root-owned (control)                                       trust done
+   <prefix>/lib every user can write (rename the library; add pythonXY.zip) trust failed
+   a directory link in the library to a place holding a writable module     trust failed
+   a writable <prefix>/lib/pythonXY.zip (first on sys.path)                 trust failed
+   a two-step link in the library whose middle link is in a writable place (C) trust failed
+== more link shapes
+   a target written through a writable directory with '..' (C 1)            trust done
+   a middle link in a writable directory under site-packages (C 2)          trust done
+   link inside the library -> link inside -> writable hop outside           trust failed
+   a directory link placed in a writable directory                          trust failed
+   two safe hops to a writable file                                         trust failed
+--- exit 0; real commands reached: 0
+default interpreter's library, real root ids: []
+--- exit 0; real commands reached: 0
