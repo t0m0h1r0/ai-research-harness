@@ -1,0 +1,10 @@
+----------------------------------------------------------------------
+Ran 3 tests in 0.436s
+
+OK
+
+24 h, unit never starts: systemctl start 26 times, notifications for the role 238
+
+start in the same second as the request: confirmed = True
+
+unit starts 20 min after the request: reason='manual' signature='' (the request's work is lost from the record)

@@ -1,0 +1,7 @@
+SURVIVED          a start in the same second not counted
+killed            start request written after systemctl start
+killed            attempts of a confirmed request carried on
+SURVIVED          unparsable time in the launch file read as 1 attempt
+killed            handoff removed even in dry-run
+killed            pending without time accepted
+SURVIVED          control: no change
