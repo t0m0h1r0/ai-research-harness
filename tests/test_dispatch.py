@@ -174,6 +174,30 @@ class DispatchTests(Env):
         rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")), now=NOW + 1200)
         self.assertFalse(any(n["role"] == "a" and "不明が" in n["problem"] for n in rep["notifications"]))
 
+    def test_alternating_causes_are_each_reported_once_per_12_hours(self):
+        # 原因が周ごとに入れ替わっても、同じ原因は 12 時間に 1 回（E の判定 PR #58 の Minor 1：24 時間で 286 件だった）
+        notes = 0
+        for k in range(288):
+            if k % 2:
+                dp.write_json(self.paths.hold("a"), {"problems": ["x"]})
+                rd = reads(it(1, "owner:a", "status:ready"))
+            else:
+                if os.path.exists(self.paths.hold("a")):
+                    os.unlink(self.paths.hold("a"))
+                rd = reads(ok=False)
+            rep = self.run_dispatch(rd, now=NOW + 300 * k)
+            notes += sum(n["role"] == "a" and "不明が" in n["problem"] for n in rep["notifications"])
+        self.assertEqual(notes, 4)                                    # 2 つの原因 × （初回と 12 時間後）
+
+    def test_cause_detail_distinguishes_session_unknowns(self):
+        # 判定の種類が同じ session-unknown でも、保留と受け渡しは別の原因として知らせ直す（C の判定 PR #58 の軽微）
+        dp.write_json(self.paths.unknown_count("a"), {"n": 5, "seen": {"session-unknown/handoff": NOW}})
+        dp.write_json(self.paths.hold("a"), {"problems": ["x"]})
+        rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")), now=NOW + 300)
+        probs = [n["problem"] for n in rep["notifications"] if n["role"] == "a" and "不明が" in n["problem"]]
+        self.assertEqual(len(probs), 1)
+        self.assertIn("/hold", probs[0])
+
     def test_unknown_count_old_format_is_read(self):
         dp.write_json(self.paths.unknown_count("a"), 2)               # 前の版の形（回数だけ）
         rep = self.run_dispatch(reads(ok=False))
@@ -488,7 +512,7 @@ class EReviewTests(Env):
         dp.write_json(self.paths.role_record("b"), {"status": "running", "started_at": "2026-01-10T11:00:00Z",
                                                     "last_run": {"consecutive_failures": "x"}})
         st, sess = dp.build_state(self.paths, sorted(self.c["roles"]), now=NOW)
-        self.assertEqual(sess["b"], {"state": "unknown"})
+        self.assertEqual(sess["b"], {"state": "unknown", "cause": "broken-record"})
         self.assertEqual(sess["a"], {"state": "idle"})
         rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")))
         self.assertEqual([x["role"] for x in rep["launched"]], ["a"])
@@ -587,7 +611,7 @@ class RemainderTests(Env):
         dp.write_json(self.paths.role_record("b"), {"status": "running", "started_at": "2026-01-10T11:00:00Z",
                                                     "last_run": {"consecutive_failures": float("inf")}})
         st, sess = dp.build_state(self.paths, sorted(self.c["roles"]), now=NOW)
-        self.assertEqual(sess["b"], {"state": "unknown"})
+        self.assertEqual(sess["b"], {"state": "unknown", "cause": "broken-record"})
         self.assertEqual(sess["a"], {"state": "idle"})
         dp.write_json(self.paths.role_record("c"), {"status": "running", "invocation": "0123abcd",
                                                     "last_run": {"consecutive_failures": float("inf")}})
@@ -684,7 +708,7 @@ class LockProbeTests(Env):
             self.assertEqual(self.record("a")["busy_count"], k + 1)
         self.assertEqual({k: v for k, v in self.record("a").items() if k not in ("busy_count", "busy_at")}, before)
         st, sess = dp.build_state(self.paths, ["a"], now=NOW)
-        self.assertEqual(sess["a"], {"state": "unknown"})       # 見えない保持がある：起こさない（3 周で報告）
+        self.assertEqual(sess["a"], {"state": "unknown", "cause": "busy"})       # 見えない保持がある：起こさない（3 周で報告）
         dp.record_start(self.paths, "a", "0123abcd", NOW)        # 通常の終わりで数え直す
         lines = [json.dumps({"type": "system", "subtype": "init", "model": "claude-opus-5-5", "tools": [],
                              "mcp_servers": []}),
@@ -821,6 +845,42 @@ class SystemdLauncherTests(Env):
                 times.append(k)
         self.assertEqual(len(times), 2, times)                         # 不明の 3 回目と、その 12 時間後
         self.assertEqual(times[1] - times[0], 12 * 12)
+
+    def test_empty_queue_drops_unconfirmed_handoff_only_after_an_hour(self):
+        # 仕事が無いまま 1 時間たてば、答え合わせできない頼みの記録を消す（E の判定 PR #58 の Minor 2）。
+        # 1 周だけ空の周では消さない（E の判定 PR #60 の Major 1）
+        self.cycle(0)
+        self.cycle(1)                                                  # attempt 2（まだ不明でない）
+
+        def empty(t):
+            seen = []
+            dp.dispatch(self.c, self.paths, "/cfg", reads(), t, launcher="systemd", no_lease=True,
+                        run=systemctl({}, seen), proc_root=self.fake_proc)
+        empty(NOW + 600)
+        self.assertTrue(os.path.exists(self.paths.launch("a")))       # 1 周だけ空：残す
+        rep, _ = self.cycle(3)
+        self.assertEqual(rep["launched"][0]["attempt"], 3)             # 数え続ける
+        empty(NOW + 900 + dp.HANDOFF_RETRY_AFTER)                      # 最後の頼みから 1 時間、仕事が無い
+        self.assertFalse(os.path.exists(self.paths.launch("a")))
+        self.assertFalse(os.path.exists(self.paths.unknown_count("a")))
+
+    def test_unit_that_never_starts_is_found_while_work_comes_and_goes(self):
+        # 仕事が 2・3 周に 1 回空になっても、起動しない unit を 3 回で不明にして知らせる（E の判定 PR #60 の Major 1）
+        for every in (2, 3):
+            with self.subTest(every=every):
+                for p in (self.paths.launch("a"), self.paths.unknown_count("a")):
+                    if os.path.exists(p):
+                        os.unlink(p)
+                starts = notes = 0
+                for k in range(288):
+                    rd = reads() if k % every == every - 1 else reads(it(1, "owner:a", "status:ready"))
+                    seen = []
+                    rep = dp.dispatch(self.c, self.paths, "/cfg", rd, NOW + 300 * k, launcher="systemd",
+                                      no_lease=True, run=systemctl({}, seen), proc_root=self.fake_proc)
+                    starts += sum(1 for x in seen if x[1] == "start")
+                    notes += sum("開始の記録が書かれない" in n["problem"] for n in rep["notifications"])
+                self.assertLessEqual(starts, 30)                       # main と同じ程度（3 回 + 1 時間ごとの頼み直し）
+                self.assertGreaterEqual(notes, 1)
 
     def test_failed_systemctl_start_is_counted(self):
         for k in range(3):
