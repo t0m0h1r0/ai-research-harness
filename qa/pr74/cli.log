@@ -1,0 +1,8 @@
+--apply, doctor on (fails here)                      exit 1 step apply     report timer {'ok': True, 'state': 'disabled', 'active': 'inactive'} | fake timer disabled calls 7
+--apply --skip-doctor (write fails: read-only /)     exit 1 step apply     report timer {'ok': True, 'state': 'disabled', 'active': 'inactive'} | fake timer disabled calls 6
+--apply, disable fails                               exit 1 step timer     report timer {'ok': False, 'state': 'enabled', 'active': 'active'} | fake timer enabled  calls 3
+without --apply (dry-run)                            exit 3 step None      report timer {'ok': None, 'state': None, 'active': None} | fake timer enabled  calls 0
+--apply --dry-run                                    exit 3 step None      report timer {'ok': None, 'state': None, 'active': None} | fake timer enabled  calls 0
+--apply --local <missing file>                       exit 1 step io        report timer {'ok': True, 'state': 'disabled', 'active': 'inactive'} | fake timer disabled calls 6
+--apply, disable hangs                               does not return within 20s (timer enabled)
+--- exit 0; real commands reached: 0

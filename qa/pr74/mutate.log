@@ -1,0 +1,12 @@
+no-op control                        pass (SURVIVED)
+pre-stop on dry-run too              fail (killed)
+pre-stop failure ignored             fail (killed)
+interrupt: re-raised without stop    fail (killed)
+SIGTERM handler not restored         fail (killed)
+handler also on dry-run              pass (SURVIVED)
+no default timeout in Sys.call       fail (killed)
+stop_timer: timeout not caught       fail (killed)
+ask: timeout not caught              fail (killed)
+job: timeout not caught              fail (killed)
+dispatch: timeout not caught         fail (killed)
+--- exit 0; real commands reached: 0

@@ -1,0 +1,8 @@
+--skip-doctor (write fails)                              exit 1    step apply     | fake timer disabled calls 6 | 0 s | report timer True, timer_pre None | stderr says timer: False
+pre-stop fails (disable exits 1)                         exit 1    step timer     | fake timer enabled  calls 3 | 0 s | report timer False, timer_pre None | stderr says timer: False
+SIGTERM during the pre-stop                              exit 143  step None      | fake timer enabled  calls 1 | 1 s | report timer None, timer_pre None | stderr says timer: False
+SIGINT during the preflight (doctor on)                  exit -2   step None      | fake timer disabled calls 7 | 1 s | report timer None, timer_pre None | stderr says timer: True
+SIGTERM during the preflight (doctor on)                 exit 143  step None      | fake timer disabled calls 7 | 1 s | report timer None, timer_pre None | stderr says timer: False
+SIGHUP during the preflight (doctor on)                  exit -1   step None      | fake timer disabled calls 4 | 1 s | report timer None, timer_pre None | stderr says timer: False
+disable hangs                                            exit 1    step timer     | fake timer enabled  calls 3 | 120 s | report timer False, timer_pre None | stderr says timer: False
+--- exit 0; real commands reached: 0
