@@ -10,9 +10,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import os
 import pwd
+import re
 import shutil
 import signal
 import stat
@@ -71,11 +73,16 @@ class Paths:
         return [] if h is None else [os.path.join(h, ".claude", ".credentials.json"),
                                      os.path.join(h, ".config", "arh", "claude.env")]
 
-    def clone(self, cfg: dict, r: str, repo: str) -> str | None:       # noqa: ARG002（G-14 で決める）
-        return None
+    def clone(self, cfg: dict, r: str, repo: str) -> str | None:
+        """repositories の段（G-14）が取得する場所。取得しない設定（clone = false）なら None。"""
+        from . import repos as _repos
+        return _repos.clone_dir(cfg, r, repo) if cfg["repositories"].get(repo, {}).get("clone") else None
 
-    def python(self, cfg: dict, r: str) -> str | None:                 # noqa: ARG002（G-14 で決める）
-        return None
+    def python(self, cfg: dict, r: str) -> str | None:
+        """dependencies の段（G-14）が作る役割の環境の解釈系。"""
+        from . import repos as _repos
+        rt = cfg["runtimes"][cfg["roles"][r]["runtime"]]
+        return os.path.join(_repos.venv_dir(cfg, r), "bin", "python") if rt["kind"] == "venv" else None
 
 
 def role_env(r: str, home: str | None) -> dict[str, str]:
@@ -148,6 +155,30 @@ class Runner:
     home: Callable[[str], str | None] = role_home
     locks: str | None = None                   # <state>/locks（役割の鍵 role-<r> を、動かす間ずっと持つ）
 
+    def __post_init__(self):
+        self._held: set[str] = set()
+
+    @contextlib.contextmanager
+    def holding(self, r: str):
+        """役割の鍵を 1 回取って、この中の全ての as_role の間持つ（段の全体を、役割の unit・attach と重ねない。
+        C の判定 PR #75 の重要 1）。取れなければ RoleBusy、鍵が無ければ RoleLockMissing。"""
+        if r in self._held:
+            yield
+            return
+        if self.locks is None:
+            raise RoleLockMissing("鍵の場所が分からない")
+        try:
+            with _dispatch.try_lock(os.path.join(self.locks, f"role-{r}")) as got:
+                if not got:
+                    raise RoleBusy(r)
+                self._held.add(r)
+                try:
+                    yield
+                finally:
+                    self._held.discard(r)
+        except _dispatch.LockMissing:
+            raise RoleLockMissing(r) from None
+
     def as_role(self, r: str, argv: list[str], cwd: str | None, timeout: float):
         """役割の利用者で動かす。役割の鍵を取って持ち（取れなければ RoleBusy、無ければ RoleLockMissing）、環境は空から
         （role_env）、作業の場所の指定が無ければ役割のホーム、runuser は絶対パス、時間切れは group ごと止める。"""
@@ -157,6 +188,9 @@ class Runner:
         if ru is None:
             raise FileNotFoundError("runuser")
         home = self.home(r)
+        if r in self._held:            # holding の中：鍵は既に持っている（同じ鍵を取り直すと自分で止まる）
+            return run_group([ru, "-u", f"arh-{r}", "--", *argv], cwd or home or "/", role_env(r, home), timeout,
+                             self.popen)
         try:
             with _dispatch.try_lock(os.path.join(self.locks, f"role-{r}")) as got:
                 if not got:
@@ -237,13 +271,23 @@ def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dic
     r, repo = sec["role"], sec["repo"]
     clone, py = paths.clone(cfg, r, repo), paths.python(cfg, r)
     if clone is None or py is None:
-        return None, "研究のリポジトリの取得・実行の環境が無い（repositories・dependencies の段は未実装：G-14）"
+        return None, "研究のリポジトリを取得しない設定か、実行の環境が venv でない"
     if not os.path.isdir(clone) or not os.path.lexists(py):
         return None, "研究のリポジトリのクローン・実行の環境の解釈系が無い"
+    # 確かめた版を結果に付ける（E の判定 PR #75 の Major 2）
+    try:
+        h = runner.as_role(r, ["git", "-C", clone, "rev-parse", "HEAD"], None, 60)
+        st = runner.as_role(r, ["git", "-C", clone, "status", "--porcelain"], None, 120)
+        head = (h.stdout or "").strip()
+        ver = (head[:12] if re.match(r"^[0-9a-f]{40}$", head) else "版は不明") + (
+            ("" if not (st.stdout or "").strip() else "、未コミットの変更あり") if st.returncode == 0
+            else "、作業の木の状態は不明")
+    except (RoleBusy, RoleLockMissing, OSError, subprocess.TimeoutExpired):
+        ver = "版は不明"
     argv = [py if a == "python" else a for a in sec["argv"]]
     argv = [a.replace("{out}", extra["out"]) if extra else a for a in argv]
     try:
-        return runner.as_role(r, argv, clone, seconds(sec["timeout"])), ""
+        return runner.as_role(r, argv, clone, seconds(sec["timeout"])), f"（{r} の {repo}：{ver}）"
     except RoleBusy:
         return None, "役割が動いている（役割の鍵が使用中）"
     except RoleLockMissing:
@@ -264,7 +308,7 @@ def check_research_tests(cfg: dict, runner: Runner, paths: Paths) -> tuple[str, 
         return NOT_RUN, why
     if isinstance(p, str):
         return FAIL, why
-    return (PASS, "終了 0") if p.returncode == 0 else (FAIL, f"終了 {p.returncode}")
+    return (PASS, "終了 0" + why) if p.returncode == 0 else (FAIL, f"終了 {p.returncode}" + why)
 
 
 def out_dir_for(r: str) -> str:
@@ -291,7 +335,7 @@ def check_reproduction(cfg: dict, runner: Runner, paths: Paths,
     if isinstance(p, str):
         return FAIL, why
     if p.returncode != 0:
-        return FAIL, f"終了 {p.returncode}"
+        return FAIL, f"終了 {p.returncode}{why}"
     try:
         fd = os.open(out, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)    # FIFO で止まらない（E の Minor 1）
         with os.fdopen(fd, "rb") as f:
@@ -303,7 +347,7 @@ def check_reproduction(cfg: dict, runner: Runner, paths: Paths,
     if len(data) > OUT_MAX:
         return FAIL, "出力のファイルが大きすぎる"
     got = hashlib.sha256(data).hexdigest()
-    return (PASS, "sha256 が一致") if got == sec["expect_sha256"] else (FAIL, f"sha256 が違う（{got[:12]}…）")
+    return (PASS, "sha256 が一致" + why) if got == sec["expect_sha256"] else (FAIL, f"sha256 が違う（{got[:12]}…）{why}")
 
 
 def run_def(cfg: dict, config_dir: str, locks_dir: str | None = None, runner: Runner | None = None,

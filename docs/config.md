@@ -18,10 +18,10 @@
 | --- | --- | --- |
 | `project` | `name`、`rules_repo`、`rules_path`、`dashboard_issue` | 規約の正本の場所。**役割の責務の文章は持たない**（R-CFG-6） |
 | `repositories.<key>` | `url`、`default_branch`、`clone` | キューの対象（研究と基盤の 2 つ） |
-| `deploy` | `root`、`state`、`config` | 役割の作業の場所は `<root>/<workdir>` |
+| `deploy` | `root`、`state`、`config`、`git_author_name`・`git_author_email`（**ローカルの上書きだけ**。email は noreply の形だけ） | 役割の作業の場所は `<root>/<workdir>`。クローンは `<root>/<workdir>/<key>`、環境は `<root>/<workdir>/.venv-<runtime>`（#61） |
 | `dispatch` | `interval`、`lease_branch` | 判定の間隔、稼働の権利のブランチ |
 | `resources` | `cpu_cores_max`、`memory_max`、`gpus`、`gpu_exclusive_for_perf` | |
-| `dependencies` | `python`、`claude_code`、`reference_solver` | `unpinned` は「未固定」 |
+| `dependencies` | `python`、`claude_code`、`reference_solver`、`pin_exceptions`、`install_timeout`（既定 30min） | `unpinned` は「未固定」 |
 | `runtimes.<name>` | `kind`（venv・none）、`requirements`、`extras` | 役割ごとの実行の環境。監修・品質保証は実装の環境を借りない |
 | `secrets.<name>` | `kind`、`file` | 種類とファイルの名前だけ（値は書かない） |
 | `audits.<name>` | `role`、`triggers` | 戦略監査の時点 |

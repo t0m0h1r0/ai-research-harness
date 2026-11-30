@@ -58,6 +58,8 @@ class FakeRunner(vf.Runner):
         self.fn, self.calls = fn, []
 
     def as_role(self, r, argv, cwd, timeout):
+        if argv[:1] == ["git"]:                       # 確かめた版の記録（E の判定 PR #75 の Major 2）
+            return done(0, "cd" * 20 + "\n") if "rev-parse" in argv else done(0, "")
         self.calls.append({"role": r, "argv": argv, "cwd": cwd, "timeout": timeout})
         return self.fn(r, argv, cwd)
 
@@ -180,6 +182,24 @@ class NetTests(Base):
             vf.Runner(popen=FakePopen, home=lambda r: "/h", locks=self.locks).as_role("c", ["true"], None, 1)
         with self.assertRaises(vf.RoleLockMissing):
             vf.Runner(popen=FakePopen, home=lambda r: "/h", locks=None).as_role("a", ["true"], None, 1)
+
+    def test_holding_keeps_the_lock_across_calls(self):
+        # 段の全体で鍵を 1 回取って持つ（C の判定 PR #75 の重要 1）。中の as_role は取り直さない
+        from arh import dispatch as dpm
+        runner = vf.Runner(popen=FakePopen, home=lambda r: "/h", locks=self.locks)
+        with runner.holding("a"):
+            for _ in range(3):
+                runner.as_role("a", ["true"], None, 1)
+                with dpm.try_lock(os.path.join(self.locks, "role-a")) as got:
+                    self.assertFalse(got)                          # 命令と命令の間も、ほかは鍵を取れない
+        with dpm.try_lock(os.path.join(self.locks, "role-a")) as got:
+            self.assertTrue(got)                                   # 出たら離す
+            with self.assertRaises(vf.RoleBusy):
+                with runner.holding("a"):
+                    pass
+        with self.assertRaises(vf.RoleLockMissing):
+            with runner.holding("c"):
+                pass
 
     def test_timeout_stops_the_whole_group(self):
         # 時間切れで、子・孫まで止める（C の判定 PR #62 の重要 3）。害の無い命令（眠るだけ）を本物の Popen で
@@ -389,7 +409,9 @@ class ResearchTests(Base):
 
     def test_runs_as_role_in_clone_with_runtime_python(self):
         fr = FakeRunner(lambda r, argv, cwd: done(0))
-        self.assertEqual(vf.check_research_tests(self.cfg, fr, self.paths), (vf.PASS, "終了 0"))
+        res, detail = vf.check_research_tests(self.cfg, fr, self.paths)
+        self.assertEqual(res, vf.PASS)
+        self.assertIn("cdcdcdcdcdcd", detail)                         # 確かめた版の SHA を結果に付ける
         c = fr.calls[0]
         self.assertEqual((c["role"], c["cwd"], c["argv"][0], c["timeout"]), ("e", self.clone, self.py, 1200))
 
@@ -403,18 +425,22 @@ class ResearchTests(Base):
         fr = FakeRunner(lambda *a: done(0))
         res, why = vf.check_research_tests(self.cfg, fr, self.paths)
         self.assertEqual(res, vf.NOT_RUN)
-        self.assertIn("G-14", why)
         self.assertEqual(fr.calls, [])
         self.have_clone = True
         os.unlink(self.py)                                   # 場所は決まったが、解釈系が無い
         self.assertEqual(vf.check_research_tests(self.cfg, fr, self.paths)[0], vf.NOT_RUN)
         self.assertEqual(fr.calls, [])
 
-    def test_default_paths_are_not_run_until_g14(self):
-        res, why = vf.check_research_tests(self.cfg, FakeRunner(lambda *a: done(0)), vf.Paths(home=lambda r: None))
+    def test_default_paths_follow_g14_layout(self):
+        # 既定の場所は repositories・dependencies の段（G-14）の物：無ければ NOT RUN（取得・導入の前）
+        from arh import repos as rp
+        p = vf.Paths(home=lambda r: None)
+        self.assertEqual(p.clone(self.cfg, "e", "research"), rp.clone_dir(self.cfg, "e", "research"))
+        self.assertIsNone(p.clone(self.cfg, "e", "harness"))            # clone = false
+        self.assertEqual(p.python(self.cfg, "e"), os.path.join(rp.venv_dir(self.cfg, "e"), "bin", "python"))
+        res, why = vf.check_research_tests(self.cfg, FakeRunner(lambda *a: done(0)), p)
         self.assertEqual(res, vf.NOT_RUN)
-        self.assertIn("未実装", why)
-
+        self.assertIn("無い", why)
 
 class ReproductionTests(Base):
     def setUp(self):
@@ -445,8 +471,9 @@ class ReproductionTests(Base):
         self.assertIn("sha256 が違う", detail)
 
     def test_nonzero_missing_output_and_link(self):
-        self.assertEqual(vf.check_reproduction(self.cfg, FakeRunner(self.writer(self.data, 3)), self.paths,
-                                               self.outdir), (vf.FAIL, "終了 3"))
+        res, detail = vf.check_reproduction(self.cfg, FakeRunner(self.writer(self.data, 3)), self.paths, self.outdir)
+        self.assertEqual(res, vf.FAIL)
+        self.assertTrue(detail.startswith("終了 3"))
         self.assertEqual(vf.check_reproduction(self.cfg, FakeRunner(lambda *a: done(0)), self.paths,
                                                self.outdir)[0], vf.MISSING)
         target = os.path.join(self.tmp.name, "secret")

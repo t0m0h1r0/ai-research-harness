@@ -62,8 +62,11 @@ def setUpModule():
     def no_def(*a, **k):
         raise AssertionError("本物の動作の確認の (d)(e)(f) に届いた（試験は偽物を渡す）")
     no_def.net = True
+    def no_repos(*a, **k):
+        raise AssertionError("本物の repositories・dependencies の段（git・pip）に届いた")
+    no_repos.net = True
     for target, attr, fn in ((dp, "_run_admin", no_admin), (ad.subprocess, "run", no_run), (ad, "run_admin", no_run_admin),
-                             (dp, "_stop_timer", no_stop), (dp, "_run_def", no_def)):
+                             (dp, "_stop_timer", no_stop), (dp, "_run_def", no_def), (dp, "_run_repos", no_repos)):
         n = mock.patch.object(target, attr, fn)
         n.start()
         _nets.append(n)
@@ -103,6 +106,26 @@ class FakeStop:
         self.calls.append(root)
         return {"ok": self.ok, "state": "disabled" if self.ok else "enabled", "active": "inactive",
                 "detail": "止めた" if self.ok else "止められたと確かめられない"}
+
+
+class FakeRepos:
+    """記録するだけの repositories・dependencies の段。"""
+
+    def __init__(self, fail=None, partial=False):
+        self.calls, self.fail, self.partial = [], fail, partial
+
+    def __call__(self, cfg, root, dry, locks):
+        self.calls.append((dry, locks))
+        out = []
+        for st in ("repositories", "dependencies"):
+            failed = self.fail == st
+            part = self.partial and st == "dependencies" and not dry
+            out.append({"stage": st, "status": "failed" if failed else ("planned" if dry else "partial" if part else "done"),
+                        "actions": ["x"], "same": 0, "not_installed": ["a：一覧が無い"] if part else [],
+                        "problems": ["偽の失敗"] if failed else []})
+            if failed:
+                break
+        return out
 
 
 class FakeDef:
@@ -147,6 +170,7 @@ class SystemBase(unittest.TestCase):
         kw.setdefault("admin_fn", FakeAdmin())
         kw.setdefault("timer_stop_fn", FakeStop())
         kw.setdefault("verify_fn", FakeDef())
+        kw.setdefault("repos_fn", FakeRepos())
         kw.setdefault("run_doctor", False)
         return dp.deploy(PROFILE, None, None, claude_home=self.home, system=True, apply=apply,
                          system_root=self.root, homes_fn=lambda: list(homes), **kw)
@@ -311,8 +335,73 @@ class SingleEntryTests(SystemBase):
         self.assertIn("本物の管理者の段", str(cm.exception))
         with self.assertRaises(AssertionError) as cm:                     # (d)(e)(f) の既定も本物（網が止める）
             dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=True,
-                      system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin(), timer_stop_fn=FakeStop())
+                      system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin(), timer_stop_fn=FakeStop(),
+                      repos_fn=FakeRepos())
         self.assertIn("動作の確認の (d)(e)(f)", str(cm.exception))
+        with self.assertRaises(AssertionError) as cm:                     # repositories・dependencies の既定も本物
+            dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=True,
+                      system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin(), verify_fn=FakeDef(),
+                      timer_stop_fn=FakeStop())
+        self.assertIn("repositories・dependencies", str(cm.exception))
+
+    def test_repos_run_after_admin_before_def_and_failure_stops(self):
+        fr = FakeRepos()
+        self.run_system(repos_fn=fr)                                    # 新しいホストの dry-run は呼ばない
+        self.assertEqual(fr.calls, [])
+        order = []
+        fa, fr, fd = FakeAdmin(), FakeRepos(), FakeDef()
+        rep = self.run_system(apply=True, admin_fn=lambda *a, **k: (order.append("admin"), fa(*a, **k))[1],
+                              repos_fn=lambda *a: (order.append("repos"), fr(*a))[1],
+                              verify_fn=lambda *a: (order.append("def"), fd(*a))[1])
+        self.assertEqual(order, ["admin", "repos", "def"])
+        self.assertEqual(fr.calls, [(False, os.path.join(self.root, "var/lib/arh/basilisk-cupy/locks"))])
+        st = {x["stage"]: x["status"] for x in rep["stages"]}
+        self.assertEqual((st["repositories"], st["dependencies"]), ("done", "done"))
+        for which in ("repositories", "dependencies"):
+            fd = FakeDef()
+            with self.assertRaises(dp.DeployError) as cm:
+                self.run_system(apply=True, repos_fn=FakeRepos(fail=which), verify_fn=fd)
+            self.assertEqual(cm.exception.step, which)
+            self.assertEqual(fd.calls, [])                              # 失敗したら確認に進まない
+        fr = FakeRepos()
+        with self.assertRaises(dp.DeployError):                         # 管理者の段が失敗したら呼ばない
+            self.run_system(apply=True, admin_fn=FakeAdmin(ok=False), repos_fn=fr)
+        self.assertEqual(fr.calls, [])
+        fr = FakeRepos()
+        self.run_system(repos_fn=fr)                                    # 展開の後の dry-run は dry で呼ぶ
+        self.assertEqual([c[0] for c in fr.calls], [True])
+
+    def test_not_installed_runtime_blocks_ready_to_start(self):
+        # 導入しなかった runtime があれば、確認が全て PASS でも開始の条件を満たさない（E の判定 PR #75 の Major 1）
+        real_finish = dp._finish
+
+        def all_pass(report, cfg, checks, dry_run=False, live=None, live_why=""):
+            r = real_finish(report, cfg, checks, dry_run=dry_run, live=live, live_why=live_why)
+            for st in r["stages"]:                                    # 開始の段なども実装済みとみなす
+                if st["status"] == dp.NOT_IMPL:
+                    st["status"] = dp.DONE
+            r["not_implemented"] = []
+            r["partial"] = [x["stage"] for x in r["stages"] if x["status"] == dp.PARTIAL]
+            r["ready_to_start"] = not r["partial"]
+            return r
+        with mock.patch.object(dp, "_finish", all_pass):
+            rep = self.run_system(apply=True, repos_fn=FakeRepos(partial=True))
+        self.assertEqual(rep["partial"], ["dependencies"])
+        self.assertFalse(rep["ready_to_start"])
+        rep2 = self.run_system(apply=True, repos_fn=FakeRepos(partial=True))
+        self.assertIn("dependencies", rep2["partial"])               # 本物の _finish でも数える
+        self.assertEqual({x["stage"]: x["status"] for x in rep2["stages"]}["dependencies"], "partial")
+
+    def test_finish_counts_partial_stages_against_ready(self):
+        # _finish の規則そのもの：全ての段が済み・確認が全て PASS でも、partial の段があれば開始しない
+        allpass = [{"item": k, "title": t, "result": dp.PASS_V, "detail": ""} for k, t in dp.VERIFY_ITEMS]
+        for partial, want in ((True, False), (False, True)):
+            report = {"stages": [{"stage": k, "title": t, "status": dp.DONE, "detail": ""} for k, t in dp.STAGES]}
+            if partial:
+                next(x for x in report["stages"] if x["stage"] == "dependencies")["status"] = dp.PARTIAL
+            with mock.patch.object(dp, "verify_items", lambda *a, **k: allpass):
+                out = dp._finish(report, {}, None)
+            self.assertEqual(out["ready_to_start"], want, partial)
 
     def test_def_runs_once_after_admin_only_on_apply(self):
         order = []

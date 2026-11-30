@@ -1,0 +1,353 @@
+"""arh/repos.py（repositories・dependencies の段、G-14・#61）の試験。**既定が偽物**：試験の全体で、命令の実行
+（arh.verify の subprocess.run・Popen）を「呼ばれたら失敗」に差し替える。役割の利用者の命令は、一時の場所の上で効果だけを
+真似る偽物の Runner（git・cmp・install・sha256sum・cat・venv・pip・du）。本物の GitHub・PyPI・runuser に届かない。"""
+
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from arh import config
+from arh import repos as rp
+from arh import verify as vf
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+TOOL = os.path.dirname(HERE)
+AT = chr(64)                       # 合成の email は実行時に組み立てる（漏えいの検査の規則に当たらないように）
+NOREPLY_A = "12345+someone" + AT + "users.noreply.github.com"
+NOREPLY_B = "67890+other" + AT + "users.noreply.github.com"
+PLAIN_EMAIL = "me" + AT + "example.invalid"
+_nets = []
+
+
+def setUpModule():
+    def no_run(*a, **k):
+        raise AssertionError("本物の命令に届いた（試験は偽物の Runner を渡す）")
+    no_run.net = True
+    for attr in ("run", "Popen"):
+        n = mock.patch.object(vf.subprocess, attr, no_run)
+        n.start()
+        _nets.append(n)
+
+
+def tearDownModule():
+    for n in _nets:
+        n.stop()
+
+
+def done(code=0, out=""):
+    return subprocess.CompletedProcess([], code, out, "")
+
+
+class FakeRole:
+    """役割の利用者の命令の効果を、一時の場所の上で真似る。"""
+
+    def __init__(self, t):
+        self.t, self.calls, self.fail, self.held, self.outside = t, [], {}, set(), []
+
+    @contextlib.contextmanager
+    def holding(self, r):
+        if self.t.busy == r:
+            raise vf.RoleBusy(r)
+        self.held.add(r)
+        try:
+            yield
+        finally:
+            self.held.discard(r)
+
+    def as_role(self, r, argv, cwd, timeout):
+        self.calls.append((r, list(argv)))
+        if r not in self.held:
+            self.outside.append((r, argv[0]))         # 段の全体を鍵の中で動かしているか（C の判定 PR #75 の重要 1）
+        if self.t.busy == r:
+            raise vf.RoleBusy(r)
+        for key, code in self.fail.items():
+            if key in " ".join(argv):
+                return done(code)
+        a = argv
+        if a[:2] == ["git", "clone"]:
+            dest = a[-1]
+            os.makedirs(os.path.join(dest, ".git", "hooks"))
+            self._w(os.path.join(dest, ".git", "fakeurl"), a[-2])
+            if self.t.req_text is not None:
+                self._w(os.path.join(dest, "requirements.lock"), self.t.req_text)
+            return done(0)
+        if a[0] == "git" and a[1] == "-C":
+            dest, rest = a[2], a[3:]
+            if rest == ["config", "--get", "remote.origin.url"]:
+                return self._r(os.path.join(dest, ".git", "fakeurl"))
+            if rest == ["rev-parse", "HEAD"]:
+                return done(0, "ab" * 20 + "\n")
+            if rest == ["status", "--porcelain"]:
+                return done(0, " M work.txt\n" if os.path.exists(os.path.join(dest, "work.txt")) else "")
+            if rest == ["config", "--get", "user.email"]:
+                return self._r(os.path.join(dest, ".git", "email"))
+            if rest[0] == "config" and len(rest) == 3:
+                self._w(os.path.join(dest, ".git", rest[1].replace("user.", "")), rest[2])
+                return done(0)
+        if a[:2] == ["cmp", "-s"]:
+            if not os.path.exists(a[3]):
+                return done(2)
+            return done(0 if open(a[2], "rb").read() == open(a[3], "rb").read() else 1)
+        if a[0] == "install":
+            shutil.copy(a[-2], a[-1])
+            os.chmod(a[-1], 0o755)
+            return done(0)
+        if a[0] == "sha256sum":
+            if not os.path.exists(a[1]):
+                return done(1)
+            return done(0, hashlib.sha256(open(a[1], "rb").read()).hexdigest() + "  x\n")
+        if a[0] == "cat":
+            return self._r(a[1])
+        if len(a) > 2 and a[1:3] == ["-m", "venv"]:
+            os.makedirs(os.path.join(a[3], "bin"))
+            return done(0)
+        if a[0].endswith("/bin/pip"):
+            return done(0)
+        if a[0].endswith("/bin/python") and a[1:] == ["-I", "-c", "pass"]:
+            return done(0 if self.t.py_ok else 1)
+        if a[0].endswith("/bin/python") and a[1] == "-c":
+            self._w(a[-1], a[-2])
+            return done(0)
+        if a[:2] == ["du", "-sk"]:
+            return done(0, "1234\tx\n")
+        raise AssertionError(f"真似ていない命令：{a[:3]}")
+
+    @staticmethod
+    def _w(p, text):
+        with open(p, "w") as f:
+            f.write(text)
+
+    @staticmethod
+    def _r(p):
+        try:
+            with open(p) as f:
+                return done(0, f.read() + "\n")
+        except OSError:
+            return done(1)
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "root")
+        self.cfg = config.load(PROFILE)
+        self.cfg["deploy"]["git_author_name"] = "t"
+        self.cfg["deploy"]["git_author_email"] = NOREPLY_A
+        for name in self.cfg["runtimes"]:
+            if self.cfg["runtimes"][name]["kind"] == "venv":
+                self.cfg["runtimes"][name]["requirements"] = "requirements.lock"
+        for r in self.cfg["roles"]:
+            os.makedirs(rp._under(self.root, rp.workdir(self.cfg, r)))
+        self.busy = None
+        self.py_ok = True
+        self.req_text = "pkg==1.0 --hash=sha256:" + "0" * 64 + "\n"
+        self.runner = FakeRole(self)
+
+    def repos(self, dry=False):
+        return rp.stage_repositories(self.cfg, self.root, self.runner, dry, TOOL)
+
+    def deps(self, dry=False):
+        return rp.stage_dependencies(self.cfg, self.root, self.runner, dry)
+
+    def dest(self, r="a", key="research"):
+        return rp._under(self.root, rp.clone_dir(self.cfg, r, key))
+
+
+class RepositoriesTests(Base):
+    def test_clone_rename_author_hook_and_idempotent(self):
+        rep = self.repos()
+        self.assertEqual(rep["status"], "done", rep["problems"])
+        self.assertEqual(self.runner.outside, [])                      # 段の全体を役割の鍵の中で（C の重要 1）
+        self.assertEqual(rep["clones"]["a/research"], {"head": "ab" * 20, "clean": True})   # 確かめる版（E の Major 2）
+        d = self.dest()
+        self.assertTrue(os.path.isdir(os.path.join(d, ".git")))
+        self.assertEqual(open(os.path.join(d, ".git", "email")).read(), self.cfg["deploy"]["git_author_email"])
+        hook = os.path.join(d, ".git", "hooks", "pre-push")
+        self.assertEqual(open(hook, "rb").read(), open(os.path.join(TOOL, "arh", "hooks", "pre-push"), "rb").read())
+        self.assertFalse([n for n in os.listdir(os.path.dirname(d)) if ".tmp-" in n])     # 一時の名前は名前を変えた
+        clones = [a for r, a in self.runner.calls if a[:2] == ["git", "clone"]]
+        self.assertEqual(len(clones), len(self.cfg["roles"]))           # clone = true の research だけ、役割ごと
+        self.assertTrue(all(c[c.index("--branch") + 1] == "main" for c in clones))
+        self.runner.calls = []
+        rep = self.repos()                                              # 2 回目：取得も設定もしない
+        self.assertEqual((rep["status"], rep["actions"], rep["same"]), ("done", [], len(self.cfg["roles"])))
+        self.assertFalse([a for r, a in self.runner.calls if a[:2] == ["git", "clone"] or a[0] == "install"])
+
+    def test_existing_clone_is_not_changed(self):
+        self.repos()
+        d = self.dest()
+        with open(os.path.join(d, "work.txt"), "w") as f:
+            f.write("未コミットの変更")                                  # R-DEP-3
+        rep = self.repos()
+        self.assertEqual(open(os.path.join(d, "work.txt")).read(), "未コミットの変更")
+        self.assertEqual(rep["clones"]["a/research"]["clean"], False)    # 変えないが、清潔でないことを記録
+        FakeRole._w(os.path.join(d, ".git", "fakeurl"), "https://github.com/other/repo.git")
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("URL が設定と違う", rep["problems"][0])
+
+    def test_non_git_dir_link_and_other_hook_are_conflicts(self):
+        os.makedirs(self.dest())                                       # git でない
+        rep = self.repos()
+        self.assertIn("git のリポジトリでない", rep["problems"][0])
+        os.rmdir(self.dest())
+        os.symlink(self.tmp.name, self.dest())                         # リンク
+        self.assertIn("ディレクトリでない", self.repos()["problems"][0])
+        os.unlink(self.dest())
+        self.repos()
+        FakeRole._w(os.path.join(self.dest(), ".git", "hooks", "pre-push"), "#!/bin/sh\nexit 0\n")   # 別のフック
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("pre-push のフックが別の物", rep["problems"][0])
+
+    def test_author_is_required_and_noreply_only(self):
+        for name, email, want in ((None, None, "ローカルの上書きに無い"), ("t", PLAIN_EMAIL, "noreply")):
+            self.cfg["deploy"]["git_author_name"], self.cfg["deploy"]["git_author_email"] = name, email
+            rep = self.repos()
+            self.assertEqual(rep["status"], "failed")
+            self.assertIn(want, rep["problems"][0])
+            self.assertFalse([a for r, a in self.runner.calls if a[:2] == ["git", "clone"]])   # 決めずに取得しない
+        self.cfg["deploy"]["git_author_email"] = NOREPLY_A
+        self.repos()
+        FakeRole._w(os.path.join(self.dest(), ".git", "email"), NOREPLY_B)
+        self.assertIn("作者の email が設定と違う", self.repos()["problems"][0])
+
+    def test_failed_clone_leaves_temp_and_is_reported_next_time(self):
+        self.runner.fail = {"git clone": 128}
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("取得に失敗", rep["problems"][0])
+        self.assertFalse(os.path.exists(self.dest()))                  # 最終の場所に作りかけを残さない
+        os.makedirs(os.path.join(os.path.dirname(self.dest()), ".research.tmp-abc"))   # 中断の残り（消さない）
+        self.runner.fail = {}
+        rep = self.repos()
+        self.assertIn("a/.research.tmp-abc", rep["stray"])
+        self.assertTrue(os.path.isdir(os.path.join(os.path.dirname(self.dest()), ".research.tmp-abc")))
+
+    def test_busy_role_and_dry_run(self):
+        self.busy = "a"
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("役割が動いている", rep["problems"][0])
+        self.busy = None
+        self.runner.calls = []
+        rep = self.repos(dry=True)
+        self.assertEqual(rep["status"], "planned")
+        self.assertEqual(self.runner.calls, [])                        # dry-run は役割の利用者で何も動かさない
+        self.assertFalse(os.path.exists(self.dest()))
+
+
+class DependenciesTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.repos()["status"], "done")
+        self.runner.calls = []
+
+    def venv_roles(self):
+        return [r for r in self.cfg["roles"] if self.cfg["runtimes"][self.cfg["roles"][r]["runtime"]]["kind"] == "venv"]
+
+    def venv(self, r="a"):
+        return rp._under(self.root, rp.venv_dir(self.cfg, r))
+
+    def test_per_role_venv_with_hashes_marker_and_cost(self):
+        rep = self.deps()
+        self.assertEqual(rep["status"], "done", rep["problems"])
+        venvs = {self.venv(r) for r in self.venv_roles()}
+        self.assertEqual(len(venvs), len(self.venv_roles()))           # 役割ごとに別の環境（F の判断）
+        self.assertTrue(all(os.path.isdir(v) for v in venvs))
+        pips = [a for r, a in self.runner.calls if a[0].endswith("/bin/pip")]
+        self.assertTrue(all("--require-hashes" in a for a in pips if "-r" in a))
+        sha = hashlib.sha256(self.req_text.encode()).hexdigest()
+        self.assertEqual(open(os.path.join(self.venv(), rp.MARK)).read(),
+                         rp.mark_text(sha, self.cfg["dependencies"]["python"],
+                                      self.cfg["runtimes"][self.cfg["roles"]["a"]["runtime"]].get("extras") or []))
+        self.assertEqual(self.runner.outside, [])                      # 全ての命令が役割の鍵の中
+        eds = [a for r, a in self.runner.calls if "-e" in a]
+        self.assertTrue(eds and all("--no-build-isolation" in a and "--no-index" in a for a in eds))   # 重要 2
+        self.assertEqual(rep["cost"]["a"]["kib"], 1234)
+        self.assertIn("seconds", rep["cost"]["a"])
+        self.runner.calls = []
+        rep = self.deps()                                               # 2 回目：同じ
+        self.assertEqual((rep["actions"], rep["same"]), ([], len(self.venv_roles())))
+        self.assertFalse([a for r, a in self.runner.calls if "venv" in a])
+
+    def test_incomplete_or_changed_env_is_renamed_not_deleted(self):
+        os.makedirs(os.path.join(self.venv(), "bin"))                  # 印の無い環境（途中で止まった）
+        with open(os.path.join(self.venv(), "keep.txt"), "w") as f:
+            f.write("x")
+        rep = self.deps()
+        self.assertEqual(rep["status"], "done", rep["problems"])
+        wd = os.path.dirname(self.venv())
+        old = [n for n in os.listdir(wd) if ".incomplete-" in n]
+        self.assertEqual(len(old), 1)
+        self.assertTrue(os.path.exists(os.path.join(wd, old[0], "keep.txt")))   # 消さずに残す
+        self.req_text = "pkg==2.0 --hash=sha256:" + "1" * 64 + "\n"   # 一覧が変わる
+        FakeRole._w(os.path.join(self.dest(), "requirements.lock"), self.req_text)
+        rep = self.deps()
+        self.assertTrue(any("名前を変えて残した" in x for x in rep["actions"] if x.startswith("a：")))
+
+    def test_marker_includes_python_and_extras(self):
+        self.deps()
+        self.runner.calls = []
+        self.cfg["dependencies"]["python"] = "3.99"                     # 解釈系の版が変わる → 作り直す
+        rep = self.deps()
+        self.assertTrue(any("名前を変えて残した" in x for x in rep["actions"]))
+        self.runner.calls = []
+        name = self.cfg["roles"]["a"]["runtime"]
+        self.cfg["runtimes"][name]["extras"] = ["gpu"]                   # extras が変わる → 作り直す
+        rep = self.deps()
+        self.assertTrue(any(x.startswith("a：前の環境") for x in rep["actions"]))
+
+    def test_broken_env_with_marker_is_rebuilt(self):
+        self.deps()
+        self.py_ok = False                                               # 印はあるが解釈系が起動できない（E の Minor）
+        rep = self.deps()
+        self.assertTrue(any(x.startswith("a：前の環境") for x in rep["actions"]))
+
+    def test_runtime_without_requirements_is_not_installed_and_reported(self):
+        for name in self.cfg["runtimes"]:
+            self.cfg["runtimes"][name].pop("requirements", None)
+        rep = self.deps()
+        self.assertEqual(rep["status"], "partial")                      # done にしない（E の Major 1）
+        self.assertEqual(len(rep["not_installed"]), len(self.venv_roles()))
+        self.assertIn("導入しない", rep["not_installed"][0])
+        self.assertFalse([a for r, a in self.runner.calls if "venv" in a or a[0].endswith("/bin/pip")])
+
+    def test_failures_stop(self):
+        self.runner.fail = {"--require-hashes": 1}
+        rep = self.deps()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("pipが失敗", rep["problems"][0])
+        self.assertFalse(os.path.exists(os.path.join(self.venv(), rp.MARK)))   # 印を書かない
+        self.runner.fail = {}
+        os.unlink(os.path.join(self.dest(), "requirements.lock"))
+        self.assertIn("固定の一覧を読めない", self.deps()["problems"][0])
+
+    def test_dry_run_runs_nothing(self):
+        rep = self.deps(dry=True)
+        self.assertEqual(rep["status"], "planned")
+        self.assertEqual(self.runner.calls, [])
+
+
+class ConfigTests(unittest.TestCase):
+    def test_author_only_in_local_and_noreply(self):
+        d = config.load(PROFILE)
+        d["deploy"]["git_author_email"] = NOREPLY_A
+        d["deploy"]["git_author_name"] = "t"
+        self.assertTrue(any("公開の設定に置かない" in e for e in config.validate(d, public=True)))
+        self.assertEqual([e for e in config.validate(d, public=False) if "git_author" in e], [])
+        d["deploy"]["git_author_email"] = PLAIN_EMAIL
+        self.assertTrue(any("noreply の形" in e for e in config.validate(d, public=False)))
+
+
+if __name__ == "__main__":
+    unittest.main()
