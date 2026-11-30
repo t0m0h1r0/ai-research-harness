@@ -53,7 +53,11 @@ def setUpModule():
         raise AssertionError("本物の管理者の段（arh.admin.run_admin）に届いた")
     no_run_admin.net = True
     # 試験の全体の網（F の条件、PR #63）：本物の管理者の段の入口・本体・命令のどれに届いても失敗
-    for target, attr, fn in ((dp, "_run_admin", no_admin), (ad.subprocess, "run", no_run), (ad, "run_admin", no_run_admin)):
+    def no_stop(*a, **k):
+        raise AssertionError("本物の timer の停止（deploy._stop_timer）に届いた")
+    no_stop.net = True
+    for target, attr, fn in ((dp, "_run_admin", no_admin), (ad.subprocess, "run", no_run), (ad, "run_admin", no_run_admin),
+                             (dp, "_stop_timer", no_stop)):
         n = mock.patch.object(target, attr, fn)
         n.start()
         _nets.append(n)
@@ -81,6 +85,18 @@ class NetTests(unittest.TestCase):
         from arh import __main__ as m
         with self.assertRaises(AssertionError):                         # CLI の deploy-admin も本体に届かない
             m.main(["deploy-admin", "--profile", PROFILE, "--dry-run"])
+
+
+class FakeStop:
+    """記録するだけの timer の停止。"""
+
+    def __init__(self, ok=True):
+        self.calls, self.ok = [], ok
+
+    def __call__(self, root):
+        self.calls.append(root)
+        return {"ok": self.ok, "state": "disabled" if self.ok else "enabled", "active": "inactive",
+                "detail": "止めた" if self.ok else "止められたと確かめられない"}
 
 
 class FakeAdmin:
@@ -111,7 +127,9 @@ class SystemBase(unittest.TestCase):
 
     def run_system(self, apply=False, homes=(), **kw):
         kw.setdefault("admin_fn", FakeAdmin())
-        return dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=apply,
+        kw.setdefault("timer_stop_fn", FakeStop())
+        kw.setdefault("run_doctor", False)
+        return dp.deploy(PROFILE, None, None, claude_home=self.home, system=True, apply=apply,
                          system_root=self.root, homes_fn=lambda: list(homes), **kw)
 
     def files(self):
@@ -148,7 +166,7 @@ class SystemDeployTests(SystemBase):
         self.assertEqual(self.files(), ["etc"])                          # 何も書かない
         with self.assertRaises(dp.DeployError):                          # ~/.claude に触れる
             dp.deploy(PROFILE, None, None, claude_home="/etc/arh", run_doctor=False, system=True, apply=True,
-                      system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin())
+                      system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin(), timer_stop_fn=FakeStop())
         with open(os.path.join(self.home, "sessions", "1.json"), "w") as f:   # 生きている作業の場所に触れる
             json.dump({"pid": os.getpid(), "sessionId": "x", "cwd": "/srv/arh", "status": "idle"}, f)
         with self.assertRaises(dp.DeployError) as cm:
@@ -164,7 +182,7 @@ class SystemDeployTests(SystemBase):
         self.assertTrue(any("リンクの先" in p for p in cm.exception.problems))
         with self.assertRaises(dp.DeployError) as cm:                    # ~/.claude が無い
             dp.deploy(PROFILE, None, None, claude_home=os.path.join(self.tmp.name, "no-claude"), run_doctor=False,
-                      system=True, apply=True, system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin())
+                      system=True, apply=True, system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin(), timer_stop_fn=FakeStop())
         self.assertTrue(any("~/.claude が無い" in p for p in cm.exception.problems))
         self.assertEqual(self.files(), ["etc"])
 
@@ -270,40 +288,87 @@ class SingleEntryTests(SystemBase):
         # 既定（admin_fn なし）は本物の管理者の段を呼ぶ：試験では網が止める（本物の命令に届かない）
         with self.assertRaises(AssertionError) as cm:
             dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=True,
-                      system_root=self.root, homes_fn=lambda: [])
+                      system_root=self.root, homes_fn=lambda: [], timer_stop_fn=FakeStop())
         self.assertIn("本物の管理者の段", str(cm.exception))
 
-    def test_previously_enabled_timer_is_disabled_when_not_ready(self):
-        # 確認が全て PASS でなければ、前から有効だった timer を止めて無効にし、報告する（F の判断 PR #63、R-DEP-6）
-        class Enabled(FakeAdmin):
-            def __call__(self, cfg, dry_run, system_root, **kw):
-                r = super().__call__(cfg, dry_run, system_root, **kw)
-                r["stages"][-1]["timer"] = "disabled" if kw.get("disable_timer") else "enabled"
-                return r
+    def test_timer_is_stopped_when_not_ready(self):
+        # 確認が全て PASS でなく開始の条件を満たさずに終わったら、前の状態によらず timer を止めて無効にする（F の判断 PR #63）
         for enable in (False, True):
-            fa = Enabled()
-            rep = self.run_system(apply=True, admin_fn=fa, enable_timer=enable)
-            self.assertEqual([bool(c.get("disable_timer")) for c in fa.calls], [False, True], enable)   # 2 回目で止める
-            self.assertEqual([c["enable_timer"] for c in fa.calls], [False, False], enable)
+            fs = FakeStop()
+            rep = self.run_system(apply=True, timer_stop_fn=fs, enable_timer=enable)
+            self.assertEqual(fs.calls, [self.root], enable)
             self.assertEqual(rep["timer_state"], "disabled")
             self.assertIn("R-DEP-6", rep["timer_disabled"])
-        fa = FakeAdmin(timer="disabled")                                   # もともと無効：止める呼び出しは無い
-        rep = self.run_system(apply=True, admin_fn=fa)
-        self.assertEqual(len(fa.calls), 1)
-        self.assertNotIn("timer_disabled", rep)
+        fs = FakeStop(ok=False)                                             # 止められたと確かめられない：失敗にする
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_system(apply=True, timer_stop_fn=fs)
+        self.assertEqual(cm.exception.step, "timer")
+        self.assertFalse(cm.exception.report["timer"]["ok"])
+
+    def test_timer_is_stopped_on_every_failure_path(self):
+        # preflight・展開の検査・管理者の段・想定外の誤り のどこで失敗しても止める（E の判定・C の判定 PR #63）
+        from arh import doctor as doc
+
+        def failing_doctor(*a, **k):
+            return [doc.Check("claude:auth", doc.FAIL, "失効")]
+
+        def broken_doctor(*a, **k):
+            raise RuntimeError("doctor の内部の誤り")
+        cases = [("preflight", dict(run_doctor=True, doctor_fn=failing_doctor), "preflight"),
+                 ("exception", dict(run_doctor=True, doctor_fn=broken_doctor), "exception"),
+                 ("admin", dict(admin_fn=FakeAdmin(ok=False)), "admin"),
+                 ("prefix", dict(homes=["/etc"]), "prefix")]
+        for name, kw, step in cases:
+            with self.subTest(name=name):
+                fs = FakeStop()
+                with self.assertRaises(dp.DeployError) as cm:
+                    self.run_system(apply=True, timer_stop_fn=fs, **kw)
+                self.assertEqual(cm.exception.step, step)
+                self.assertEqual(fs.calls, [self.root])
+                self.assertEqual(cm.exception.report["timer"]["state"], "disabled")
+        fresh = os.path.join(self.tmp.name, "root2")                         # 新しい根で、展開の検査の衝突を作る
+        os.makedirs(os.path.join(fresh, "var", "lib", "arh", "basilisk-cupy"))
+        with open(os.path.join(fresh, "var", "lib", "arh", "basilisk-cupy", "locks"), "w") as f:
+            f.write("x")
+        self.root = fresh
+        fs = FakeStop(ok=False)
+        with self.assertRaises(dp.DeployError) as cm:
+            self.run_system(apply=True, timer_stop_fn=fs)
+        self.assertEqual(fs.calls, [self.root])
+        self.assertTrue(any("確かめられない" in p for p in cm.exception.problems))   # 止める操作の失敗も報告する
+
+    def test_timer_is_not_touched_on_dry_run_prefix_or_ready(self):
+        fs = FakeStop()
+        self.run_system(timer_stop_fn=fs)                                    # dry-run
+        with self.assertRaises(dp.DeployError):                              # dry-run の失敗でも止めない
+            self.run_system(timer_stop_fn=fs, homes=["/etc"])
+        with mock.patch.object(dp.os, "geteuid", return_value=1000):          # root でない拒否：何も始めていない
+            with self.assertRaises(dp.DeployError):
+                dp.deploy(PROFILE, None, None, run_doctor=False, system=True, apply=True, timer_stop_fn=fs)
+        prefix = os.path.join(self.tmp.name, "pfx3")
+        os.makedirs(prefix)
+        dp.deploy(PROFILE, None, prefix, run_doctor=False, claude_home=self.home, home=self.tmp.name, timer_stop_fn=fs)
+        self.assertEqual(fs.calls, [])
         real_finish = dp._finish
 
         def ready(*a, **k):
             r = real_finish(*a, **k)
             r["ready_to_start"] = True
             return r
-        fa = Enabled()
-        with mock.patch.object(dp, "_finish", ready):                     # 確認が通っていれば止めない
-            rep = self.run_system(apply=True, admin_fn=fa)
-        self.assertEqual(len(fa.calls), 1)
-        self.assertEqual(rep["timer_state"], "enabled")
-        self.assertNotIn("timer_disabled", rep)
-        self.run_system(admin_fn=Enabled())                               # dry-run は何もしない（呼ぶのは計画だけ）
+        with mock.patch.object(dp, "_finish", ready):
+            rep = self.run_system(apply=True, timer_stop_fn=fs, enable_timer=True)
+        self.assertEqual(fs.calls, [])                                       # 確認が通った：止めない
+        self.assertEqual(rep["timer_state"], "enabled")                      # 有効にした後の状態（C の重要 2）
+
+    def test_cli_reports_timer_on_failure(self):
+        from arh import __main__ as m
+        import contextlib
+        import io
+        buf = io.StringIO()
+        err = dp.DeployError("preflight", ["x"], {"timer": {"ok": True, "state": "disabled"}})
+        with mock.patch.object(m.deploy, "deploy", side_effect=err), contextlib.redirect_stdout(buf):
+            self.assertEqual(m.main(["deploy", "--profile", PROFILE, "--system"]), 1)
+        self.assertEqual(json.loads(buf.getvalue())["timer"]["state"], "disabled")
 
     def test_deploy_admin_refuses_enable_timer(self):
         # 拒否が壊れても本物の管理者の段に届かないよう、run_admin を「呼ばれたら失敗」に差し替えて確かめる

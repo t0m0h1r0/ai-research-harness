@@ -178,17 +178,21 @@ def cmd_deploy(a: argparse.Namespace) -> int:
         code = 0 if rep["ready_to_start"] else 3
     except deploy.DeployError as e:
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": e.step, "problems": e.problems}
-        if e.report is not None:      # 途中まで進んだ段（管理者の段の済んだ操作・timer の状態）
-            rep.update({k: e.report[k] for k in ("stages", "admin") if k in e.report})
+        if e.report is not None:      # 途中まで進んだ段（管理者の段の済んだ操作・timer の停止）
+            rep.update({k: e.report[k] for k in ("stages", "admin", "timer") if k in e.report})
         code = 1
     except config.ConfigError as e:   # 誤りの文はパスや値を含みうるので、件数だけ（#15 の M1 と同じ扱い）
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": "config",
                "problems": [f"設定の誤り {len(e.errors)} 件（内容は手元で `arh config-check` で確かめる）"]}
+        if getattr(e, "arh_timer", None):
+            rep["timer"] = e.arh_timer
         code = 1
     except OSError as e:   # 報告に絶対パスを出さない
         import errno as _errno
         rep = {"prefix": "<PREFIX>", "dry_run": a.dry_run, "failed_step": "io",
                "problems": [f"入出力の誤り（{_errno.errorcode.get(e.errno, 'OSError')}）"]}
+        if getattr(e, "arh_timer", None):
+            rep["timer"] = e.arh_timer
         code = 1
     print(json.dumps(rep, ensure_ascii=False, indent=2))
     return code
