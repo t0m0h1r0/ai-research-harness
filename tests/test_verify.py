@@ -26,6 +26,15 @@ _nets = []
 REAL_POPEN = subprocess.Popen     # 害の無い命令で group の止め方を確かめる試験だけが、明示で使う
 
 
+def _real_run(argv, timeout=60, env=None, check=False, **_):
+    """本物の git の一時のリポジトリの試験だけが、明示で使う（網の外の REAL_POPEN で。害の無い命令だけ）。"""
+    p = REAL_POPEN(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
+    out, err = p.communicate(timeout=timeout)
+    if check and p.returncode != 0:
+        raise AssertionError(f"git の失敗：{err}")
+    return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
 def setUpModule():
     def no_run(*a, **k):
         raise AssertionError("本物の命令に届いた（試験は偽物の Runner を渡す）")
@@ -60,10 +69,13 @@ class FakeRunner(vf.Runner):
     def __init__(self, fn, head=done(0, "cd" * 20 + "\n"), status=done(0, "")):
         super().__init__()
         self.fn, self.calls, self.head, self.status = fn, [], head, status
+        self.others, self.flags, self.git = done(0, ""), done(0, "H a.py\nH b.py\n"), []
 
     def as_role(self, r, argv, cwd, timeout):
         if argv[:1] == ["git"]:                       # 確かめた版の記録（E の判定 PR #75 の Major 2）
-            got = self.head if "rev-parse" in argv else self.status
+            self.git.append(argv)
+            got = (self.head if "rev-parse" in argv else self.status if "status" in argv
+                   else self.others if "--others" in argv else self.flags)
             if isinstance(got, BaseException):
                 raise got
             return got
@@ -455,6 +467,78 @@ class ResearchTests(Base):
                 self.assertIn("合格に数えない", detail)
         fr = FakeRunner(lambda *a: done(1), status=done(0, " M a.py\n"))   # 失敗は失敗のまま
         self.assertEqual(vf.check_research_tests(self.cfg, fr, self.paths)[0], vf.FAIL)
+
+    def test_clean_is_read_past_the_clone_settings(self):
+        # クローンの設定で変更を隠させない（E の判定 PR #80 の Minor 1）：未追跡の一覧の設定・info/exclude・索引の印
+        ok = lambda *a: done(0)
+        fr = FakeRunner(ok)
+        self.assertEqual(vf.check_research_tests(self.cfg, fr, self.paths)[0], vf.PASS)
+        st = next(a for a in fr.git if "status" in a)
+        for want in ("status.showUntrackedFiles=all", "core.fsmonitor=false", "--untracked-files=all"):
+            self.assertIn(want, st)
+        others = next(a for a in fr.git if "--others" in a)
+        self.assertIn("--exclude-per-directory=.gitignore", others)
+        self.assertNotIn("--exclude-standard", others)                  # info/exclude・利用者の除外で隠さない
+        self.assertTrue(any(a[-2:] == ["ls-files", "-v"] for a in fr.git))
+        for attr, val, word in (("others", done(0, "conftest.py\n"), "未コミットの変更あり"),
+                                ("flags", done(0, "H a.py\nh b.py\n"), "未コミットの変更あり"),      # assume-unchanged
+                                ("flags", done(0, "S b.py\n"), "未コミットの変更あり"),               # skip-worktree
+                                ("others", done(128, ""), "作業の木の状態は不明"),
+                                ("flags", done(128, ""), "作業の木の状態は不明")):
+            with self.subTest(attr=attr, val=val.stdout):
+                fr = FakeRunner(ok)
+                setattr(fr, attr, val)
+                res, detail = vf.check_research_tests(self.cfg, fr, self.paths)
+                self.assertEqual(res, vf.MISSING)
+                self.assertIn(word, detail)
+
+    def test_clean_with_real_git(self):
+        # 本物の git の一時のリポジトリで（害の無い読み取りだけ。網の外の本物の subprocess を、この試験だけで使う）
+        import shutil
+        if shutil.which("git") is None:
+            self.skipTest("git が無い")
+        real = _real_run
+
+        class GitRunner(vf.Runner):
+            def as_role(self, r, argv, cwd, timeout):
+                return real(argv, capture_output=True, text=True, timeout=timeout,
+                            env={"PATH": "/usr/bin:/bin", "HOME": self_tmp, "GIT_CONFIG_NOSYSTEM": "1"})
+        self_tmp = self.tmp.name
+        repo = os.path.join(self.tmp.name, "r")
+
+        def git(*a):
+            real(["git", "-C", repo, *a], check=True, capture_output=True,
+                 env={"PATH": "/usr/bin:/bin", "HOME": self_tmp, "GIT_CONFIG_NOSYSTEM": "1"})
+        os.makedirs(repo)
+        git("init", "-q")
+        git("config", "user.email", "t@t")
+        git("config", "user.name", "t")
+        for n, text in ((".gitignore", "build/\n"), ("a.py", "a\n"), ("b.py", "b\n")):
+            with open(os.path.join(repo, n), "w") as f:
+                f.write(text)
+        git("add", ".")
+        git("commit", "-qm", "i")
+        os.makedirs(os.path.join(repo, "build"))
+        with open(os.path.join(repo, "build", "o"), "w") as f:
+            f.write("x")                                                # .gitignore の物は清潔のまま
+        runner = GitRunner()
+        self.assertIs(vf._clean(runner, "e", repo), True)
+        git("config", "status.showUntrackedFiles", "no")
+        with open(os.path.join(repo, ".git", "info", "exclude"), "a") as f:
+            f.write("conftest.py\n")
+        with open(os.path.join(repo, "conftest.py"), "w") as f:
+            f.write("x")
+        self.assertIs(vf._clean(runner, "e", repo), False)              # 設定と info/exclude で隠れない
+        os.unlink(os.path.join(repo, "conftest.py"))
+        self.assertIs(vf._clean(runner, "e", repo), True)
+        git("update-index", "--assume-unchanged", "a.py")
+        with open(os.path.join(repo, "a.py"), "a") as f:
+            f.write("changed")
+        self.assertIs(vf._clean(runner, "e", repo), False)              # 印で隠れない
+        git("update-index", "--no-assume-unchanged", "a.py")
+        git("checkout", "--", "a.py")
+        git("update-index", "--skip-worktree", "b.py")
+        self.assertIs(vf._clean(runner, "e", repo), False)              # 変えていなくても、普通でない印は数えない
 
     def test_default_paths_follow_g14_layout(self):
         # 既定の場所は repositories・dependencies の段（G-14）の物：無ければ NOT RUN（取得・導入の前）
