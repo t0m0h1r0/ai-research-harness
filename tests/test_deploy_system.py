@@ -49,7 +49,11 @@ def setUpModule():
     def no_run(*a, **k):
         raise AssertionError("管理者の段の本物の命令に届いた")
     no_run.net = True
-    for target, attr, fn in ((dp, "_run_admin", no_admin), (ad.subprocess, "run", no_run)):
+    def no_run_admin(*a, **k):
+        raise AssertionError("本物の管理者の段（arh.admin.run_admin）に届いた")
+    no_run_admin.net = True
+    # 試験の全体の網（F の条件、PR #63）：本物の管理者の段の入口・本体・命令のどれに届いても失敗
+    for target, attr, fn in ((dp, "_run_admin", no_admin), (ad.subprocess, "run", no_run), (ad, "run_admin", no_run_admin)):
         n = mock.patch.object(target, attr, fn)
         n.start()
         _nets.append(n)
@@ -73,6 +77,10 @@ class NetTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             dp._run_admin({}, False, "/")
         self.assertTrue(getattr(ad.subprocess.run, "net", False))
+        self.assertTrue(getattr(ad.run_admin, "net", False))
+        from arh import __main__ as m
+        with self.assertRaises(AssertionError):                         # CLI の deploy-admin も本体に届かない
+            m.main(["deploy-admin", "--profile", PROFILE, "--dry-run"])
 
 
 class FakeAdmin:
