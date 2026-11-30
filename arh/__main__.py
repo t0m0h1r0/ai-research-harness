@@ -164,6 +164,30 @@ def cmd_usage(a: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_pr_mix(a: argparse.Namespace) -> int:
+    """数える PR の構成（#67 の T2）。count：期間の構成を出す。compare：2 つの count の出力を比べる。"""
+    from . import prmix
+    try:
+        if a.mix_cmd == "count":
+            prs = [p for slug in a.repo for p in prmix.fetch(slug, a.since, a.until)]
+            out = prmix.summarize(prs, set(a.exclude or []))
+            out.update({"since": a.since, "until": a.until, "repos": a.repo, "limit": prmix.LIMIT})
+        else:
+            docs = []
+            for path in (a.base, a.trial):
+                with open(path, encoding="utf-8") as f:
+                    docs.append(json.load(f))
+            out = prmix.compare(*docs)
+    except prmix.MixError as e:
+        print(f"arh: {e}", file=sys.stderr)
+        return 1
+    except (KeyError, TypeError, ValueError):
+        print("arh: count の出力の形でない", file=sys.stderr)
+        return 2
+    print(json.dumps(out, ensure_ascii=False, indent=1))
+    return 0
+
+
 def cmd_deploy(a: argparse.Namespace) -> int:
     """終了の状態：0 = 全ての段と動作の確認が済み、研究を開始できる／3 = 展開は済んだが、未実装の段か
     PASS でない確認があるので研究を開始しない／1 = 段の失敗（衝突など）／2 = 使い方の誤り。"""
@@ -334,6 +358,17 @@ def main(argv: list[str] | None = None) -> int:
     us.add_argument("--since", help="開始の日（UTC、YYYY-MM-DD）")
     us.add_argument("--until", help="終わりの日（UTC、YYYY-MM-DD、含む）")
     us.set_defaults(func=cmd_usage)
+    pm = sub.add_parser("pr-mix", help="数える PR の構成と、2 つの期間の比べ（読み取りだけ。#67 の T2）")
+    pms = pm.add_subparsers(dest="mix_cmd", required=True)
+    pmc = pms.add_parser("count", help="期間にマージした PR の件数・文書の割合・行数（上限に達したら誤り）")
+    pmc.add_argument("--repo", action="append", required=True, help="owner/name（複数可）")
+    pmc.add_argument("--since", required=True, help="開始の日（UTC、YYYY-MM-DD、含む）")
+    pmc.add_argument("--until", required=True, help="終わりの日（UTC、YYYY-MM-DD、含む）")
+    pmc.add_argument("--exclude", action="append", help="除く PR（owner/name#番号。効率化の作業の PR）")
+    pmp = pms.add_parser("compare", help="基準と施策の count の出力を比べ、参考に下げるかを出す")
+    pmp.add_argument("base")
+    pmp.add_argument("trial")
+    pm.set_defaults(func=cmd_pr_mix)
     s = sub.add_parser("sessions", help="役割のセッションの状態（読み取りだけ）")
     s.add_argument("--claude-home", default="~/.claude")
     s.add_argument("--roles", help="対象の役割（例 a,c,e）。省略時は見つかった全て")
