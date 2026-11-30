@@ -1,0 +1,5 @@
+second check before the first ack: ack(first id) -> refused | next check wakes: True
+unread check in between: ack(old id) -> refused | next check wakes: True
+broken sessions table raises FileNotFoundError
+after it: ack(old id) -> refused | next check wakes: True
+corrupted state: ack -> refused | check wakes: True
