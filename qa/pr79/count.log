@@ -1,0 +1,2 @@
+as documented (default limit)    PRs 60 | documentation PRs 24 (40%) | median lines 108.0 | PRs with 100+ files in the list 0
+--limit 1000                     PRs 127 | documentation PRs 51 (40%) | median lines 154 | PRs with 100+ files in the list 0

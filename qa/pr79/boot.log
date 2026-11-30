@@ -1,0 +1,3 @@
+baseline 127 PRs, measure 127: median-lines clause 0.47 | documentation-share clause 0.00 | either 0.47
+baseline 127 PRs, measure  40: median-lines clause 0.60 | documentation-share clause 0.03 | either 0.60
+baseline 127 PRs, measure  15: median-lines clause 0.73 | documentation-share clause 0.13 | either 0.74
