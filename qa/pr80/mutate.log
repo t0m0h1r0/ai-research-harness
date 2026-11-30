@@ -1,0 +1,6 @@
+no-op control              pass (SURVIVED)
+unknown version passes     fail (killed)
+dirty counted              fail (killed)
+(f) ignores doubt          fail (killed)
+(e) ignores doubt          fail (killed)
+--- exit 0; real commands reached: 0

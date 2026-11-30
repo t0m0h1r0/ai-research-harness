@@ -1,0 +1,7 @@
+  clean                                                -> PASS 終了 0（a の research：d854ea6dba27）
+  modified tracked file                                -> MISSING  0（a の research：d854ea6dba27、未コミットの変更あり）
+  untracked conftest.py                                -> MISSING  0（a の research：d854ea6dba27、未コミットの変更あり）
+  untracked conftest.py + status.showUntrackedFiles=no -> PASS 終了 0（a の research：d854ea6dba27）
+  modified file marked assume-unchanged                -> PASS 終了 0（a の research：d854ea6dba27）
+  untracked conftest.py listed in .git/info/exclude    -> PASS 終了 0（a の research：d854ea6dba27）
+--- exit 0; real commands reached: 0
