@@ -29,7 +29,6 @@ from . import dispatch as _dispatch
 PASS, FAIL, MISSING, NOT_RUN = "PASS", "FAIL", "MISSING", "NOT RUN"
 _UNIT_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
 OUT_MAX = 64 * 1024 * 1024       # (f) の出力のファイルの大きさの上限
-DIRTY_COUNTS = False             # 未コミットの変更がある木の (e)(f) を合格に数えるか（F の判断待ち。既定は数えない：安全側）
 SYSTEM_PATH = "/usr/local/bin:/usr/bin:/bin"   # 役割の利用者のプロセスの PATH（root の PATH を渡さない）
 ADMIN_PATH = "/usr/sbin:/usr/bin:/sbin:/bin"   # runuser を解く場所（Debian では /usr/sbin。C・E の判定 PR #62）
 KILL_GRACE = 5.0                 # 時間切れの後、SIGTERM から SIGKILL までの猶予（秒）
@@ -291,7 +290,7 @@ def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dic
     ver = (head or "版は不明") + {True: "", False: "、未コミットの変更あり", None: "、作業の木の状態は不明"}[clean]
     if head is None or clean is None:
         doubt = "版・作業の木の状態が分からない"
-    elif not clean and not DIRTY_COUNTS:
+    elif not clean:                                   # 合格に数えない（F の判断、PR #80）
         doubt = "未コミットの変更がある"
     else:
         doubt = None

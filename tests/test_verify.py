@@ -455,12 +455,6 @@ class ResearchTests(Base):
                 self.assertIn("合格に数えない", detail)
         fr = FakeRunner(lambda *a: done(1), status=done(0, " M a.py\n"))   # 失敗は失敗のまま
         self.assertEqual(vf.check_research_tests(self.cfg, fr, self.paths)[0], vf.FAIL)
-        with mock.patch.object(vf, "DIRTY_COUNTS", True):              # F が「数える」と決めたとき：印は残す
-            res, detail = vf.check_research_tests(self.cfg, FakeRunner(ok, status=done(0, " M a.py\n")), self.paths)
-            self.assertEqual(res, vf.PASS)
-            self.assertIn("未コミットの変更あり", detail)
-            res, detail = vf.check_research_tests(self.cfg, FakeRunner(ok, head=done(128, "")), self.paths)
-            self.assertEqual(res, vf.MISSING)                           # 版が分からないのは数えない
 
     def test_default_paths_follow_g14_layout(self):
         # 既定の場所は repositories・dependencies の段（G-14）の物：無ければ NOT RUN（取得・導入の前）
