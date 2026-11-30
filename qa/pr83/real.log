@@ -1,0 +1,12 @@
+  clean                                                -> PASS 終了 0（a の research：04c1d5c50c75）
+  modified tracked file                                -> MISSING  0（a の research：04c1d5c50c75、未コミットの変更あり）
+  untracked conftest.py                                -> MISSING  0（a の research：04c1d5c50c75、未コミットの変更あり）
+  untracked conftest.py + status.showUntrackedFiles=no -> MISSING  0（a の research：04c1d5c50c75、未コミットの変更あり）
+  modified file marked assume-unchanged                -> MISSING  0（a の research：04c1d5c50c75、未コミットの変更あり）
+  untracked conftest.py listed in .git/info/exclude    -> MISSING  0（a の research：04c1d5c50c75、未コミットの変更あり）
+== further
+  clean, with an ignored file by a committed .gitignore -> PASS 終了 0（a の research：198db6eb4a34）
+  skip-worktree file changed                           -> MISSING  0（a の research：0b8d490d6363、未コミットの変更あり）
+  untracked file hidden by core.excludesFile           -> MISSING  0（a の research：0b8d490d6363、未コミットの変更あり）
+  same-size change with the old mtime (checkStat=minimal) -> PASS 終了 0（a の research：0b8d490d6363）
+--- exit 0; real commands reached: 0
