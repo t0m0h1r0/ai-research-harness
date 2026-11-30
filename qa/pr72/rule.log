@@ -1,0 +1,12 @@
+cv 0.1 normal    against the 2nd baseline  'effect' either way 0.27, 'reduced' 0.13 | reduced in at least one of 7 independent roles 0.63
+cv 0.1 normal    against the mean of both  'effect' either way 0.26, 'reduced' 0.13 | reduced in at least one of 7 independent roles 0.62
+cv 0.1 lognormal against the 2nd baseline  'effect' either way 0.27, 'reduced' 0.13 | reduced in at least one of 7 independent roles 0.62
+cv 0.1 lognormal against the mean of both  'effect' either way 0.26, 'reduced' 0.12 | reduced in at least one of 7 independent roles 0.61
+cv 0.3 normal    against the 2nd baseline  'effect' either way 0.29, 'reduced' 0.13 | reduced in at least one of 7 independent roles 0.62
+cv 0.3 normal    against the mean of both  'effect' either way 0.26, 'reduced' 0.13 | reduced in at least one of 7 independent roles 0.62
+cv 0.3 lognormal against the 2nd baseline  'effect' either way 0.29, 'reduced' 0.11 | reduced in at least one of 7 independent roles 0.57
+cv 0.3 lognormal against the mean of both  'effect' either way 0.26, 'reduced' 0.11 | reduced in at least one of 7 independent roles 0.57
+seeded errors: probability that ALL n are found when the true detection rate fell
+  rate 0.9: n=2 0.81, n=3 0.73, n=10 0.35
+  rate 0.7: n=2 0.49, n=3 0.34, n=10 0.03
+  rate 0.5: n=2 0.25, n=3 0.12, n=10 0.00
