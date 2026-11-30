@@ -1,0 +1,17 @@
+rc 0 
+HOME=/nonexistent
+LANG=C.UTF-8
+LC_ALL=C.UTF-8
+LOGNAME=nobody
+PATH=/usr/local/bin:/usr/bin:/bin
+PWD=/tmp
+USER=nobody
+/tmp
+
+== role lock held by someone else
+RoleBusy
+RoleLockMissing
+== timeout 1s, grace 5s
+child obeys SIGTERM          returned after 3.0 s
+grandchild ignores SIGTERM   returned after 15.0 s
+--- exit 0; real commands reached: 0
