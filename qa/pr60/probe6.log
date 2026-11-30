@@ -1,0 +1,4 @@
+queue empty every 2 cycle, unit never starts, 24 h: systemctl start 144, notifications 0, launch record False
+queue empty every 3 cycle, unit never starts, 24 h: systemctl start 192, notifications 0, launch record False
+main: queue empty every 2 cycle, unit never starts, 24 h: systemctl start 26, notifications 3, launch record True
+main: queue empty every 3 cycle, unit never starts, 24 h: systemctl start 26, notifications 3, launch record True

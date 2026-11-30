@@ -1,0 +1,7 @@
+
+
+queue empty every 4th cycle, unit never starts, 24 h: systemctl start 26, notifications 3, launch record True
+
+old file 2: notes ['不明が 3 回続いた（unread）'] | now {   "n": 3,   "seen": {     "unread": 1768046400.0   } }
+
+old file {'n': 5, 'reported': 1768046340.0, 'kind': 'unread'}: notes [] | now {   "n": 6,   "seen": {     "unread": 1768046340.0   } }
