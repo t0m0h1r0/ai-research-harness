@@ -1,0 +1,9 @@
+no-op control                              pass (SURVIVED)
+lock failure without the stop result       fail (killed)
+interrupt while waiting without it         fail (killed)
+shield does not ignore SIGINT              fail (killed)
+ignored signals replaced                   fail (killed)
+deactivating = stopped                     fail (killed)
+unknown launch = failed                    fail (killed)
+unknown launch = started                   fail (killed)
+--- exit 0; real commands reached: 0

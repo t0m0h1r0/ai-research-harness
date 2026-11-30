@@ -1,0 +1,8 @@
+lock file exists: True
+  a dispatch run holds the lock past the limit   timer left disabled | DeployError(dispatch) report=['timer', 'timer_pre'] timer ok True | 定の timer は始める前に止めて無効にした。ほかは変えていない）
+  Ctrl-C while waiting for it                    timer left disabled | KeyboardInterrupt, arh_timer={'ok': True, 'state': 'disabled', 'active': 'inactive', 'detail': '判定の timer を止めた（disabled・inactive）'}
+== while the deploy runs, a dispatch cannot take the lock
+  dispatch got the lock during deploy: [False] | after: True
+== SIGHUP when it was already ignored (nohup)
+  during the deploy SIGHUP is ignored
+--- exit 0; real commands reached: 0

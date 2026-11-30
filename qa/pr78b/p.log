@@ -1,0 +1,19 @@
+== control
+verification not PASS (the current state of the tool)                      fake timer left disabled | disable run True  | returns; timer_state=disabled, timer_disabled=yes
+== an admin stage fails on the later run (the timer was enabled before)
+daemon-reload fails (scheduling stage)                                     fake timer left disabled | disable run True  | DeployError(admin); report timer: {'ok': True, 'state': 'disabled'}
+loginctl fails (os-users stage), linger missing                            fake timer left disabled | disable run True  | returns; timer_state=disabled, timer_disabled=yes
+deployed profile made world-writable (before the later run)                fake timer left disabled | disable run True  | DeployError(inspect); report timer: {'ok': True, 'state': 'disabled'}
+linger lost and loginctl fails (os-users stage)                            fake timer left disabled | disable run True  | DeployError(admin); report timer: {'ok': True, 'state': 'disabled'}
+== the deployment stops before the admin stage
+a deployed file was changed by hand (inspect conflict)                     fake timer left disabled | disable run True  | DeployError(inspect); report timer: {'ok': True, 'state': 'disabled'}
+preflight FAIL (doctor)                                                    fake timer left disabled | disable run True  | DeployError(preflight); report timer: {'ok': True, 'state': 'disabled'}
+doctor raises                                                              fake timer left disabled | disable run True  | DeployError(exception); report timer: {'ok': True, 'state': 'disabled'}
+== the disable itself
+systemctl disable fails                                                    fake timer left enabled  | disable run True  | DeployError(timer); report timer: {'ok': False, 'state': 'enabled'}
+disable returns 0 but is-enabled still says enabled                        fake timer left enabled  | disable run True  | DeployError(timer); report timer: {'ok': False, 'state': 'enabled'}
+is-enabled says enabled-runtime                                            fake timer left disabled | disable run True  | DeployError(timer); report timer: {'ok': False, 'state': 'enabled-runtime'}
+is-enabled gives nothing (state unknown)                                   fake timer left disabled | disable run True  | DeployError(timer); report timer: {'ok': False, 'state': 'unknown'}
+== interruption
+Ctrl-C during the doctor                                                   fake timer left disabled | disable run True  | KeyboardInterrupt escapes; timer on exception: disabled
+--- exit 0; real commands reached: 0
