@@ -1,0 +1,4 @@
+max |difference| from scipy: Mann-Whitney 1.11e-16, Fisher 5.00e-16
+first baseline: count 127, doc 51 (40%), median 154, unknown 0
+trial with 0 PRs        -> {'p_doc': 1.0, 'p_lines': 1.0, 'downgrade': False, 'why': []}
+trial from other repos  -> {'p_doc': 0.9569, 'p_lines': 0.5384, 'downgrade': False} (no check of repos / periods)
