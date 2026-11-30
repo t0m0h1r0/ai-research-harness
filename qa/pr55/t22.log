@@ -1,0 +1,6 @@
+cycle 1: start 1, notes []
+cycle 2: start 1, notes []
+cycle 3: start 1, notes []
+cycle 4: start 0, notes ['起動を 3 回頼んだが、開始の記録が書かれない（']
+cycle 5: start 0, notes []
+cycle 6: start 0, notes ['不明が 3 回続いた（session-unkno']
