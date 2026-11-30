@@ -846,17 +846,41 @@ class SystemdLauncherTests(Env):
         self.assertEqual(len(times), 2, times)                         # 不明の 3 回目と、その 12 時間後
         self.assertEqual(times[1] - times[0], 12 * 12)
 
-    def test_empty_queue_drops_unconfirmed_handoff_and_count(self):
-        # 答え合わせできないまま仕事が無くなったら、頼みの記録と不明の回数を残さない（E の判定 PR #58 の Minor 2）
+    def test_empty_queue_drops_unconfirmed_handoff_only_after_an_hour(self):
+        # 仕事が無いまま 1 時間たてば、答え合わせできない頼みの記録を消す（E の判定 PR #58 の Minor 2）。
+        # 1 周だけ空の周では消さない（E の判定 PR #60 の Major 1）
         self.cycle(0)
         self.cycle(1)                                                  # attempt 2（まだ不明でない）
-        seen = []
-        dp.dispatch(self.c, self.paths, "/cfg", reads(), NOW + 600, launcher="systemd", no_lease=True,
-                    run=systemctl({}, seen), proc_root=self.fake_proc)     # キューが空
+
+        def empty(t):
+            seen = []
+            dp.dispatch(self.c, self.paths, "/cfg", reads(), t, launcher="systemd", no_lease=True,
+                        run=systemctl({}, seen), proc_root=self.fake_proc)
+        empty(NOW + 600)
+        self.assertTrue(os.path.exists(self.paths.launch("a")))       # 1 周だけ空：残す
+        rep, _ = self.cycle(3)
+        self.assertEqual(rep["launched"][0]["attempt"], 3)             # 数え続ける
+        empty(NOW + 900 + dp.HANDOFF_RETRY_AFTER)                      # 最後の頼みから 1 時間、仕事が無い
         self.assertFalse(os.path.exists(self.paths.launch("a")))
         self.assertFalse(os.path.exists(self.paths.unknown_count("a")))
-        rep, _ = self.cycle(3)
-        self.assertEqual(rep["launched"][0]["attempt"], 1)             # 数え直し
+
+    def test_unit_that_never_starts_is_found_while_work_comes_and_goes(self):
+        # 仕事が 2・3 周に 1 回空になっても、起動しない unit を 3 回で不明にして知らせる（E の判定 PR #60 の Major 1）
+        for every in (2, 3):
+            with self.subTest(every=every):
+                for p in (self.paths.launch("a"), self.paths.unknown_count("a")):
+                    if os.path.exists(p):
+                        os.unlink(p)
+                starts = notes = 0
+                for k in range(288):
+                    rd = reads() if k % every == every - 1 else reads(it(1, "owner:a", "status:ready"))
+                    seen = []
+                    rep = dp.dispatch(self.c, self.paths, "/cfg", rd, NOW + 300 * k, launcher="systemd",
+                                      no_lease=True, run=systemctl({}, seen), proc_root=self.fake_proc)
+                    starts += sum(1 for x in seen if x[1] == "start")
+                    notes += sum("開始の記録が書かれない" in n["problem"] for n in rep["notifications"])
+                self.assertLessEqual(starts, 30)                       # main と同じ程度（3 回 + 1 時間ごとの頼み直し）
+                self.assertGreaterEqual(notes, 1)
 
     def test_failed_systemctl_start_is_counted(self):
         for k in range(3):

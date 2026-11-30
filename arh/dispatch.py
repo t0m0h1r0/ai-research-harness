@@ -840,9 +840,12 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                     continue
                 if os.path.exists(p):
                     os.unlink(p)
-                if e["wake"] is False and h is not None and not h["started"]:
-                    # 仕事が無くなった：出ている頼みは無い。答え合わせできない頼みの記録を残し続けない（後の回数が
-                    # 実際の連続でなくなる。E の判定 PR #58 の Minor 2）
+                at = _queue._parse_ts(str(h["requested_at"] or "")) if h is not None else None
+                if (e["wake"] is False and h is not None and not h["started"]
+                        and (at is None or now - at >= HANDOFF_RETRY_AFTER)):
+                    # 仕事が無いまま、最後に頼んでから HANDOFF_RETRY_AFTER（1 時間）たった：答え合わせできない頼みの
+                    # 記録を残し続けない（E の判定 PR #58 の Minor 2）。仕事が 1 周だけ無い周では消さない：消すと、
+                    # 仕事が出入りする間は回数が 3 に届かず、起動しない unit を検出できない（E の判定 PR #60 の Major 1）
                     try:
                         os.unlink(paths.launch(e["role"]))
                     except FileNotFoundError:
