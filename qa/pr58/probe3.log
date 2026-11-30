@@ -1,0 +1,6 @@
+
+
+(1) manual start a day later takes signature '9b831248548cb03e' (the day-old request), reason 'manual', pending_stale True
+    the same queue after that manual run: launched again = False
+
+(2) unknown for another reason from cycle 6 on (a hold): notifications over 20 cycles: ['不明が 3 回続いた（unread）', '不明が 7 回続いた（session-unknown）']
