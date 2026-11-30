@@ -1,0 +1,11 @@
+no-op control                                 pass (SURVIVED)
+no stop at all                                fail (killed)
+stop even when ready                          fail (killed)
+stop only without --enable-timer              fail (killed)
+failed disable not raised                     pass (SURVIVED)
+state not re-read after disable               pass (SURVIVED)
+failed enable not raised                      pass (SURVIVED)
+no partial report on first admin failure      fail (killed)
+CLI drops partial report                      fail (killed)
+deploy-admin accepts --enable-timer           fail (killed)
+--- exit 0; real commands reached: 0

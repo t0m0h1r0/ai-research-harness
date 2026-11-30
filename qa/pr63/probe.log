@@ -1,0 +1,17 @@
+== control
+verification not PASS (the current state of the tool)                      fake timer left disabled | disable run True  | returns; timer_state=disabled, timer_disabled=yes
+== an admin stage fails on the later run (the timer was enabled before)
+daemon-reload fails (scheduling stage)                                     fake timer left enabled  | disable run False | DeployError(admin); report has timer state: None
+loginctl fails (os-users stage), linger missing                            fake timer left disabled | disable run True  | returns; timer_state=disabled, timer_disabled=yes
+deployed profile made world-writable (before the later run)                fake timer left enabled  | disable run False | DeployError(inspect); report has timer state: None
+linger lost and loginctl fails (os-users stage)                            fake timer left enabled  | disable run False | DeployError(admin); report has timer state: None
+== the deployment stops before the admin stage
+a deployed file was changed by hand (inspect conflict)                     fake timer left enabled  | disable run False | DeployError(inspect); report has timer state: None
+preflight FAIL (doctor)                                                    fake timer left enabled  | disable run False | DeployError(preflight); report has timer state: None
+doctor raises                                                              fake timer left enabled  | disable run False | RuntimeError escapes
+== the disable itself
+systemctl disable fails                                                    fake timer left enabled  | disable run True  | DeployError(admin); report has timer state: enabled
+disable returns 0 but is-enabled still says enabled                        fake timer left enabled  | disable run True  | returns; timer_state=enabled, timer_disabled=yes
+is-enabled says enabled-runtime                                            fake timer left enabled  | disable run False | returns; timer_state=enabled-runtime, timer_disabled=no
+is-enabled gives nothing (state unknown)                                   fake timer left enabled  | disable run False | returns; timer_state=unknown, timer_disabled=no
+--- exit 0; real commands reached: 0
