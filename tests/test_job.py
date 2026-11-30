@@ -45,6 +45,7 @@ class Base(unittest.TestCase):
         os.makedirs(os.path.join(self.fakesys, "bin"))
         with open(os.path.join(self.fakesys, "bin", "systemctl"), "w") as f:
             f.write('#!/bin/sh\necho "$*" >> "$ARH_FAKE/calls"\n'
+                    '[ -f "$ARH_FAKE/delay" ] && sleep "$(cat "$ARH_FAKE/delay")"\n'
                     'if [ "$1" = "--user" ]; then cat "$ARH_FAKE/user"; else cat "$ARH_FAKE/system"; fi\nexit 1\n')
         os.chmod(os.path.join(self.fakesys, "bin", "systemctl"), 0o755)
         self.manager("running", "running")
@@ -797,10 +798,13 @@ class EndReasonTests(Base):
         self.assertEqual(self.rec(a["id"])["end_reason"], "stopped")
 
     def test_child_exiting_zero_after_sigterm_is_not_completed(self):
+        ready = os.path.join(self.tmp.name, "ready")
         code = ("import signal,sys,time\n"
                 "signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))\n"      # 途中の保存をして 0 で終わる計算
+                f"open({ready!r}, 'w').close()\n"                              # 受け手を置いてから知らせる
                 "time.sleep(30)")
         a = self.start("ckpt", code)
+        self.assertTrue(wait_for(lambda: os.path.exists(ready)))       # 負荷の下で受け手より先に届く競合を避ける
         self.manager("stopping", "running")
         os.kill(self.rec(a["id"])["pid"], signal.SIGTERM)
         a["_proc"].wait(timeout=10)
@@ -896,6 +900,94 @@ class EndReasonTests(Base):
         self.assertEqual(jb.manager_states(run(exc=subprocess.TimeoutExpired("x", 5))), {"system": None, "user": None})
         st = {"system": None, "user": None}
         self.assertEqual(jb.term_reason(self.st, "arh-job-x-0123456789ab", st), "killed")   # 分からなければ killed
+
+class EndReasonFollowupTests(Base):
+    """C・E の判定 PR #50 の指摘（2 回目の SIGTERM、SIGKILL された停止、起こしている最中・子の終わりの後の SIGTERM）。"""
+
+    def inproc(self, argv, jid="arh-job-inproc-0123456789ab"):
+        """包むプロセスの中身を、この試験のプロセスで動かす（Popen・入力の要約を差し替えるため）。"""
+        jb.write_json(self.st.argv(jid), {"argv": argv, "cwd": self.cwd, "inputs": [], "inputs_sha256": [],
+                                          "gpu": False}, mode=0o600)
+        jb.write_json(self.st.rec(jid), {"id": jid, "status": "submitted"})
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        return jid
+
+    def test_second_sigterm_while_closing_the_record_is_ignored(self):
+        hold = self.run_direct([PY, "-c", "import time;time.sleep(30)"], label="gpu-hold", gpu=True)
+        self.assertTrue(wait_for(lambda: (self.rec(hold["id"]) or {}).get("phase") == "running"))
+        b = self.run_direct([PY, "-c", "pass"], label="gpu-wait", gpu=True, gpu_wait=60)
+        self.assertTrue(wait_for(lambda: (self.rec(b["id"]) or {}).get("phase") == "waiting-gpu"))
+        time.sleep(0.3)
+        with open(os.path.join(self.fakesys, "delay"), "w") as f:      # 問い合わせを遅くして、その間に 2 回目を送る
+            f.write("1")
+        jb.stop(self.st, pid=b["_proc"].pid)
+        time.sleep(0.4)
+        os.kill(b["_proc"].pid, signal.SIGTERM)
+        b["_proc"].wait(timeout=15)
+        r = self.rec(b["id"])
+        self.assertEqual((r["status"], r["end_reason"]), ("ended", "stopped"))
+        self.assertEqual(jb.end_reason_of(r, self.st), "stopped")
+
+    def test_sigkilled_after_stop_reads_stopped(self):
+        ready = os.path.join(self.tmp.name, "ready")
+        code = ("import signal,time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+                f"open({ready!r}, 'w').close()\ntime.sleep(30)")
+        a = self.run_direct([PY, "-c", code], label="stubborn")
+        self.assertTrue(wait_for(lambda: os.path.exists(ready)))
+        jb.stop(self.st, pid=self.rec(a["id"])["pid"])                 # 子は SIGTERM を無視する
+        time.sleep(0.3)
+        os.killpg(a["_proc"].pid, signal.SIGKILL)                       # 停止の待ちが切れた形
+        a["_proc"].wait(timeout=10)
+        self.assertEqual(self.rec(a["id"])["status"], "running")
+        self.assertEqual(jb.status(self.st)[0]["end_reason"], "stopped")
+        r = jb.resume(self.st, a["id"], launcher="direct")
+        self.procs.append(r["_proc"])
+        self.assertEqual(self.rec(a["id"])["previous_end"], "stopped")  # 印を消す前に読む
+        self.assertFalse(os.path.exists(self.st.stop_mark(a["id"])))
+
+    def test_sigkilled_without_stop_is_still_interrupted(self):
+        a = self.run_direct([PY, "-c", "import time;time.sleep(30)"], label="plainkill")
+        self.assertTrue(wait_for(lambda: (self.rec(a["id"]) or {}).get("phase") == "running"))
+        os.killpg(a["_proc"].pid, signal.SIGKILL)
+        a["_proc"].wait(timeout=10)
+        self.assertEqual(jb.status(self.st)[0]["end_reason"], "interrupted")
+
+    def test_sigterm_while_launching_child_is_forwarded_after_launch(self):
+        jid = self.inproc([PY, "-c", "import time;time.sleep(20)"])
+        real, box = subprocess.Popen, {}
+
+        def slow_popen(*a, **k):
+            p = real(*a, **k)
+            if "p" not in box:                  # 最初の 1 回（子の起動）だけ。問い合わせの subprocess.run は素通し
+                box["p"] = p
+                self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
+                os.kill(os.getpid(), signal.SIGTERM)       # 起こしている最中に届く
+                time.sleep(0.2)
+            return p
+        t0 = time.monotonic()
+        with mock.patch.object(jb.subprocess, "Popen", slow_popen):
+            jb.exec_job(self.st, jid)
+        self.assertLess(time.monotonic() - t0, 10)            # 受けた SIGTERM を子に渡した（渡さなければ 20 秒待つ）
+        self.assertIsNotNone(box["p"].poll())                 # 子を残したまま記録を閉じない
+        r = self.rec(jid)
+        self.assertEqual((r["end_reason"], r["term_signal"], r["exit_code"]), ("killed", "SIGTERM", -15))
+
+    def test_sigterm_after_child_finished_keeps_completed(self):
+        jid = self.inproc([PY, "-c", "pass"])
+        real, n = jb._input_hashes, {"calls": 0}
+
+        def hashes(x):
+            n["calls"] += 1
+            if n["calls"] == 2:                  # 子が終わった後の取り直しの間に届く
+                os.kill(os.getpid(), signal.SIGTERM)
+                time.sleep(0.2)
+            return real(x)
+        with mock.patch.object(jb, "_input_hashes", hashes):
+            self.assertEqual(jb.exec_job(self.st, jid), 0)
+        self.assertEqual(n["calls"], 2)
+        r = self.rec(jid)
+        self.assertEqual((r["end_reason"], r["exit_code"]), ("completed", 0))
+        self.assertNotIn("term_signal", r)
 
 
 if __name__ == "__main__":

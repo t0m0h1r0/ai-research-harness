@@ -482,11 +482,14 @@ def running(rec: dict | None, now: float | None = None) -> bool:
     return isinstance(pid, int) and st is not None and _proc_start(pid) == st
 
 
-def end_reason_of(rec: dict | None) -> str | None:
-    """記録の終わり方。running のままプロセスが無い = interrupted（包むプロセスごと止まった）。"""
+def end_reason_of(rec: dict | None, state: "State | None" = None) -> str | None:
+    """記録の終わり方。running のままプロセスが無い = interrupted（包むプロセスごと止まった）。ただし stop の印が
+    あれば stopped（止める待ちが切れて包むプロセスごと SIGKILL された形。E の判定 PR #50 の Minor 1）。"""
     if not rec:
         return None
     if rec.get("status") == "running" and not running(rec):
+        if state is not None and isinstance(rec.get("id"), str) and os.path.isfile(state.stop_mark(rec["id"])):
+            return "stopped"
         return "interrupted"
     return rec.get("end_reason")
 
@@ -658,10 +661,11 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
                        "cwd": os.path.realpath(cwd), "run_cwd": run_cwd, "label": label, "gpu": gpu,
                        "gpu_wait": gpu_wait, "cpu_quota": cpu_quota, "mem": mem, "timeout": timeout, "threads": threads,
                        "inputs": list(inputs), "snapshot": snapshot, "inputs_sha256": meta["inputs_sha256"]}, f)
+        prev_end = end_reason_of(rec, state)   # 印を消す前に読む
         _clear_stop(state, jid)     # 前の実行の stop の印を、この実行の終わり方に持ち込まない
         write_json(state.rec(jid), {"id": jid, "key": key, "label": label, "status": "submitted", "submitted_at": iso(),
                                     "gpu": gpu, "threads": threads, **meta, **_env_summary(argv[0], env),
-                                    "launcher": launcher, "previous_end": end_reason_of(rec),
+                                    "launcher": launcher, "previous_end": prev_end,
                                     "resumed": bool(reuse_src)})
         wrapper = [sys.executable, "-I", SELF, "--state", state.d, "--role", state.role, "_exec", jid]
         if launcher == "systemd":
@@ -728,7 +732,7 @@ def exec_job(state: State, jid: str) -> int:
     write_json(state.rec(jid), {**rec, "status": "running", "pid": pid, "proc_start": _proc_start(pid),
                                 "phase": "waiting-gpu" if spec.get("gpu") else "starting"})
     rec = read_json(state.rec(jid)) or rec
-    term: dict = {"sig": None, "child": None, "launching": False, "forwarded": False}
+    term: dict = {"sig": None, "child": None, "launching": False, "forwarded": False, "done": False}
 
     def forward() -> None:
         term["forwarded"] = True
@@ -738,12 +742,19 @@ def exec_job(state: State, jid: str) -> int:
             pass
 
     def on_term(sig, _frame):
-        term["sig"] = sig
+        if term["done"]:
+            return      # 子が終わった後（記録を書いている間）：完了した計算を止められた物にしない（E の判定 PR #50 の参考）
+        first = term["sig"] is None
+        if first:
+            term["sig"] = sig
         if term["child"] is not None:
             forward()
-        elif not term["launching"]:
+        elif term["launching"]:
+            return      # 子を起こしている最中：起こし終わってから渡す（子を残したまま記録を閉じない）
+        elif first:
             raise _Terminated()
-        # 子を起こしている最中なら、起こし終わってから渡す（子を残したまま記録を閉じない）
+        # 子を起こす前の 2 回目以降（1 回目の記録を閉じている最中）は無視する：閉じる処理の外へ抜けて、記録が
+        # running のまま残らないように（C・E の判定 PR #50）
     signal.signal(signal.SIGTERM, on_term)   # 子を起こす前（GPU の待ちの間）の停止も、終わり方を記録する
 
     def ended(reason: str, **extra) -> None:
@@ -792,6 +803,7 @@ def exec_job(state: State, jid: str) -> int:
         if term["sig"] is not None and not term["forwarded"]:     # 起こしている最中に受けた SIGTERM を子に渡す
             forward()
         code = child.wait()
+        term["done"] = True
         try:
             changed = _input_hashes(spec.get("inputs") or []) != spec.get("inputs_sha256", [])
         except JobError:
@@ -874,7 +886,7 @@ def status(state: State) -> list[dict]:
             rec = read_json(os.path.join(jobs, name)) or {}
             out.append({k: rec.get(k) for k in ("id", "status", "exit_code", "submitted_at",
                                                   "started_at", "ended_at", "command", "commit", "dirty", "gpu")}
-                       | {"alive": running(rec), "end_reason": end_reason_of(rec)})
+                       | {"alive": running(rec), "end_reason": end_reason_of(rec, state)})
     return out
 
 
@@ -883,7 +895,7 @@ def resume(state: State, jid: str, launcher: str = "systemd", run=subprocess.run
     spec = read_json(state.argv(jid))
     if not rec or not spec:
         raise JobError("そのジョブの記録が無い")
-    if end_reason_of(rec) == "completed":
+    if end_reason_of(rec, state) == "completed":
         raise JobError("そのジョブは正常に終わっている（再開しない）")
     if running(rec):
         raise JobError("そのジョブは動いている（重複を拒否）", 3)
@@ -916,8 +928,9 @@ def _relaunch(state: State, jid: str, rec: dict, spec: dict, run_cwd: str, launc
                 raise JobError("ジョブの状態を確かめられない（systemd に問い合わせられない）")
             if act:
                 raise JobError("同じジョブが動いている（重複を拒否）", 3)
+        prev_end = end_reason_of(rec, state)
         _clear_stop(state, jid)
-        write_json(state.rec(jid), {**rec, "status": "submitted", "submitted_at": iso(), "previous_end": end_reason_of(rec),
+        write_json(state.rec(jid), {**rec, "status": "submitted", "submitted_at": iso(), "previous_end": prev_end,
                                     "resumed": True, "resume_count": int(rec.get("resume_count") or 0) + 1,
                                     "pid": None, "proc_start": None, "end_reason": None, "exit_code": None})
         wrapper = [sys.executable, "-I", SELF, "--state", state.d, "--role", state.role, "_exec", jid]
