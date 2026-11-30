@@ -1,0 +1,8 @@
+doctor: claude:auth FAIL                                                   fake timer left disabled | disable run True  | DeployError(preflight); report timer: {'ok': True, 'state': 'disabled'}
+doctor: github:auth FAIL                                                   fake timer left disabled | disable run True  | DeployError(preflight); report timer: {'ok': True, 'state': 'disabled'}
+doctor: claude:version FAIL                                                fake timer left disabled | disable run True  | DeployError(preflight); report timer: {'ok': True, 'state': 'disabled'}
+deploy-admin --enable-timer -> 2
+deploy-admin --enable-t -> 2
+deploy-admin --enable-timer --dry-run -> 2
+deploy-admin --enable-timer --disable-timer -> 2
+--- exit 0; real commands reached: 0
