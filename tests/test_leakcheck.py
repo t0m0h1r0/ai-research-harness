@@ -1021,6 +1021,19 @@ class GzipTests(BinaryPolicyTests):
             g.write(clean)
         self.assertEqual(lk.scan_binary(buf.getvalue(), rules(), "w"), [])
 
+    def test_non_ascii_forbidden_value_in_header_fields(self):
+        # ローカルの禁止の値が ASCII でなく、UTF-8 で FNAME・FCOMMENT・FEXTRA に入る形（C・E の判定 PR #88 の軽微）
+        val = "".join(["合成", "の", "禁止", "値"])                    # 実行時に組み立てる合成の値
+        rs = rules() + [lk.forbidden_rule([val])]
+        for kw in (dict(flags=0x08, name=val.encode()), dict(flags=0x10, comment=b"x " + val.encode()),
+                   dict(flags=0x04, extra=b"XY" + val.encode())):
+            with self.subTest(kw=list(kw)):
+                found = lk.scan_binary(self.gz_with(b"{}\n", **kw), rs, "w")
+                self.assertEqual([f.rule for f in found], ["forbidden-value"])     # 欄ごとに 1 件（重ねない）
+                self.assertEqual(found[0].where, "w:gz-header-1")
+        # 中身に入れた場合も今までどおり検出する
+        self.assertIn("forbidden-value", [f.rule for f in lk.scan_binary(self.gz(val + "\n"), rs, "w")])
+
     def test_header_field_in_a_member_that_cannot_be_expanded_is_still_checked(self):
         tok = SYN["github-token"].encode()
         data = self.gz_with(b"{}\n", flags=0x10, comment=tok)[:-12]       # 途中で切れた

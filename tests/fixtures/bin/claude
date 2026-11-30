@@ -18,6 +18,10 @@ def out(o):
 
 
 mode = os.environ.get("FAKE_MODE", "ok")
+if mode not in ("ok", "mismatch", "model-unavailable"):
+    # 知らないモード（綴りの誤りなど）は黙って ok にせず、失敗で終わる（E の判定 PR #87 の Minor 1）
+    print(f"fake claude: 知らない FAKE_MODE: {mode!r}", file=sys.stderr)
+    sys.exit(2)
 argv = sys.argv[1:]
 log = os.environ.get("FAKE_LOG")
 if log:

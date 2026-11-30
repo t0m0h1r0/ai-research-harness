@@ -256,7 +256,9 @@ def gunzip_text(data: bytes, limit: int | None = None) -> tuple[str | None, str,
         fields = gzip_header_fields(rest)
         if fields is None:
             return None, "gzip の見出しの形が違う", heads
-        heads += [f.decode("latin-1") for f in fields]
+        # latin-1（全てのバイトを残す）と UTF-8（ASCII でない禁止の値を読む）の両方で検査する（C・E の判定 PR #88 の軽微）
+        # 欄ごとに 1 つ（番号は欄の順）。規則の重なりは欄の中でまとめる
+        heads += [f.decode("latin-1") + "\n" + f.decode("utf-8", "replace") for f in fields]
         d = zlib.decompressobj(16 + zlib.MAX_WBITS)
         buf = rest
         while buf:
