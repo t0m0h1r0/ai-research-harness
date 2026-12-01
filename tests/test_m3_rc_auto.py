@@ -1,35 +1,50 @@
-"""M3 の確かめ（#107）の自動の段 tools/m3/rc_auto.sh と回収 rc_collect.sh の試験。
+"""M3 の確かめ（#107）の自動の段 tools/m3/rc_auto.sh・開始 rc_setup.sh・回収 rc_collect.sh の試験。
 
 全て偽物で動かす：PATH は偽の systemctl・journalctl・hostname・getent と、決まった本物の道具へのリンクだけ（本物の
-systemctl・reboot に届かない）。偽の systemctl は start・restart・reboot で、偽の journal（FAKE_DIR/journal：「秒 本文」の行）
-に Remote Control の出力の形の行（セッションの URL）を足す。偽の journalctl は --since @秒 より後の行を出す。
+systemctl・reboot に届かない）。偽の journal（FAKE_DIR/journal）の行は「秒 起動の単位 本文」。偽の systemctl は start・
+restart・reboot で起動の単位（InvocationID）を新しくし、その単位に Remote Control の出力の形の行（セッションの URL）を、
+止める側の単位に ExecStop の語の行を足す。偽の journalctl は _SYSTEMD_INVOCATION_ID=… でその単位の行だけを出す。
 """
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AUTO = os.path.join(ROOT, "tools", "m3", "rc_auto.sh")
 COLLECT = os.path.join(ROOT, "tools", "m3", "rc_collect.sh")
+SETUP = os.path.join(ROOT, "tools", "m3", "rc_setup.sh")
 REAL = ["bash", "sh", "python3", "date", "cat", "tr", "awk", "grep", "sleep", "sync", "mkdir", "touch", "dirname",
-        "cut", "head", "tail", "install", "printf", "env", "ls"]
+        "cut", "head", "tail", "install", "printf", "env", "ls", "sort", "cp"]
 UNIT = "arh-rc-test.service"
+AUTO_UNIT = "arh-m3-auto.service"
+S1 = "session_" + "A" * 24
+S2 = "session_" + "B" * 24
+S3 = "session_" + "C" * 24
 
 SYSTEMCTL = r"""#!/bin/bash
 echo "systemctl $*" >> "$FAKE_DIR/calls"
-sid() { cat "$FAKE_DIR/sid-$1" 2>/dev/null || cat "$FAKE_DIR/sid"; }
-say() { echo "$(date +%s) Remote Control: https://claude.ai/code/$1" >> "$FAKE_DIR/journal"; }
+J="$FAKE_DIR/journal"
+inv() { cat "$FAKE_DIR/inv" 2>/dev/null; }
+newinv() { n=$(( $(cat "$FAKE_DIR/invn" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_DIR/invn"; echo "inv$n" > "$FAKE_DIR/inv"; }
+say() { for s in "$@"; do echo "$(date +%s) $(inv) Remote Control: https://claude.ai/code/$s" >> "$J"; done; }
+stopline() { w=$(cat "$FAKE_DIR/stop-$1" 2>/dev/null || echo "sent-exited 2"); [ "$w" = none ] || echo "$(date +%s) $(inv) ExecStop: $w" >> "$J"; }
 case "$1" in
-  start) [ -e "$FAKE_DIR/no-session" ] || say "$(sid start)" ;;
-  restart) echo "$(date +%s) ExecStop: 打ち切り no" >> "$FAKE_DIR/journal"; [ -e "$FAKE_DIR/no-session" ] || say "$(sid restart)" ;;
-  reboot) echo boot-2 > "$FAKE_DIR/boot_id"
-          # 起動の後の行は、起動の時刻（試験では M3_BOOT_EPOCH = 9000000000）より後に書く
-          [ -e "$FAKE_DIR/no-boot-session" ] || echo "9000000001 Remote Control: https://claude.ai/code/$(sid boot)" >> "$FAKE_DIR/journal"
+  start) newinv; [ -e "$FAKE_DIR/no-session" ] || say $(cat "$FAKE_DIR/sids-start") ;;
+  restart) stopline control
+           [ -e "$FAKE_DIR/old-line" ] && say $(cat "$FAKE_DIR/sids-start")    # 止まる側が自分の行をもう一度出す形
+           newinv; say $(cat "$FAKE_DIR/sids-restart" 2>/dev/null || cat "$FAKE_DIR/sids-start") ;;
+  reboot) stopline reboot; echo boot-2 > "$FAKE_DIR/boot_id"; newinv
+          for s in $(cat "$FAKE_DIR/sids-boot" 2>/dev/null || cat "$FAKE_DIR/sids-restart" 2>/dev/null || cat "$FAKE_DIR/sids-start"); do
+            echo "9000000001 $(inv) Remote Control: https://claude.ai/code/$s" >> "$J"; done
           kill -KILL "$PPID" ;;
+  disable) [ "$2" = --now ] && echo inactive > "$FAKE_DIR/active"; echo disabled > "$FAKE_DIR/enabled" ;;
+  is-enabled) cat "$FAKE_DIR/enabled" 2>/dev/null || echo enabled ;;
   show) p=$2; [ "$2" = -p ] && p=$3
         case "$p" in
+          InvocationID) inv ;;
           ActiveState) cat "$FAKE_DIR/active" 2>/dev/null || echo active ;;
           NRestarts) cat "$FAKE_DIR/restarts" 2>/dev/null || echo 0 ;;
           MainPID) cat "$FAKE_DIR/mainpid" 2>/dev/null || echo 4242 ;;
@@ -39,15 +54,15 @@ esac
 exit 0
 """
 JOURNALCTL = r"""#!/bin/bash
-since=0
-while [ $# -gt 0 ]; do case "$1" in --since) since=${2#@}; shift ;; esac; shift; done
+want=""; fmt=cat
+for a in "$@"; do case "$a" in _SYSTEMD_INVOCATION_ID=*) want=${a#*=} ;; short-iso) fmt=iso ;; esac; done
 [ -f "$FAKE_DIR/journal" ] || exit 0
-awk -v s="$since" '$1 >= s { $1 = ""; sub(/^ /, ""); print }' "$FAKE_DIR/journal"
+awk -v w="$want" -v f="$fmt" '(w == "" || $2 == w) { t = $1; $1 = ""; $2 = ""; sub(/^  /, "");
+  if (f == "iso") print t, "testbox", $0; else print $0 }' "$FAKE_DIR/journal"
 """
 HOSTNAME = "#!/bin/bash\necho testbox\n"
 GETENT = ("#!/bin/bash\ncase \"$2\" in root) echo \"root:x:0:0::$FAKE_DIR:/bin/sh\";; '' ) "
           "echo \"root:x:0:0::$FAKE_DIR:/bin/sh\"; echo 'alice:x:1000:1000::/srv/a:/bin/sh';; esac\n")
-SID = "session_" + "A" * 24
 
 
 class M3Base(unittest.TestCase):
@@ -67,9 +82,9 @@ class M3Base(unittest.TestCase):
                            ("getent", GETENT)):
             self._script(os.path.join(self.bin, name), body)
         self._write(os.path.join(self.fake, "boot_id"), "boot-1\n")
-        self._write(os.path.join(self.fake, "sid"), SID)
+        self._write(os.path.join(self.fake, "sids-start"), S1)
         self._write(os.path.join(self.work, "test-host.ok"), "boot-1")
-        self._write(os.path.join(self.work, "env"), f'declare -- RC_UNIT="{UNIT}"\n')
+        self._write(os.path.join(self.work, "env"), f'declare -- RC_UNIT="{UNIT}"\ndeclare -- AUTO_UNIT="{AUTO_UNIT}"\n')
 
     def _write(self, p, s):
         with open(p, "w") as f:
@@ -78,6 +93,9 @@ class M3Base(unittest.TestCase):
     def _script(self, p, body):
         self._write(p, body)
         os.chmod(p, 0o755)
+
+    def fk(self, name, text):
+        self._write(os.path.join(self.fake, name), text)
 
     def env(self, **kw):
         e = {"PATH": self.bin, "FAKE_DIR": self.fake, "M5_BOOT_ID_FILE": os.path.join(self.fake, "boot_id"),
@@ -89,6 +107,11 @@ class M3Base(unittest.TestCase):
     def run_auto(self, **kw):
         return subprocess.run([os.path.join(self.bin, "bash"), AUTO, self.work], env=self.env(**kw),
                               capture_output=True, text=True, timeout=60)
+
+    def both(self, **kw):
+        p = self.run_auto(**kw)
+        self.assertEqual(p.returncode, -9, p.stderr)                       # 偽の再起動が止めた
+        return self.run_auto(**kw)
 
     def stages(self):
         with open(os.path.join(self.work, "state")) as f:
@@ -116,47 +139,96 @@ class RcAutoTest(M3Base):
             self.assertEqual(os.path.realpath(shutil.which(c, path=self.bin)), os.path.realpath(os.path.join(self.bin, c)))
         self.assertIsNone(shutil.which("reboot", path=self.bin))
 
-    def test_full_run_same_session_returns(self):
-        p = self.run_auto()
-        self.assertEqual(p.returncode, -9, p.stderr)                       # 偽の再起動が止めた
-        self.assertEqual(self.stages(), ["check done", "start-rc done", "control done", "reboot requested"])
-        p = self.run_auto()
+    def _req_epoch(self):
+        with open(os.path.join(self.work, "state")) as f:
+            return next(int(l.split()[2]) for l in f if l.startswith("reboot requested"))
+
+    def test_full_run_same_session_returns_and_cleans_up(self):
+        p = self.both()
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(self.stages()[-3:], ["after-boot done", "settle done", "final done"])
+        self.assertEqual(self.stages(), ["check done", "start-rc done", "control done", "reboot requested",
+                                         "after-boot done", "settle done", "cleanup done", "final done"])
         o = self.obs()
-        self.assertEqual((o["m3.control_same"], o["m3.after_boot_session"], o["m3.boot_same"]), ("yes", "yes", "yes"))
-        self.assertEqual((o["m3.settle_active"], o["m3.settle_same_process"], o["m3.settle_restarts"]),
-                         ("active", "yes", "0"))
-        self.assertEqual(o["m3.control_stop"], "0")
-        # セッションの識別は結果に出さない（<WORK>/private にだけ置く）
+        self.assertEqual((o["m3.control_same"], o["m3.boot_same"], o["m3.boot_same_as_first"]), ("yes", "yes", "yes"))
+        self.assertEqual((o["m3.start_sessions"], o["m3.control_sessions"], o["m3.boot_sessions"]), ("1", "1", "1"))
+        self.assertEqual((o["m3.control_stop"], o["m3.reboot_stop"]), ("sent-exited", "sent-exited"))
+        self.assertEqual((o["m3.settle_active"], o["m3.settle_same_process"], o["m3.settle_restarts"]), ("active", "yes", "0"))
+        self.assertEqual(o["m3.stop_to_boot_s"], str(9000000000 - self._req_epoch()))
+        self.assertEqual(o["m3.cleanup"], "inactive disabled")             # root の Remote Control を残さない（C の重要 2）
+        self.assertIn(f"systemctl disable --now {UNIT}", self.calls())
+        self.assertIn(f"systemctl disable {AUTO_UNIT}", self.calls())
+        self.assertNotIn(f"systemctl disable --now {AUTO_UNIT}", self.calls())   # 自分を止めない
         with open(os.path.join(self.work, "obs.tsv")) as f:
-            self.assertNotIn("session_", f.read())
+            self.assertNotIn("session_", f.read())                          # 識別は結果に出さない
         n = len(self.calls())
         self.assertEqual(self.run_auto().returncode, 0)                    # 終わっていれば何もしない
         self.assertEqual(len(self.calls()), n)
 
-    def test_different_session_after_boot_is_recorded(self):
-        self._write(os.path.join(self.fake, "sid-boot"), "session_" + "B" * 24)
+    def test_old_server_reprinting_its_line_is_not_a_return(self):
+        # C の重要 1 (i)：止まる側が自分の行をもう一度出し、新しいサーバは何も出さない → 「同じ」と読まない
+        self.fk("old-line", "")
+        self.fk("sids-restart", "")
         self.run_auto()
-        self.run_auto()
-        o = self.obs()
-        self.assertEqual((o["m3.boot_same"], o["m3.control_same"]), ("no", "yes"))
+        self.assertEqual(self.obs()["m3.control_same"], "no-session")
 
-    def test_no_session_after_boot_is_recorded(self):
-        self._write(os.path.join(self.fake, "no-boot-session"), "")
+    def test_old_line_then_different_new_session_is_not_same(self):
+        # C の重要 1 (ii)：古い行の後に、新しいサーバが別のセッションを出す → 「違う」
+        self.fk("old-line", "")
+        self.fk("sids-restart", S2)
         self.run_auto()
-        self.run_auto()
+        self.assertEqual(self.obs()["m3.control_same"], "no")
+
+    def test_boot_order_new_then_returned_is_same(self):
+        # E の重大 2：起動の後に新しいセッションの行が先、戻った前のセッションの行が後でも「同じ」（集合で読む）
+        # 前のセッションは S3。起動の後は新しい S1 が先に出て、戻った S3 が後。並べ替えても行の順でも S3 は先頭にならない
+        self.fk("sids-start", S3)
+        self.fk("sids-boot", f"{S1} {S3}")
+        self.both()
+        o = self.obs()
+        self.assertEqual((o["m3.boot_same"], o["m3.boot_sessions"]), ("yes", "2"))
+
+    def test_boot_compares_with_session_before_reboot(self):
+        # 対照で別のセッションになったら、起動の後は対照の後の物（再起動の直前の物）と比べ、最初の物とも別に記録する
+        self.fk("sids-restart", S2)
+        self.both()
+        o = self.obs()
+        self.assertEqual((o["m3.control_same"], o["m3.boot_same"], o["m3.boot_same_as_first"]), ("no", "yes", "no"))
+
+    def test_different_session_after_boot(self):
+        self.fk("sids-boot", S3)
+        self.both()
+        self.assertEqual((self.obs()["m3.boot_same"], self.obs()["m3.control_same"]), ("no", "yes"))
+
+    def test_no_session_after_boot(self):
+        self.fk("sids-boot", "")
+        self.both()
         self.assertEqual(self.obs()["m3.after_boot_session"], "no")
         self.assertIn("final done", self.stages())
 
-    def test_no_session_at_start_stops_before_reboot(self):
-        self._write(os.path.join(self.fake, "no-session"), "")
+    def test_reboot_stop_words_are_recorded(self):
+        # E の重大 1：再起動の時の止め方を、打ち切り・子が無い・行が無いと分けて残す
+        for word, want in (("timeout 55", "timeout"), ("no-child", "no-child"), ("none", "no-line")):
+            with self.subTest(word=word):
+                self.setUp()
+                self.fk("stop-reboot", word)
+                self.both()
+                self.assertEqual(self.obs()["m3.reboot_stop"], want)
+
+    def test_control_stop_without_line_is_no_line(self):
+        self.fk("stop-control", "none")
+        self.run_auto()
+        self.assertEqual(self.obs()["m3.control_stop"], "no-line")
+
+    def test_no_session_at_start_stops_and_cleans_up(self):
+        self.fk("no-session", "")
         self.assertEqual(self.run_auto().returncode, 1)
         self.assertIn(["start-rc", "failed", "no-session"], self.state())
         self.assertNotIn("systemctl reboot", self.calls())
+        self.assertIn(f"systemctl disable --now {UNIT}", self.calls())    # 失敗の道でも残さない
+        self.assertEqual(self.stages()[-2:], ["cleanup done", "final failed"])
 
     def test_rc_not_active_before_reboot_stops(self):
-        self._write(os.path.join(self.fake, "active"), "failed\n")
+        self.fk("active", "failed\n")
         self.run_auto()
         self.assertIn(["reboot", "failed", "rc-not-active-before-reboot"], self.state())
         self.assertNotIn("systemctl reboot", self.calls())
@@ -166,27 +238,19 @@ class RcAutoTest(M3Base):
         self.assertEqual(self.run_auto().returncode, 1)
         self.assertEqual(self.calls(), [])
 
-    def test_unexpected_exit_after_boot_is_recorded(self):
+    def test_unexpected_exit_after_boot_is_recorded_and_cleans_up(self):
         self.run_auto()
         self.run_auto(M3_FAULT="after-boot")
         st = self.state()
         self.assertIn(["after-boot", "failed", "unexpected-exit=1"], st)
         self.assertEqual(st[-1][:2], ["final", "failed"])
-
-    def test_same_second_old_lines_are_not_taken_as_new(self):
-        # 前の行と同じ秒でも、新しい行が出るまで待つ（数が増えたことを印に）。restart で別の識別が出れば「違う」
-        self._write(os.path.join(self.fake, "sid-restart"), "session_" + "C" * 24)
-        self.run_auto()
-        self.assertEqual(self.obs()["m3.control_same"], "no")
+        self.assertIn(f"systemctl disable --now {UNIT}", self.calls())
 
     def test_restarts_during_settle_are_seen(self):
         self.run_auto()
-        self._write(os.path.join(self.fake, "restarts"), "2\n")
-        self._write(os.path.join(self.fake, "mainpid"), "4243\n")
-        # after-boot の時の pid を残す前に変わる形を作らないため、after-boot を先に済ませる
-        self.run_auto(M3_SETTLE="0")
-        o = self.obs()
-        self.assertEqual(o["m3.settle_restarts"], "2")
+        self.fk("restarts", "2\n")
+        self.run_auto()
+        self.assertEqual(self.obs()["m3.settle_restarts"], "2")
 
     def test_env_is_read_as_data_not_executed(self):
         canary = os.path.join(self.tmp, "executed")
@@ -194,13 +258,16 @@ class RcAutoTest(M3Base):
             f.write(f'touch "{canary}"\n')
         self.run_auto()
         self.assertFalse(os.path.exists(canary))
-        self.assertIn("start-rc done", self.stages())
 
-    def test_env_with_bad_unit_is_refused(self):
-        self._write(os.path.join(self.work, "env"), 'declare -- RC_UNIT="ssh.service"\n')
-        self.run_auto()
-        self.assertIn(["env", "failed", "env-read"], self.state())
-        self.assertEqual([c for c in self.calls() if c.startswith("systemctl start")], [])
+    def test_env_with_bad_or_missing_unit_is_refused(self):
+        for text in (f'declare -- RC_UNIT="ssh.service"\ndeclare -- AUTO_UNIT="{AUTO_UNIT}"\n',
+                     f'declare -- RC_UNIT="{UNIT}"\n'):
+            with self.subTest(text=text):
+                self.setUp()
+                self._write(os.path.join(self.work, "env"), text)
+                self.run_auto()
+                self.assertIn(["env", "failed", "env-read"], self.state())
+                self.assertEqual(self.calls(), [])
 
 
 class RcCollectTest(M3Base):
@@ -213,70 +280,74 @@ class RcCollectTest(M3Base):
         p = self.run_collect(M3_LIMIT="1")
         self.assertIn("=== M3 未完了 stage=check done ===", p.stdout)
 
-    def test_collect_redacts_session_url_and_names(self):
-        self.run_auto()
-        self.run_auto()
+    def test_collect_has_each_invocation_and_redacts(self):
+        self.both()
+        mail = "a" + "@" + "b.example"                                   # 試験の値は実行の時に組む（漏えいの検査）
+        ip = ".".join(["10", "1", "2", "3"])
         with open(os.path.join(self.fake, "journal"), "a") as f:
-            f.write("9999999999 started on testbox by alice\n")
+            f.write(f"9999999999 inv3 \x1b[2Kstarted by alice {mail} from {ip} env_ABCDEF123456\n")
         p = self.run_collect()
         self.assertIn("final done", p.stdout)
-        self.assertNotIn("session_", p.stdout)
-        self.assertNotIn("https://", p.stdout)
-        self.assertNotIn("testbox", p.stdout)
-        self.assertNotIn("alice", p.stdout)
-        self.assertIn("<URL>", p.stdout)
+        for k in ("start", "control", "before-reboot", "boot"):
+            self.assertIn(f"=== M3 JOURNAL {k} BEGIN", p.stdout)
+        self.assertIn("ExecStop: sent-exited", p.stdout)                   # 止め方の行が写しに入る
+        for bad in ("session_", "https://", "testbox", "alice", mail, ip, "env_ABC", "\x1b"):
+            self.assertNotIn(bad, p.stdout)
+        for good in ("<URL>", "<EMAIL>", "<IP>", "<env-ID>", "<NAME>"):
+            self.assertIn(good, p.stdout)
 
 
-SETUP = os.path.join(ROOT, "tools", "m3", "rc_setup.sh")
-
-
+@unittest.skipUnless(os.geteuid() == 0, "root だけ（rc_setup.sh は root でなければ何もしない）")
 class RcSetupTest(M3Base):
     def setUp(self):
         super().setUp()
-        for t in ("id", "chmod", "pgrep", "kill", "script", "python3"):
+        for t in ("id", "chmod", "pgrep", "kill", "script"):
             p = shutil.which(t)
             if p and not os.path.exists(os.path.join(self.bin, t)):
                 os.symlink(p, os.path.join(self.bin, t))
         self._script(os.path.join(self.bin, "systemd-analyze"), '#!/bin/bash\necho "systemd-analyze $*" >> "$FAKE_DIR/calls"\n')
         self.units = os.path.join(self.tmp, "units")
         self.rcdir = os.path.join(self.tmp, "rc")
-        os.makedirs(self.units)
-        os.makedirs(self.rcdir)
+        self.jdir = os.path.join(self.tmp, "journal-dir")
+        for d in (self.units, self.rcdir, self.jdir):
+            os.makedirs(d)
         self.claude = os.path.join(self.tmp, "claude")
         self._script(self.claude, "#!/bin/bash\nexit 0\n")
         self.w2 = os.path.join(self.tmp, "w2")
 
     def run_setup(self, **kw):
-        e = self.env(M3_UNIT_DIR=self.units, M3_WORK=self.w2, M3_RC_DIR=self.rcdir, M3_CLAUDE=self.claude, **kw)
+        e = self.env(M3_UNIT_DIR=self.units, M3_WORK=self.w2, M3_RC_DIR=self.rcdir, M3_CLAUDE=self.claude,
+                     M3_JOURNAL_DIR=self.jdir)
+        e.update(kw)
         return subprocess.run([os.path.join(self.bin, "bash"), SETUP], env=e, capture_output=True, text=True, timeout=60)
 
     def test_setup_writes_units_and_starts_auto(self):
-        if os.geteuid() != 0:
-            self.skipTest("root だけ")
         p = self.run_setup()
         self.assertIn("=== M3-SETUP END ===", p.stdout, p.stdout + p.stderr)
         with open(os.path.join(self.units, UNIT)) as f:
             unit = f.read()
         self.assertIn(f'ExecStart=/usr/bin/script -q -e -f -c "exec {self.claude} remote-control --name arh-rc-test" /dev/null', unit)
         self.assertIn("Restart=always", unit)
-        self.assertIn(f"Environment=HOME={self.fake}", unit)                # root のホームは実行時に読む
+        self.assertIn(f"Environment=HOME={self.fake}", unit)
         self.assertIn("After=network-online.target", unit)
-        self.assertNotIn("--no-create-session-in-dir", unit)
         c = self.calls()
-        self.assertIn(f"systemctl enable --quiet {UNIT} arh-m3-auto.service", c)
-        self.assertIn("systemctl start --no-block arh-m3-auto.service", c)
+        self.assertIn(f"systemctl enable --quiet {UNIT} {AUTO_UNIT}", c)
+        self.assertIn(f"systemctl start --no-block {AUTO_UNIT}", c)
         self.assertTrue([x for x in c if x.startswith("systemd-analyze verify")])
         with open(os.path.join(self.w2, "env")) as f:
-            self.assertEqual(f.read(), f'declare -- RC_UNIT="{UNIT}"\n')
+            self.assertEqual(f.read(), f'declare -- RC_UNIT="{UNIT}"\ndeclare -- AUTO_UNIT="{AUTO_UNIT}"\n')
 
-    def test_execstop_sends_sigint_to_script_child(self):
-        # unit の ExecStop の行に、systemd と同じ置き換え（$$ → $、$MAINPID → pid）をして、本物の script の子に流す。
-        # 子が受けるのは SIGINT だけで、後始末の後に終わる（#107 の 0.4。C・E が手元で確かめた形）
-        if os.geteuid() != 0:
-            self.skipTest("root だけ")
-        self.run_setup()
+    def _run_stop(self, mainpid):
         with open(os.path.join(self.units, UNIT)) as f:
             stop = next(l for l in f if l.startswith("ExecStop="))[len("ExecStop="):].rstrip("\n")
+        cmd = stop.replace("$MAINPID", str(mainpid)).replace("$$", "$")       # systemd と同じ置き換え
+        self.assertTrue(cmd.startswith("/bin/sh -c '") and cmd.endswith("'"), cmd)
+        return subprocess.run(["/bin/sh", "-c", cmd[len("/bin/sh -c '"):-1]], capture_output=True, text=True, timeout=70)
+
+    def test_execstop_sends_sigint_to_script_child(self):
+        # 作った unit の ExecStop を、本物の script の子（代わりの小さいプロセス）に流す：子が受けるのは SIGINT だけで、
+        # 待ちの内に終わり、語は sent-exited（#107 の 0.4、PR #110 の E の重大 1）
+        self.run_setup()
         child = os.path.join(self.tmp, "child.py")
         log = os.path.join(self.tmp, "sig.log")
         self._write(child, "import signal,sys,time\n"
@@ -286,32 +357,39 @@ class RcSetupTest(M3Base):
         sc = subprocess.Popen(["script", "-q", "-e", "-f", "-c", f"exec {shutil.which('python3')} -I {child} {log}", "/dev/null"],
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            import time
             for _ in range(100):                     # 子が信号の受け手を置き終わる（記録のファイルを開く）まで待つ
                 if os.path.exists(log):
                     break
                 time.sleep(0.1)
             time.sleep(0.2)
-            cmd = stop.replace("$MAINPID", str(sc.pid)).replace("$$", "$")
-            argv = ["/bin/sh", "-c", cmd.split("-c ", 1)[1].strip().strip("'")]
-            out = subprocess.run(argv, capture_output=True, text=True, timeout=70)
+            out = self._run_stop(sc.pid)
             sc.wait(timeout=30)
         finally:
             if sc.poll() is None:
                 sc.kill()
         with open(log) as f:
             self.assertEqual(f.read().split(), ["SIGINT"])
-        self.assertIn("ExecStop: 打ち切り no", out.stdout)
+        self.assertRegex(out.stdout.strip(), r"^ExecStop: sent-exited \d+$")
 
-    def test_setup_refuses_gpu_host_and_earlier_run(self):
+    def test_execstop_without_child_says_no_child(self):
+        self.run_setup()
+        sl = subprocess.Popen(["sleep", "30"])                     # 子の無いプロセス
+        try:
+            out = self._run_stop(sl.pid)
+        finally:
+            sl.kill()
+            sl.wait()
+        self.assertEqual(out.stdout.strip(), "ExecStop: no-child")
+
+    def test_setup_refuses_gpu_host_volatile_journal_and_earlier_run(self):
         self._script(os.path.join(self.bin, "nvidia-smi"), "#!/bin/bash\nexit 0\n")
-        p = self.run_setup()
-        self.assertIn("ABORT step=gpu-present", p.stdout)
-        self.assertEqual(os.listdir(self.units), [])
+        self.assertIn("ABORT step=gpu-present", self.run_setup().stdout)
         os.unlink(os.path.join(self.bin, "nvidia-smi"))
+        self.assertIn("ABORT step=journal-not-persistent",
+                      self.run_setup(M3_JOURNAL_DIR=os.path.join(self.tmp, "none")).stdout)
+        shutil.rmtree(self.w2, True)                              # 上の止まりは作業の場所を作る前
         os.makedirs(self.w2)
-        p = self.run_setup()
-        self.assertIn("ABORT step=earlier-run", p.stdout)
+        self.assertIn("ABORT step=earlier-run", self.run_setup().stdout)
         self.assertEqual(os.listdir(self.units), [])
 
 
