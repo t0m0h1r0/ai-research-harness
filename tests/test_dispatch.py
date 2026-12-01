@@ -900,6 +900,39 @@ class SystemdLauncherTests(Env):
                           no_lease=True, run=slow, proc_root=self.fake_proc)
         self.assertEqual(rep["launched"][0]["requested"], False)
 
+    def test_failed_start_records_exit_and_cause_without_message(self):
+        # 頼めなかった理由を、終了コードと決まった語で残す。標準エラーの文字列は報告に入れない（M5 の 4 回目、C の判定。R-OPS-5）
+        for err, cause in (("Failed to start arh-role@a.service: Access denied\n", "access-denied"),
+                           ("Failed to start arh-role@a.service: Interactive authentication required.\n", "auth-required"),
+                           ("Failed to connect to bus: No such file or directory\n", "bus"),
+                           ("Unit arh-role@a.service not found.\n", "unit-not-found"),
+                           ("something at host-x9 " + "/ho" + "me/someone\n", "other"), ("", "no-message")):   # 場所は実行時に組み立てる
+            if os.path.exists(self.paths.launch("a")):
+                os.unlink(self.paths.launch("a"))                      # 毎回 1 回目として頼む（3 回で不明にしない）
+            def fail(argv, **k):
+                if argv[1] == "start":
+                    return subprocess.CompletedProcess(argv, 4, "", err)
+                return systemctl({})(argv, **k)
+            rep = dp.dispatch(self.c, self.paths, "/cfg", reads(it(1, "owner:a", "status:ready")), NOW,
+                              launcher="systemd", no_lease=True, run=fail, proc_root=self.fake_proc)
+            self.assertEqual(rep["launched"][0], {"role": "a", "requested": False, "attempt": rep["launched"][0]["attempt"],
+                                                  "via": "systemd", "exit": 4, "cause": cause})
+            if err:
+                self.assertNotIn(err.strip()[-12:], json.dumps(rep, ensure_ascii=False))
+
+    def test_start_timeout_and_exec_error_causes(self):
+        for exc, cause in ((subprocess.TimeoutExpired(["systemctl"], 60), "timeout"), (OSError("x"), "exec-error")):
+            if os.path.exists(self.paths.launch("a")):
+                os.unlink(self.paths.launch("a"))
+            def boom(argv, **k):
+                if argv[1] == "start":
+                    raise exc
+                return systemctl({})(argv, **k)
+            rep = dp.dispatch(self.c, self.paths, "/cfg", reads(it(1, "owner:a", "status:ready")), NOW,
+                              launcher="systemd", no_lease=True, run=boom, proc_root=self.fake_proc)
+            self.assertEqual(rep["launched"][0]["cause"], cause)
+            self.assertEqual(rep["launched"][0]["requested"], False)
+
     def test_failed_systemctl_start_is_counted(self):
         for k in range(3):
             rep, starts = self.cycle(k, start_rc=4)                    # polkit の拒否など
