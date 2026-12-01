@@ -468,6 +468,17 @@ class ResearchTests(Base):
         fr = FakeRunner(lambda *a: done(1), status=done(0, " M a.py\n"))   # 失敗は失敗のまま
         self.assertEqual(vf.check_research_tests(self.cfg, fr, self.paths)[0], vf.FAIL)
 
+    def test_pinned_rev_must_match_the_checked_version(self):
+        # repositories.<key>.rev があれば、確かめた版（rev-parse HEAD）と照らす。違えば通っても MISSING（C・E の PR #117 の軽微 2）
+        ok = lambda *a: done(0)
+        self.cfg["repositories"]["research"]["rev"] = "cd" * 20                # 偽物の HEAD と同じ
+        self.assertEqual(vf.check_research_tests(self.cfg, FakeRunner(ok), self.paths)[0], vf.PASS)
+        self.cfg["repositories"]["research"]["rev"] = "ab" * 20                # 段の後に HEAD が動いた形
+        res, detail = vf.check_research_tests(self.cfg, FakeRunner(ok), self.paths)
+        self.assertEqual(res, vf.MISSING)
+        self.assertIn("固定の版（abababababab）と違う", detail)
+        self.assertEqual(vf.check_research_tests(self.cfg, FakeRunner(lambda *a: done(1)), self.paths)[0], vf.FAIL)
+
     def test_clean_is_read_past_the_clone_settings(self):
         # クローンの設定で変更を隠させない（E の判定 PR #80 の Minor 1）：未追跡の一覧の設定・info/exclude・索引の印
         ok = lambda *a: done(0)

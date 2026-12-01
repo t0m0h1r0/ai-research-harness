@@ -97,7 +97,7 @@ def _head(runner, r: str, dest: str) -> str | None:
     """クローンの HEAD の SHA（読み取り。--no-optional-locks）。読めない・形が違えば None。"""
     h = _role(runner, r, ["git", *_verify.GIT_RO, "-C", dest, "rev-parse", "HEAD"], None, 60, "git")
     out = h.stdout.strip() if h.returncode == 0 else ""
-    return out if re.match(r"^[0-9a-f]{40}$", out) else None
+    return out if re.fullmatch(r"[0-9a-f]{40}", out) else None
 
 
 def stage_repositories(cfg: dict, root: str, runner, dry: bool, tool: str) -> dict[str, Any]:
@@ -140,8 +140,12 @@ def _repos_role(cfg, root, runner, dry, r, keys, hook_src, author, rep) -> None:
                 raise StageError(f"{r}/{key}：既にある物が git のリポジトリでない（上書きしない）")
             if p.stdout.strip() != url:
                 raise StageError(f"{r}/{key}：既にあるクローンの URL が設定と違う（上書きしない）")
-            if rev and _head(runner, r, dest) != rev:
-                raise StageError(f"{r}/{key}：既にあるクローンの版が固定の版（{rev[:12]}）と違う（変えない。R-DEP-3）")
+            if rev:
+                cur = _head(runner, r, dest)
+                if cur is None:
+                    raise StageError(f"{r}/{key}：既にあるクローンの版を読めない（固定の版と照らせない。変えない。R-DEP-3）")
+                if cur != rev:
+                    raise StageError(f"{r}/{key}：既にあるクローンの版が固定の版（{rev[:12]}）と違う（変えない。R-DEP-3）")
             rep["same"] += 1
         else:
             if dry:

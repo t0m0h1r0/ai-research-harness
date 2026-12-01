@@ -373,8 +373,6 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(any("noreply の形" in e for e in config.validate(d, public=False)))
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class PinnedRevTests(Base):
@@ -429,6 +427,16 @@ class PinnedRevTests(Base):
                                                                                   and "--get" not in a)])
         self.assertEqual(open(os.path.join(self.dest(), ".git", "fakehead")).read(), "ab" * 20)   # 変えていない
 
+    def test_existing_clone_with_unreadable_head_is_conflict(self):
+        # 既にあるクローンの版が読めない時も、固定の版と照らせないので止める（E の PR #117 の軽微 2）
+        del self.cfg["repositories"]["research"]["rev"]
+        self.repos()
+        self.cfg["repositories"]["research"]["rev"] = self.REV
+        FakeRole._w(os.path.join(self.dest(), ".git", "fakehead"), "not-a-sha")
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("既にあるクローンの版を読めない", rep["problems"][0])
+
     def test_dry_run_shows_pin_and_runs_nothing(self):
         self.runner.calls = []
         rep = self.repos(dry=True)
@@ -443,13 +451,26 @@ class RevConfigTests(unittest.TestCase):
             base = tomllib.load(f)
         ok = "0123456789abcdef" * 2 + "01234567"
         for value, good in ((ok, True), (ok.upper(), False), (ok[:39], False), (ok + "0", False), ("main", False),
-                            ("v1.0", False), ("HEAD", False), (ok[:12], False)):
+                            ("v1.0", False), ("HEAD", False), (ok[:12], False), (ok + "\n", False)):   # 末尾の改行（C の軽微 1）
             d = __import__("copy").deepcopy(base)
             d["repositories"]["research"]["rev"] = value
             errs = config.validate(d)
             self.assertEqual(errs == [], good, (value, errs))
             if not good:
                 self.assertTrue(any("SHA" in e for e in errs), errs)
+
+    def test_rev_requires_clone(self):
+        # 取得しないリポジトリの固定は、黙って無視せず設定の誤り（E の PR #117 の軽微 3）
+        import tomllib
+        with open(PROFILE, "rb") as f:
+            d = tomllib.load(f)
+        ok = "0123456789abcdef" * 2 + "01234567"
+        key = next(k for k, v in d["repositories"].items() if not v.get("clone"))
+        d["repositories"][key]["rev"] = ok
+        errs = config.validate(d)
+        self.assertTrue(any(f"repositories.{key}.rev" in e and "clone = true" in e for e in errs), errs)
+        d["repositories"][key]["clone"] = True
+        self.assertFalse([e for e in config.validate(d) if f"repositories.{key}.rev" in e])
 
 
 REAL_POPEN = subprocess.Popen
@@ -515,3 +536,5 @@ class RealGitPinTests(Base):
         self.assertIn("取り出せない", rep["problems"][0])
         self.assertFalse(os.path.exists(self.dest()))
 
+if __name__ == "__main__":
+    unittest.main()
