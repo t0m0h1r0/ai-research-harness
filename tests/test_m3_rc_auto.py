@@ -81,7 +81,8 @@ class M3Base(unittest.TestCase):
         self.fake = os.path.join(self.tmp, "fake")
         self.bin = os.path.join(self.tmp, "bin")
         self.work = os.path.join(self.tmp, "arh-m3")
-        for d in (self.fake, self.bin, self.work):
+        self.dev = os.path.join(self.tmp, "dev")               # GPU の装置の検査の場所（このホストの /dev に依らない）
+        for d in (self.fake, self.bin, self.work, self.dev):
             os.makedirs(d)
         for t in REAL:
             p = shutil.which(t)
@@ -108,7 +109,7 @@ class M3Base(unittest.TestCase):
 
     def env(self, **kw):
         e = {"PATH": self.bin, "FAKE_DIR": self.fake, "M5_BOOT_ID_FILE": os.path.join(self.fake, "boot_id"),
-             "M3_POLL": "0", "M3_LIMIT": "3", "M3_SETTLE": "2", "M3_CTRL_SETTLE": "2", "M3_BOOT_EPOCH": "9000000000", "HOME": self.tmp,
+             "M3_DEV_DIR": self.dev, "M3_POLL": "0", "M3_LIMIT": "3", "M3_SETTLE": "2", "M3_CTRL_SETTLE": "2", "M3_BOOT_EPOCH": "9000000000", "HOME": self.tmp,
              "LANG": "C.UTF-8"}
         e.update(kw)
         return e
@@ -166,6 +167,7 @@ class RcAutoTest(M3Base):
         self.assertEqual((o["m3.settle_active"], o["m3.settle_same_process"], o["m3.settle_restarts"]), ("active", "yes", "0"))
         self.assertEqual(o["m3.stop_to_boot_s"], str(9000000000 - self._req_epoch()))
         self.assertEqual(o["m3.cleanup"], "inactive disabled")             # root の Remote Control を残さない（C の重要 2）
+        self.assertEqual(o["m3.cleanup_auto"], "disabled")                 # 自動の試験の unit も無効（ユーザーの判断、0.6）
         self.assertIn(f"systemctl disable --now {UNIT}", self.calls())
         self.assertIn(f"systemctl disable {AUTO_UNIT}", self.calls())
         self.assertNotIn(f"systemctl disable --now {AUTO_UNIT}", self.calls())   # 自分を止めない
@@ -273,20 +275,24 @@ class RcAutoTest(M3Base):
 
     def test_check_failures_only_clean_up(self):
         # 2 回目の判定 C・E の軽微：check の失敗でも、rc_setup.sh が有効にした unit を無効にする（ほかは何もしない）
-        for case in ("no-mark", "gpu"):
+        for case in ("no-mark", "gpu", "gpu-device"):
             with self.subTest(case=case):
                 self.setUp()
                 if case == "no-mark":
                     os.unlink(os.path.join(self.work, "test-host.ok"))
-                else:
+                elif case == "gpu":
                     self._script(os.path.join(self.bin, "nvidia-smi"), "#!/bin/bash\nexit 0\n")
+                else:
+                    self._write(os.path.join(self.dev, "nvidia0"), "")    # 命令が無くても装置があれば試験用でない
                 self.assertEqual(self.run_auto().returncode, 1)
                 self.assertEqual(self.calls(), [f"systemctl disable --now {UNIT}", f"systemctl disable {AUTO_UNIT}",
-                                                f"systemctl is-enabled {UNIT}", f"systemctl show -p ActiveState --value {UNIT}"])
+                                                f"systemctl is-enabled {UNIT}", f"systemctl show -p ActiveState --value {UNIT}",
+                                                f"systemctl is-enabled {AUTO_UNIT}"])
                 self.assertEqual(self.stages()[-2:], ["cleanup done", "final failed"])
                 self.assertEqual(self.obs()["m3.cleanup"], "inactive disabled")   # is-enabled の終了 1 で行が増えない
+                self.assertEqual(self.obs()["m3.cleanup_auto"], "disabled")
                 with open(os.path.join(self.work, "obs.tsv")) as f:
-                    self.assertEqual(len(f.read().splitlines()), 1)
+                    self.assertEqual(len(f.read().splitlines()), 2)
 
     def test_unexpected_exit_after_boot_is_recorded_and_cleans_up(self):
         self.run_auto()
@@ -353,11 +359,15 @@ class RcCollectTest(M3Base):
 class RcSetupTest(M3Base):
     def setUp(self):
         super().setUp()
-        for t in ("id", "chmod", "pgrep", "kill", "script"):
+        for t in ("id", "chmod", "kill", "script"):
             p = shutil.which(t)
             if p and not os.path.exists(os.path.join(self.bin, t)):
                 os.symlink(p, os.path.join(self.bin, t))
         self._script(os.path.join(self.bin, "systemd-analyze"), '#!/bin/bash\necho "systemd-analyze $*" >> "$FAKE_DIR/calls"\n')
+        # 偽の pgrep：動いている Remote Control のサーバの数（FAKE_DIR/rc-count、既定 0）。このホストの本物のプロセスに依らない
+        self._script(os.path.join(self.bin, "pgrep"),
+                     '#!/bin/bash\necho "pgrep $*" >> "$FAKE_DIR/calls"\nn=$(cat "$FAKE_DIR/rc-count" 2>/dev/null || echo 0)\n'
+                     'echo "$n"; [ "$n" -gt 0 ]\n')
         self.units = os.path.join(self.tmp, "units")
         self.rcdir = os.path.join(self.tmp, "rc")
         self.jdir = os.path.join(self.tmp, "journal-dir")
@@ -437,6 +447,13 @@ class RcSetupTest(M3Base):
         self._script(os.path.join(self.bin, "nvidia-smi"), "#!/bin/bash\nexit 0\n")
         self.assertIn("ABORT step=gpu-present", self.run_setup().stdout)
         os.unlink(os.path.join(self.bin, "nvidia-smi"))
+        self._write(os.path.join(self.dev, "nvidia0"), "")                  # 命令が無くても、装置があれば止める
+        self.assertIn("ABORT step=gpu-device", self.run_setup().stdout)
+        os.unlink(os.path.join(self.dev, "nvidia0"))
+        self.fk("rc-count", "2")                                             # 研究のホスト：ほかのサーバが動いている
+        self.assertIn("ABORT step=rc-server-running", self.run_setup().stdout)
+        self.assertTrue([c for c in self.calls() if c.startswith("pgrep -c -f ") and "remote-control" in c])
+        self.fk("rc-count", "0")
         self.assertIn("ABORT step=journal-not-persistent",
                       self.run_setup(M3_JOURNAL_DIR=os.path.join(self.tmp, "none")).stdout)
         shutil.rmtree(self.w2, True)                              # 上の止まりは作業の場所を作る前
