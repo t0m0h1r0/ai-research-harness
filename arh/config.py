@@ -156,6 +156,8 @@ SCHEMA = {
         "url": F(str, True, _str(re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+(\.git)?$"), "https の GitHub の URL")),
         "default_branch": F(str, True),
         "clone": F(bool, False),                       # 役割の作業の場所に取得するか
+        # 取得の後に固定する版（コミットの SHA 40 字だけ。枝・タグ・短い SHA は受けない。#91）。無ければ default_branch の先頭
+        "rev": F(str, False, _str(re.compile(r"^[0-9a-f]{40}$"), "コミットの SHA（小文字の 16 進 40 字）")),
     }),
     "deploy": (True, {
         "root": F(str, True),

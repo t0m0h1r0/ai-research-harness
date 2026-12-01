@@ -3,7 +3,9 @@
 
 - repositories：`repositories.<key>.clone = true` の物を `<deploy.root>/<workdir>/<key>` に取得（一時の名前に取得してから
   名前を変える。途中で止まっても最終の場所に作りかけを残さない。一時の名前の残りは消さずに報告）。既にあるクローンは
-  変えない（R-DEP-3：URL が同じなら「同じ」、違えば衝突で止める。fetch もしない）。コミットの作者（R-SEC-8：ローカルの
+  変えない（R-DEP-3：URL が同じなら「同じ」、違えば衝突で止める。fetch もしない）。`repositories.<key>.rev`（SHA 40 字）が
+  あれば、取得の後に一時の名前の中で `checkout --detach <rev>` して HEAD が一致するのを確かめてから名前を変える。既にある
+  クローンの HEAD が違えば、変えずに衝突で止める（#91）。コミットの作者（R-SEC-8：ローカルの
   上書きの `deploy.git_author_name`・`git_author_email`、email は noreply の形だけ）と、漏えいの検査の pre-push のフック。
 - dependencies：役割ごとに別の環境 `<deploy.root>/<workdir>/.venv-<runtime>`（共有の書ける環境は作らない。F の判断）。
   ハッシュつきの固定の一覧（`runtimes.<name>.requirements`）だけを `--require-hashes` で導入。一覧の無い runtime は導入せず
@@ -91,6 +93,13 @@ def _author(cfg: dict) -> tuple[str, str]:
     return name, email
 
 
+def _head(runner, r: str, dest: str) -> str | None:
+    """クローンの HEAD の SHA（読み取り。--no-optional-locks）。読めない・形が違えば None。"""
+    h = _role(runner, r, ["git", *_verify.GIT_RO, "-C", dest, "rev-parse", "HEAD"], None, 60, "git")
+    out = h.stdout.strip() if h.returncode == 0 else ""
+    return out if re.match(r"^[0-9a-f]{40}$", out) else None
+
+
 def stage_repositories(cfg: dict, root: str, runner, dry: bool, tool: str) -> dict[str, Any]:
     """役割ごとに、取得・作者・フック。止める問題があれば status=failed（その役割の後は続けない）。"""
     rep: dict[str, Any] = {"stage": "repositories", "status": "planned" if dry else "done", "actions": [],
@@ -115,6 +124,8 @@ def _repos_role(cfg, root, runner, dry, r, keys, hook_src, author, rep) -> None:
     wd = _under(root, workdir(cfg, r))
     for key in keys:
         url, branch = cfg["repositories"][key]["url"], cfg["repositories"][key]["default_branch"]
+        rev = cfg["repositories"][key].get("rev")
+        pin = f"（版 {rev[:12]} に固定）" if rev else ""
         dest = os.path.join(wd, key)
         if os.path.isdir(wd):
             rep["stray"] += [f"{r}/{n}" for n in sorted(os.listdir(wd)) if n.startswith(f".{key}.tmp-")]
@@ -122,27 +133,37 @@ def _repos_role(cfg, root, runner, dry, r, keys, hook_src, author, rep) -> None:
             if os.path.islink(dest) or not os.path.isdir(dest):
                 raise StageError(f"{r}/{key}：取得の場所にディレクトリでない物がある（上書きしない）")
             if dry:
-                rep["actions"].append(f"{r}/{key}：既にある（dry-run では中身を確かめない）")
+                rep["actions"].append(f"{r}/{key}：既にある（dry-run では中身を確かめない）{pin}")
                 continue
             p = _role(runner, r, ["git", *_verify.GIT_RO, "-C", dest, "config", "--get", "remote.origin.url"], None, 60, "git")
             if p.returncode != 0:
                 raise StageError(f"{r}/{key}：既にある物が git のリポジトリでない（上書きしない）")
             if p.stdout.strip() != url:
                 raise StageError(f"{r}/{key}：既にあるクローンの URL が設定と違う（上書きしない）")
+            if rev and _head(runner, r, dest) != rev:
+                raise StageError(f"{r}/{key}：既にあるクローンの版が固定の版（{rev[:12]}）と違う（変えない。R-DEP-3）")
             rep["same"] += 1
         else:
             if dry:
-                rep["actions"].append(f"{r}/{key}：取得する")
+                rep["actions"].append(f"{r}/{key}：取得する{pin}")
                 continue
             tmp = os.path.join(wd, f".{key}.tmp-{os.urandom(6).hex()}")
             p = _role(runner, r, ["git", "clone", "--quiet", "--branch", branch, url, tmp], wd, CLONE_TIMEOUT,
                       "git clone")
             if p.returncode != 0:
                 raise StageError(f"{r}/{key}：取得に失敗（終了 {p.returncode}。認証か通信。一時の名前は消さずに残す）")
+            if rev:
+                # 一時の名前の中で固定の版を取り出し、一致を確かめてから名前を変える（最終の場所に違う版を置かない）
+                q = _role(runner, r, ["git", "-C", tmp, "checkout", "--quiet", "--detach", rev], None, 300, "git checkout")
+                if q.returncode != 0:
+                    raise StageError(f"{r}/{key}：固定の版（{rev[:12]}）を取り出せない（取得した中に無いか、終了 "
+                                     f"{q.returncode}。一時の名前は消さずに残す）")
+                if _head(runner, r, tmp) != rev:
+                    raise StageError(f"{r}/{key}：取り出した版が固定の版（{rev[:12]}）と一致しない（一時の名前は消さずに残す）")
             if os.path.lexists(dest):
                 raise StageError(f"{r}/{key}：取得の間に別の物ができた（置き換えない）")
             os.rename(tmp, dest)
-            rep["actions"].append(f"{r}/{key}：取得した")
+            rep["actions"].append(f"{r}/{key}：取得した{pin}")
         # 作者（R-SEC-8）
         got = _role(runner, r, ["git", *_verify.GIT_RO, "-C", dest, "config", "--get", "user.email"], None, 60, "git")
         if got.returncode == 0 and got.stdout.strip() not in ("", author[1]):
@@ -168,7 +189,7 @@ def _repos_role(cfg, root, runner, dry, r, keys, hook_src, author, rep) -> None:
         h = _role(runner, r, ["git", *_verify.GIT_RO, "-C", dest, "rev-parse", "HEAD"], None, 60, "git")
         st = _role(runner, r, ["git", *_verify.GIT_RO, "-C", dest, "status", "--porcelain"], None, 120, "git")
         head = h.stdout.strip() if h.returncode == 0 and re.match(r"^[0-9a-f]{40}$", h.stdout.strip()) else None
-        rep["clones"][f"{r}/{key}"] = {"head": head,
+        rep["clones"][f"{r}/{key}"] = {"head": head, "rev": rev,
                                        "clean": (not st.stdout.strip()) if st.returncode == 0 else None}
 
 
