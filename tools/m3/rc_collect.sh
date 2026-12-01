@@ -2,7 +2,7 @@
 # M3 の確かめ（#107）の回収（人の操作の 2 回目。いつ流してもよい。読み取りだけ）。
 # final の印を待ち（上限、既定 50 分）、段の記録（時刻を除く）・観測・Remote Control の unit の journal の写しを出す。
 # 写しは、セッションの識別・URL・ホスト名・利用者名を置き換えてから出す（公開に貼る前に、さらに漏えいの検査に通す）。
-# 使い方：rc_collect.sh [<WORK>]（既定 /var/tmp/arh-m3）
+# 使い方：rc_collect.sh [<WORK>]（既定 /var/tmp/arh-m3＝0.5 の回。回ごとの名の回は /var/tmp/arh-m3-<回>）
 # 試験のための差し替え：M3_POLL（秒）、M3_LIMIT（見回りの回数）
 set -uo pipefail
 WORK=${1:-/var/tmp/arh-m3}

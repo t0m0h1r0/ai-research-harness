@@ -20,6 +20,9 @@ REAL = ["bash", "sh", "python3", "date", "cat", "tr", "awk", "grep", "sync", "mk
         "cut", "head", "tail", "install", "printf", "env", "ls", "sort", "cp"]
 UNIT = "arh-rc-test.service"
 AUTO_UNIT = "arh-m3-auto.service"
+RUN = "r2"                                     # 回ごとの名（rc_setup.sh の引数。F の判断、#107）
+RUN_UNIT = f"arh-rc-test-{RUN}.service"
+RUN_AUTO = f"arh-m3-auto-{RUN}.service"
 S1 = "session_" + "A" * 24
 S2 = "session_" + "B" * 24
 S3 = "session_" + "C" * 24
@@ -41,7 +44,8 @@ case "$1" in
             echo "9000000001 $(inv) Remote Control: https://claude.ai/code/$s" >> "$J"; done
           kill -KILL "$PPID" ;;
   disable) [ "$2" = --now ] && echo inactive > "$FAKE_DIR/active"; echo disabled > "$FAKE_DIR/enabled" ;;
-  is-enabled) e=$(cat "$FAKE_DIR/enabled" 2>/dev/null || echo enabled); echo "$e"; [ "$e" = enabled ] || exit 1 ;;   # 本物と同じ終了
+  is-enabled) e=$(cat "$FAKE_DIR/en-$2" 2>/dev/null || cat "$FAKE_DIR/enabled" 2>/dev/null || echo enabled); echo "$e"; [ "$e" = enabled ] || exit 1 ;;   # 本物と同じ終了
+  is-active) a=$(cat "$FAKE_DIR/act-$2" 2>/dev/null || echo inactive); echo "$a"; [ "$a" = active ] || exit 3 ;;
   show) p=$2; [ "$2" = -p ] && p=$3
         case "$p" in
           InvocationID) inv ;;
@@ -381,32 +385,34 @@ class RcSetupTest(M3Base):
         self.claude = os.path.join(self.tmp, "claude")
         self._script(self.claude, "#!/bin/bash\nexit 0\n")
         self.w2 = os.path.join(self.tmp, "w2")
+        self.args = [RUN]
 
     def run_setup(self, **kw):
         e = self.env(M3_UNIT_DIR=self.units, M3_WORK=self.w2, M3_RC_DIR=self.rcdir, M3_CLAUDE=self.claude,
                      M3_JOURNAL_DIR=self.jdir)
         e.update(kw)
-        return subprocess.run([os.path.join(self.bin, "bash"), SETUP], env=e, capture_output=True, text=True, timeout=60)
+        return subprocess.run([os.path.join(self.bin, "bash"), SETUP, *self.args], env=e, capture_output=True, text=True,
+                              timeout=60)
 
     def test_setup_writes_units_and_starts_auto(self):
         self.fk("rc-count", "1")              # 試験用のホストの形：指示を受ける root の会話が Remote Control のサーバ（C の重要 1）
         p = self.run_setup()
         self.assertIn("=== M3-SETUP END ===", p.stdout, p.stdout + p.stderr)
-        with open(os.path.join(self.units, UNIT)) as f:
+        with open(os.path.join(self.units, RUN_UNIT)) as f:
             unit = f.read()
-        self.assertIn(f'ExecStart=/usr/bin/script -q -e -f -c "exec {self.claude} remote-control --name arh-rc-test" /dev/null', unit)
+        self.assertIn(f'ExecStart=/usr/bin/script -q -e -f -c "exec {self.claude} remote-control --name arh-rc-test-{RUN}" /dev/null', unit)
         self.assertIn("Restart=always", unit)
         self.assertIn(f"Environment=HOME={self.fake}", unit)
         self.assertIn("After=network-online.target", unit)
         c = self.calls()
-        self.assertIn(f"systemctl enable --quiet {UNIT} {AUTO_UNIT}", c)
-        self.assertIn(f"systemctl start --no-block {AUTO_UNIT}", c)
+        self.assertIn(f"systemctl enable --quiet {RUN_UNIT} {RUN_AUTO}", c)
+        self.assertIn(f"systemctl start --no-block {RUN_AUTO}", c)
         self.assertTrue([x for x in c if x.startswith("systemd-analyze verify")])
         with open(os.path.join(self.w2, "env")) as f:
-            self.assertEqual(f.read(), f'declare -- RC_UNIT="{UNIT}"\ndeclare -- AUTO_UNIT="{AUTO_UNIT}"\n')
+            self.assertEqual(f.read(), f'declare -- RC_UNIT="{RUN_UNIT}"\ndeclare -- AUTO_UNIT="{RUN_AUTO}"\n')
 
     def _run_stop(self, mainpid):
-        with open(os.path.join(self.units, UNIT)) as f:
+        with open(os.path.join(self.units, RUN_UNIT)) as f:
             stop = next(l for l in f if l.startswith("ExecStop="))[len("ExecStop="):].rstrip("\n")
         cmd = stop.replace("$MAINPID", str(mainpid)).replace("$$", "$")       # systemd と同じ置き換え
         self.assertTrue(cmd.startswith("/bin/sh -c '") and cmd.endswith("'"), cmd)
@@ -481,3 +487,60 @@ class RcSetupTest(M3Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(os.geteuid() == 0, "root だけ（rc_setup.sh は root でなければ何もしない）")
+class RcSetupPerRunTest(RcSetupTest):
+    """回ごとの名（F の判断、#107）：前の回の unit は、無効・停止なら残したまま次の回を始める。違えば何も変えずに止まる。"""
+
+    def _old_units(self):
+        for u in (UNIT, AUTO_UNIT):                                    # 0.5 の回の名（回が無い名）
+            self._write(os.path.join(self.units, u), "[Unit]\nDescription=old\n")
+
+    def test_previous_run_units_disabled_and_inactive_are_kept(self):
+        self._old_units()
+        for u in (UNIT, AUTO_UNIT):
+            self.fk(f"en-{u}", "disabled")
+        self.fk("rc-count", "1")
+        p = self.run_setup()
+        self.assertIn("=== M3-SETUP END ===", p.stdout, p.stdout + p.stderr)
+        self.assertEqual(sorted(os.listdir(self.units)), sorted([UNIT, AUTO_UNIT, RUN_UNIT, RUN_AUTO]))
+        for u in (UNIT, AUTO_UNIT):                                    # 前の回の物は変えていない
+            self.assertEqual(open(os.path.join(self.units, u)).read(), "[Unit]\nDescription=old\n")
+        self.assertFalse([c for c in self.calls() if ("disable" in c or "enable --" in c) and (f" {UNIT}" in c.split("--quiet")[0])])
+        with open(os.path.join(self.units, RUN_AUTO)) as f:
+            self.assertIn(f"rc_auto.sh {self.w2} {RUN}", f.read())     # 自動の段に回の名を渡す
+
+    def test_previous_run_unit_enabled_or_active_stops_without_change(self):
+        for state, step in ((("enabled", "inactive"), "prev-unit-enabled"), (("disabled", "active"), "prev-unit-active"),
+                            (("", "inactive"), "prev-unit-enabled")):
+            with self.subTest(state=state):
+                self.setUp()
+                self._old_units()
+                self.fk(f"en-{AUTO_UNIT}", "disabled")
+                self.fk(f"act-{AUTO_UNIT}", "inactive")
+                self.fk(f"en-{UNIT}", state[0])
+                self.fk(f"act-{UNIT}", state[1])
+                p = self.run_setup()
+                self.assertIn(f"ABORT step={step}", p.stdout)
+                self.assertEqual(sorted(os.listdir(self.units)), sorted([UNIT, AUTO_UNIT]))   # 何も足していない
+                self.assertFalse(os.path.exists(self.w2))
+
+    def test_same_run_or_bad_name_stops(self):
+        self._write(os.path.join(self.units, RUN_UNIT), "x")
+        self.assertIn("ABORT step=units-exist", self.run_setup().stdout)
+        for bad in ([], ["2"], ["r"], ["r1234"], ["r2;x"], ["../r2"]):
+            self.args = bad
+            self.assertIn("ABORT step=bad-run-name", self.run_setup().stdout)
+
+
+class RcAutoPerRunTest(M3Base):
+    def test_unreadable_env_cleans_up_this_runs_units(self):
+        self._write(os.path.join(self.work, "env"), 'declare -- RC_UNIT="ssh.service"\n')
+        p = subprocess.run([os.path.join(self.bin, "bash"), AUTO, self.work, RUN], env=self.env(), capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual(p.returncode, 1)
+        self.assertIn(f"systemctl disable --now {RUN_UNIT}", self.calls())
+        self.assertIn(f"systemctl disable {RUN_AUTO}", self.calls())
+        self.assertNotIn(f"systemctl disable --now {UNIT}", self.calls())    # 前の回の unit に触れない
+
