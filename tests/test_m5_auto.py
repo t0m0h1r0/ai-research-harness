@@ -296,6 +296,53 @@ class AutoTest(M5AutoBase):
         self.assertEqual(self.irreversible()["kick"], [])
         self.assertEqual(self.irreversible()["reboot"], [])
 
+    def _break_obs(self):
+        # 想定外の終わり方の注入：obs を未定義の変数を読む形に差し替える（env は auto.sh の最初に読まれる）
+        with open(os.path.join(self.auto, "env"), "a") as f:
+            f.write('obs() { printf "%s" "$M5_UNDEFINED_FOR_TEST" >/dev/null; }\n')
+
+    def test_unexpected_exit_after_boot_is_recorded(self):
+        # 起動の後の想定外の終わり方も、段・理由・束が残る（PR #104 の C の重要 1）
+        self._write(os.path.join(self.auto, "state"), "check done 1 -\nreboot requested 2 boot-1\n")
+        self._write(os.path.join(self.fake, "boot_id"), "boot-2\n")
+        self._break_obs()
+        self.assertNotEqual(self.run_auto().returncode, 0)
+        st = self.state()
+        self.assertIn(["after-boot", "failed", "unexpected-exit=1"], st)
+        self.assertIn("section-c:done", self.stages())
+        self.assertEqual(st[-1][:2], ["final", "failed"])
+
+    def test_unexpected_exit_names_the_running_stage(self):
+        # 完了した段の後で落ちても、止まった段（今の段）を書く。5 回目の位置（kick-6 の後・pre-reboot）は pre-reboot
+        self._write(os.path.join(self.auto, "state"), "check done 1 -\nwait-a done 1 -\nstop-claude done 1 -\n" +
+                    "".join(f"kick-{i} started 1 -\nkick-{i} done 1 -\n" for i in range(1, 7)))
+        self._break_obs()
+        self.run_auto()
+        st = self.state()
+        self.assertIn(["pre-reboot", "failed", "unexpected-exit=1"], st)
+        self.assertNotIn(["kick-6", "failed", "unexpected-exit=1"], st)
+        self.assertEqual(self.irreversible()["reboot"], [])
+
+    def test_stop_signal_writes_no_marks(self):
+        # 停止の信号（TERM）では印を書かず、区間 C も流さない（PR #104 の C の重要 3）。次に動いたときに続きから
+        self.add_proc(4194399, ["bash"])                                   # A4 がまだ動いている：wait-a で待つ
+        p = subprocess.Popen([os.path.join(self.bin, "bash"), AUTO, self.work],
+                             env=self.env(M5_POLL="0.2", M5_LIMIT="1000"), stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True)
+        import time
+        for _ in range(50):
+            time.sleep(0.1)
+            if "check:done" in self.stages():
+                break
+        time.sleep(0.5)
+        p.terminate()
+        p.wait(timeout=30)
+        self.assertEqual(p.returncode, 143)
+        self.assertEqual(self.stages(), ["check:done"])                    # failed・final は無い
+        self.assertFalse([c for c in self.calls() if c.startswith("section-c")])
+        with open(os.path.join(self.auto, "log")) as f:
+            self.assertIn("停止の信号で終わる（段 wait-a", f.read())
+
     def test_section_a_lib_does_not_break_pre_reboot(self):
         # 区間 A の lib.sh を読んでも、pre-reboot の観測は auto.sh の obs に書かれ、再起動まで進む
         p = self.run_auto()
