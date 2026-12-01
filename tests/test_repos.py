@@ -72,6 +72,8 @@ class FakeRole:
             if key in " ".join(argv):
                 return done(code)
         a = argv
+        if a[:2] == ["git", "--no-optional-locks"]:      # 読み取りの印を外して照らす（印の有無は別の試験で見る）
+            a = ["git"] + a[2:]
         if a[:2] == ["git", "clone"]:
             dest = a[-1]
             os.makedirs(os.path.join(dest, ".git", "hooks"))
@@ -181,6 +183,17 @@ class RepositoriesTests(Base):
         rep = self.repos()                                              # 2 回目：取得も設定もしない
         self.assertEqual((rep["status"], rep["actions"], rep["same"]), ("done", [], len(self.cfg["roles"])))
         self.assertFalse([a for r, a in self.runner.calls if a[:2] == ["git", "clone"] or a[0] == "install"])
+
+    def test_read_only_git_does_not_take_optional_locks(self):
+        # 読み取りの git は --no-optional-locks（index を書き直さない。M5 の 3 回目の T-10・T-11、#54）。書く git には付けない
+        self.repos()
+        self.repos()
+        gits = [a for r, a in self.runner.calls if a[:1] == ["git"]]
+        reads = [a for a in gits if ("status" in a or "rev-parse" in a or "--get" in a)]
+        writes = [a for a in gits if "clone" in a or ("config" in a and "--get" not in a)]
+        self.assertTrue(reads and writes)
+        self.assertTrue(all(a[1] == "--no-optional-locks" for a in reads), reads)
+        self.assertFalse([a for a in writes if "--no-optional-locks" in a])
 
     def test_existing_clone_is_not_changed(self):
         self.repos()

@@ -271,7 +271,11 @@ def check_models(cfg: dict, config_dir: str, runner: Runner, paths: Paths) -> tu
 #   status：未追跡の一覧の設定（status.showUntrackedFiles）と fsmonitor・untracked のキャッシュを、その場で上書きする
 #   未追跡：`.gitignore` の規則だけで外す（`.git/info/exclude`・利用者の除外のファイルで隠さない）
 #   索引の印：assume-unchanged（小文字）・skip-worktree（S）など、普通（H）でない印が 1 つでもあれば清潔と言わない
-_GIT_C = ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "status.showUntrackedFiles=all"]
+# --no-optional-locks（GIT_OPTIONAL_LOCKS=0 と同じ）：読み取りの git が、index の書き直し（stat の情報の更新）などの
+# 任意の書き込みをしない。確かめる側がクローンを変えない（M5 の 3 回目の T-10・T-11：役割 e のクローンの .git/index だけが
+# 展開の間で変わった。原因は仮説で未確定。#54 の F の判断）
+GIT_RO = ["--no-optional-locks"]
+_GIT_C = GIT_RO + ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "status.showUntrackedFiles=all"]
 CLEAN_CMDS = (["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
               ["ls-files", "--others", "--exclude-per-directory=.gitignore"],
               ["ls-files", "-v"])
@@ -302,7 +306,7 @@ def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dic
     # 未コミットの変更があれば、再現できない確認なので合格に数えない（E の判定 50a95d5 の Minor 1）
     head, clean = None, None
     try:
-        h = runner.as_role(r, ["git", "-C", clone, "rev-parse", "HEAD"], None, 60)
+        h = runner.as_role(r, ["git", *GIT_RO, "-C", clone, "rev-parse", "HEAD"], None, 60)
         out = (h.stdout or "").strip()
         if h.returncode == 0 and re.match(r"^[0-9a-f]{40}$", out):
             head = out[:12]
