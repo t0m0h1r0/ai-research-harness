@@ -406,6 +406,19 @@ class RcCollectTest(M3Base):
         jc = open(os.path.join(self.fake, "jcalls")).read()
         self.assertIn(f"-u {UNIT} --since @{t0} --until @{t1}", jc)
 
+    def test_after_reboot_section_redacts_names_and_ids(self):
+        # after の節にも、ホスト名・利用者名と 32 字の 16 進の識別の置き換えが効く（E の PR #118 の軽微 1・2）
+        self.both()
+        t0 = self._state_time("reboot")
+        hexid = "c" * 32
+        with open(os.path.join(self.fake, "journal"), "a") as f:
+            f.write(f"{t0} {'d' * 32} systemd: started on testbox by alice, job {hexid}\n")
+        p = self.run_collect()
+        out = p.stdout[p.stdout.index("=== M3 JOURNAL after-reboot-all BEGIN"):]
+        self.assertIn("started on <NAME> by <NAME>, job <ID>", out)
+        for bad in ("testbox", "alice", hexid):
+            self.assertNotIn(bad, out)
+
     def test_after_reboot_section_says_when_journal_is_gone(self):
         self.both()
         os.unlink(os.path.join(self.fake, "journal"))
