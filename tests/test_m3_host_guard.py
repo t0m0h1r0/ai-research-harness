@@ -83,6 +83,14 @@ class HostGuardTest(unittest.TestCase):
         p = self.run_guard("--mark-optional")
         self.assertIn("ABORT step=host-gpu", p.stdout)
 
+    def test_missing_search_dirs_do_not_stop_silently_under_set_e(self):
+        # 探す場所（/home など）が無くても、set -e の下で黙って止まらない（貼る文の準備 2 は set -e で流す）
+        shutil.rmtree(os.path.join(self.root, "home"))
+        env = {"PATH": self.bin, "M3_GUARD_ROOT": self.root, "LANG": "C.UTF-8"}
+        p = subprocess.run([os.path.join(self.bin, "bash"), "-euo", "pipefail", GUARD], env=env, capture_output=True,
+                           text=True, timeout=60)
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "=== M3 HOST OK ==="))
+
     def test_guard_is_read_only(self):
         before = sorted(os.walk(self.root))
         self.run_guard()

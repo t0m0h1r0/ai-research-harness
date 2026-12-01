@@ -11,7 +11,7 @@ if command -v nvidia-smi >/dev/null 2>&1 || ls "$R"/dev/nvidia* >/dev/null 2>&1 
   stop host-gpu "GPU がある。研究のホストの見込み"
 fi
 # (2) 研究のリポジトリのクローン（展開の場所 /srv/arh の外。深さ 5 まで、別のファイルの木はたどらない）
-c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 5 -type d -name basilisk-cupy -not -path "$R/srv/arh/*" -print -quit 2>/dev/null)
+c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 5 -type d -name basilisk-cupy -not -path "$R/srv/arh/*" -print -quit 2>/dev/null || true)   # 無い場所があっても、set -e の下で黙って止まらない
 [ -z "$c" ] || stop host-research-clone "研究のリポジトリのクローンがある。研究のホストの見込み"
 # (3) 試験用のホストの印（用意の時に 1 回だけ置く。毎回の手順では置かない）
 if [ "${1:-}" != --mark-optional ]; then
