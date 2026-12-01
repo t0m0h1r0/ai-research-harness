@@ -122,9 +122,36 @@ units_idle() {
 
 mkdir -p "$AUTO"; touch "$STATE" "$AOBS"
 final && { log "終わっている（何もしない）"; exit 0; }
+# 想定外の終わり方（set -u の未定義・ほかの誤りで fail を通らない）でも、止まった段と理由を残し、束を作る
+# （R-OPS-6 の受け入れの条件 (5)。5 回目は kick-6 の後に印なしで落ちた）。止まった段は、今の段の変数 CUR で書く
+# （最後に書いた行の段ではない：PR #104 の C の重要 2）。除くのは、試験用のホストの印の検査の前（何もしない）と、
+# systemctl reboot が戻った後でまだ同じ起動の間（停止を待っている）。停止の信号（TERM・INT・HUP）は別に受け、印を書かずに
+# 終わる（停止の途中で区間 C を流さない：C の重要 3）
+CUR=start
+on_exit() {
+  local rc=$?
+  trap - EXIT
+  set +u
+  final && return
+  if [ "$CUR" = rebooting ] && [ "$(awk '$1 == "reboot" && $2 == "requested" {print $4}' "$STATE" | tail -1)" = "$(boot_id)" ]; then
+    return                                                   # 再起動を待っている間（C の重要 1：起動の後は除かない）
+  fi
+  is_done check || grep -q '^check failed ' "$STATE" 2>/dev/null || return
+  mark "$CUR" failed "unexpected-exit=$rc"
+  run_c
+  mark final failed unexpected-exit
+}
+on_signal() {
+  trap - EXIT
+  log "停止の信号で終わる（段 $CUR。印は書かない。次に動いたときに続きから）"
+  exit 143
+}
+trap on_exit EXIT
+trap on_signal TERM INT HUP
 . "$AUTO/env" || fail env "env-load"                       # TOOL P L FXB JR と、区間 A の state.env・lib.sh の場所
 
 # ---- check：試験用のホストの印（区間 A1 の最初の検査が書いた物）。違えば何もしない
+CUR=check
 [ -s "$AUTO/test-host.ok" ] || { mark check failed "no-test-host-mark"; mark final failed check; exit 1; }
 if command -v nvidia-smi >/dev/null 2>&1; then mark check failed "gpu-present"; mark final failed check; exit 1; fi
 BOOT_A=$(cat "$AUTO/test-host.ok")
@@ -136,6 +163,7 @@ if [ -z "$REQ" ]; then
   is_done check || mark check done
 
   # ---- wait-a：区間 A4 の bash が終わった（印のファイルがあり、その pid がもう無い）
+  CUR=wait-a
   if ! is_done wait-a; then
     n=0
     until [ -s "$AUTO/a4.done" ] && ! [ -e "$PROC/$(cat "$AUTO/a4.done")" ]; do
@@ -145,6 +173,7 @@ if [ -z "$REQ" ]; then
   fi
 
   # ---- stop-claude：このホストの Claude Code を止め、0 を確かめる（会話は自分を止めない。B の要件 3）
+  CUR=stop-claude
   if ! is_done stop-claude; then
     c=$(stop_claude stop-claude) || exit 1; obs auto.claude_stopped "$c"
     mark stop-claude done "found=$c"
@@ -152,6 +181,7 @@ if [ -z "$REQ" ]; then
 
   # ---- kick-1..6：判定を同期で流し、報告と、役割の unit が全て止まったことを印に次へ（固定の間隔は置かない）
   for i in 1 2 3 4 5 6; do
+    CUR="kick-$i"
     is_done "kick-$i" && continue
     # 途中で止まった判定は流し直さない（2 回流すと区間 B の期待が変わる）
     grep -q "^kick-$i started " "$STATE" && fail "kick-$i" "interrupted-before"
@@ -170,24 +200,29 @@ if [ -z "$REQ" ]; then
   done
 
   # ---- pre-reboot：T-14 のジョブが動いている（T-41 の前提を状態で確かめる）
+  CUR=pre-reboot
   if ! is_done pre-reboot; then
-    ST=/var/lib/arh/basilisk-cupy; RT=/srv/arh/basilisk-cupy
-    . "$WORK/state.env" && . "$WORK/lib.sh" || fail pre-reboot "lib-load"
-    j=$(jpid "$JR") || fail pre-reboot "job-state"
+    # 区間 A の state.env・lib.sh は別のシェルの中だけで読む（lib.sh の obs などが、この auto.sh の関数・変数を上書きした：
+    # 5 回目に $OBS が未定義で、印なしで落ちた）
+    j=$(ST=/var/lib/arh/basilisk-cupy RT=/srv/arh/basilisk-cupy; set +u
+        . "$WORK/state.env" && . "$WORK/lib.sh" || exit 3; jpid "$JR") || fail pre-reboot "job-state"
     obs auto.t14_before_reboot "$(printf '%s' "$j" | cut -d' ' -f1-2)"
     case "$j" in "running True "*) ;; *) fail pre-reboot "t14-job-not-running" ;; esac
     mark pre-reboot done
   fi
 
   # ---- reboot：要求の時刻と起動の ID を書いてから再起動する
+  CUR=reboot
   sync
   mark reboot requested "$(boot_id)"
   obs auto.reboot_requested_utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   systemctl reboot || fail reboot "systemctl-reboot"
+  CUR=rebooting                       # ここから停止を待つ（想定外の終わり方の記録から除くのは、この後だけ：PR #104 の C の軽微 1）
   n=0; while :; do n=$((n + 1)); [ "$n" -gt "$LIMIT" ] && fail reboot "not-rebooted"; sleep "$POLL"; done
 fi
 
 # ---- after-boot：起動の ID が変わった・系の起動が終わった・役割 a の利用者の systemd を印に、区間 C を流す
+CUR=after-boot
 OLD=$(awk '$1 == "reboot" && $2 == "requested" {print $4}' "$STATE" | tail -1)
 [ "$(boot_id)" != "$OLD" ] || fail after-boot "same-boot-id"
 if ! is_done after-boot; then
@@ -201,5 +236,6 @@ if ! is_done after-boot; then
   obs auto.user_manager_wait "$um"                                # 来なくても区間 C は流す（T-40 で不一致として見える）
   mark after-boot done
 fi
+CUR=section-c
 run_c
 if is_done section-c; then mark final done; else mark final failed section-c; exit 1; fi
