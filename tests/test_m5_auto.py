@@ -1,0 +1,332 @@
+"""M5 の自動の段（tools/m5/auto.sh）と回収（tools/m5/collect.sh）の試験。
+
+全て偽物で動かす：PATH は偽の命令と、決まった本物の道具（bash・python3・coreutils の一部）へのリンクだけの場所にし、
+本物の systemctl・systemd-run・reboot・id・nvidia-smi には届かない。/proc は偽の場所（M5_PROC）、kill は偽物（M5_KILL）。
+要求仕様 R-OPS-6 の (5)：各段に失敗を注入すると次の段が動かず、止まった段がファイルに残る。完了の印が無ければ、
+時間（見回りの回数）がたっても次の段が動かない。完了の印が無い状態で取り消せない操作（止める・判定・再起動）を呼ばない。
+"""
+import hashlib
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+AUTO = os.path.join(ROOT, "tools", "m5", "auto.sh")
+COLLECT = os.path.join(ROOT, "tools", "m5", "collect.sh")
+REAL_TOOLS = ["bash", "sh", "python3", "date", "cat", "tr", "awk", "grep", "sleep", "sync", "mkdir", "touch", "dirname",
+              "cut", "paste", "tail", "sha256sum", "wc", "printf", "rm", "ls", "env", "head"]
+FAKE_PIDS = [4194301, 4194302, 4194303]        # 実在しない pid（偽の kill が使われなくても、本物に当たらない）
+
+SYSTEMCTL = r"""#!/bin/bash
+echo "systemctl $*" >> "$FAKE_DIR/calls"
+case "$1" in
+  list-jobs) cat "$FAKE_DIR/jobs" 2>/dev/null ;;
+  show) u=${@: -1}; cat "$FAKE_DIR/unit-$u" 2>/dev/null || echo inactive ;;
+  reboot)
+    [ -e "$FAKE_DIR/reboot-fails" ] && exit 1
+    echo "boot-2" > "$FAKE_DIR/boot_id"
+    [ -e "$FAKE_DIR/reboot-noop" ] || kill -KILL "$PPID" ;;      # 停止で auto.sh が止まる形
+  is-system-running) echo running ;;
+  is-active) cat "$FAKE_DIR/user-manager" 2>/dev/null || echo active ;;
+esac
+exit 0
+"""
+SYSTEMD_RUN = r"""#!/bin/bash
+echo "systemd-run $*" >> "$FAKE_DIR/calls"
+n=$(grep -c '^systemd-run ' "$FAKE_DIR/calls")
+for a in "$@"; do case "$a" in StandardOutput=file:*) out=${a#StandardOutput=file:} ;; esac; done
+[ "$n" = "${FAKE_KICK_NOREPORT:-0}" ] && exit 0
+printf '{"at": "x", "kick": %s}\n' "$n" > "$out"
+exit 0
+"""
+KILL = r"""#!/bin/bash
+echo "kill $*" >> "$FAKE_DIR/calls"
+sig=$1; shift
+for p in "$@"; do
+  [ "$sig" = -TERM ] && [ -e "$FAKE_DIR/term-ignored" ] && continue
+  rm -rf "$M5_PROC/$p"
+done
+"""
+ID = "#!/bin/bash\necho 4001\n"
+SECTION_C = r"""#!/bin/bash
+echo "section-c $1" >> "$FAKE_DIR/calls"
+echo "C の出力"
+printf 'QUJD' > "$1/evidence.gz.b64"
+exit "${FAKE_C_EXIT:-0}"
+"""
+
+
+class M5AutoBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.fake = os.path.join(self.tmp, "fake")
+        self.bin = os.path.join(self.tmp, "bin")
+        self.proc = os.path.join(self.tmp, "proc")
+        self.work = os.path.join(self.tmp, "arh-m5.x")
+        self.auto = os.path.join(self.work, "auto")
+        for d in (self.fake, self.bin, self.proc, self.auto):
+            os.makedirs(d)
+        for t in REAL_TOOLS:
+            p = shutil.which(t)
+            if p:
+                os.symlink(p, os.path.join(self.bin, t))
+        for name, body in (("systemctl", SYSTEMCTL), ("systemd-run", SYSTEMD_RUN), ("id", ID)):
+            self._script(os.path.join(self.bin, name), body)
+        self.kill = self._script(os.path.join(self.tmp, "fakekill"), KILL)
+        self.section_c = self._script(os.path.join(self.tmp, "section_c.sh"), SECTION_C)
+        self._write(os.path.join(self.fake, "boot_id"), "boot-1\n")
+        self._write(os.path.join(self.auto, "test-host.ok"), "boot-1")
+        self._write(os.path.join(self.auto, "a4.done"), "4194399")          # A4 の bash は終わっている（偽の /proc に無い）
+        self._write(os.path.join(self.auto, "env"), "TOOL=/nonexistent P=p L=l FXB=fx JR=job1\n")
+        self._write(os.path.join(self.work, "state.env"), "WA=w\n")
+        self._write(os.path.join(self.work, "lib.sh"), 'jpid() { cat "$FAKE_DIR/jpid" 2>/dev/null || echo "running True pid=7"; }\n')
+        for p in FAKE_PIDS:
+            self.add_proc(p, ["claude", "rc"] if p == FAKE_PIDS[0] else ["/x/claude/versions/2.1", "--print"])
+        self.add_proc(4194310, ["sshd"])                                     # Claude Code でない物は止めない
+
+    def _write(self, p, s):
+        with open(p, "w") as f:
+            f.write(s)
+
+    def _script(self, p, body):
+        self._write(p, body)
+        os.chmod(p, 0o755)
+        return p
+
+    def add_proc(self, pid, argv):
+        d = os.path.join(self.proc, str(pid))
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "cmdline"), "wb") as f:
+            f.write(b"\0".join(a.encode() for a in argv) + b"\0")
+        self._write(os.path.join(d, "stat"), f"{pid} (x) S 1 0")
+
+    def env(self, **kw):
+        e = {"PATH": self.bin, "FAKE_DIR": self.fake, "M5_PROC": self.proc, "M5_KILL": self.kill,
+             "M5_BOOT_ID_FILE": os.path.join(self.fake, "boot_id"), "M5_POLL": "0", "M5_LIMIT": "5",
+             "M5_SECTION_C": self.section_c, "HOME": self.tmp, "LANG": "C.UTF-8"}
+        e.update(kw)
+        return e
+
+    def run_auto(self, **kw):
+        return subprocess.run([os.path.join(self.bin, "bash"), AUTO, self.work], env=self.env(**kw),
+                              capture_output=True, text=True, timeout=120)
+
+    def calls(self):
+        try:
+            with open(os.path.join(self.fake, "calls")) as f:
+                return f.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def state(self):
+        with open(os.path.join(self.auto, "state")) as f:
+            return [l.split()[:2] + l.split()[3:4] for l in f.read().splitlines()]
+
+    def stages(self):
+        return [f"{a}:{b}" for a, b, *_ in self.state()]
+
+    def irreversible(self):
+        c = self.calls()
+        return {"kill": [x for x in c if x.startswith("kill ")], "kick": [x for x in c if x.startswith("systemd-run ")],
+                "reboot": [x for x in c if x == "systemctl reboot"]}
+
+
+class AutoTest(M5AutoBase):
+    def test_path_has_no_real_system_commands(self):
+        # 網：偽の場所の外の systemctl・systemd-run・reboot・nvidia-smi に届かない
+        for c in ("systemctl", "systemd-run", "id"):
+            self.assertEqual(os.path.realpath(shutil.which(c, path=self.bin)), os.path.join(os.path.realpath(self.bin), c))
+        for c in ("reboot", "nvidia-smi", "kill", "pkill"):
+            self.assertIsNone(shutil.which(c, path=self.bin))
+
+    def test_full_run_then_after_boot_then_noop(self):
+        p = self.run_auto()
+        self.assertEqual(p.returncode, -9, p.stderr)                       # 偽の再起動が止めた
+        self.assertEqual(self.stages(), ["check:done", "wait-a:done", "stop-claude:done"]
+                         + [f"kick-{i}:{s}" for i in range(1, 7) for s in ("started", "done")]
+                         + ["pre-reboot:done", "reboot:requested"])
+        ir = self.irreversible()
+        self.assertEqual(len(ir["kick"]), 6)
+        self.assertEqual(len(ir["reboot"]), 1)
+        self.assertTrue(all("4194310" not in k for k in ir["kill"]), ir["kill"])      # Claude Code でない物は止めない
+        self.assertEqual(sorted(os.listdir(self.proc)), ["4194310"])
+        for i in range(1, 7):
+            self.assertTrue(os.path.getsize(os.path.join(self.work, f"kick-{i}.json")) > 0)
+        self.assertTrue(all("-p User=arh-orch" in k and "--wait" in k for k in ir["kick"]))
+        self.assertFalse([c for c in self.calls() if c.startswith("section-c")])
+        p = self.run_auto()                                                # 起動の後（起動の ID が変わった）
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(self.stages()[-3:], ["after-boot:done", "section-c:done", "final:done"])
+        n = len(self.calls())
+        self.assertEqual(self.irreversible()["kick"], ir["kick"])           # 起動の後に判定を流し直さない
+        p = self.run_auto()                                                # 3 回目：終わっているので何もしない
+        self.assertEqual(p.returncode, 0)
+        self.assertEqual(len(self.calls()), n)
+        with open(os.path.join(self.auto, "obs.tsv")) as f:
+            obs = dict(l.rstrip("\n").split("\t", 1) for l in f)
+        self.assertEqual(obs["auto.claude_stopped"], "3")
+        self.assertEqual(obs["b1.claude_before"], "0")
+        self.assertEqual(obs["auto.t14_before_reboot"], "running True")
+        self.assertEqual(obs["auto.user_manager_wait"], "active")
+
+    def _assert_stopped_at(self, stage, reason, kick=0, killed=False, c_ran=True):
+        st = self.state()
+        self.assertIn([stage, "failed", reason], st)
+        self.assertEqual(st[-1][:2], ["final", "failed"])
+        ir = self.irreversible()
+        self.assertEqual(len(ir["kick"]), kick)
+        self.assertEqual(ir["reboot"], [])
+        self.assertEqual(bool(ir["kill"]), killed)
+        self.assertEqual(bool([c for c in self.calls() if c.startswith("section-c")]), c_ran)
+
+    def test_not_test_host_does_nothing(self):
+        os.unlink(os.path.join(self.auto, "test-host.ok"))
+        self.assertEqual(self.run_auto().returncode, 1)
+        self._assert_stopped_at("check", "no-test-host-mark", c_ran=False)
+        self.assertEqual(self.calls(), [])
+
+    def test_gpu_present_does_nothing(self):
+        self._script(os.path.join(self.bin, "nvidia-smi"), "#!/bin/bash\nexit 0\n")
+        self.assertEqual(self.run_auto().returncode, 1)
+        self._assert_stopped_at("check", "gpu-present", c_ran=False)
+
+    def test_other_boot_before_reboot_does_nothing(self):
+        self._write(os.path.join(self.fake, "boot_id"), "boot-9\n")
+        self.run_auto()
+        self._assert_stopped_at("check", "boot-id-changed-before-reboot", c_ran=False)
+
+    def test_no_progress_without_a4_mark(self):
+        # A4 の bash がまだ動いている（pid がある）：見回りの上限まで待っても、止める・判定・再起動をしない
+        self.add_proc(4194399, ["bash"])
+        self.assertEqual(self.run_auto(M5_LIMIT="20").returncode, 1)
+        self._assert_stopped_at("wait-a", "a4-not-finished")
+        os.unlink(os.path.join(self.auto, "a4.done"))
+        shutil.rmtree(self.proc + "/4194399")
+
+    def test_no_progress_without_a4_done_file(self):
+        os.unlink(os.path.join(self.auto, "a4.done"))
+        self.run_auto()
+        self._assert_stopped_at("wait-a", "a4-not-finished")
+
+    def test_claude_ignoring_term_gets_kill_then_left_fails(self):
+        self._write(os.path.join(self.fake, "term-ignored"), "")
+        self.run_auto(M5_LIMIT="40")
+        self.assertTrue([c for c in self.calls() if c.startswith("kill -KILL")])
+        self.assertIn("stop-claude:done", self.stages())                   # KILL で止まった
+        # KILL も効かない（偽の kill が消さない）形：上限で失敗し、判定を流さない
+        self.setUp()
+        self._write(os.path.join(self.fake, "term-ignored"), "")
+        self._script(self.kill, '#!/bin/bash\necho "kill $*" >> "$FAKE_DIR/calls"\n')
+        self.run_auto(M5_LIMIT="20")
+        self._assert_stopped_at("stop-claude", "claude-left", killed=True)
+
+    def test_kick_without_report_stops_there(self):
+        self.run_auto(FAKE_KICK_NOREPORT="3")
+        self._assert_stopped_at("kick-3", "no-report", kick=3, killed=True)
+        self.assertNotIn("kick-4:started", self.stages())
+
+    def test_units_not_idle_stops_there(self):
+        self._write(os.path.join(self.fake, "unit-arh-role@e.service"), "activating\n")
+        self.run_auto()
+        self._assert_stopped_at("kick-1", "units-not-idle", kick=1, killed=True)
+
+    def test_queued_job_counts_as_busy(self):
+        self._write(os.path.join(self.fake, "jobs"), "12 arh-role@a.service start waiting\n")
+        self.run_auto()
+        self._assert_stopped_at("kick-1", "units-not-idle", kick=1, killed=True)
+
+    def test_interrupted_kick_is_not_rerun(self):
+        self._write(os.path.join(self.auto, "state"),
+                    "check done 1 -\nwait-a done 1 -\nstop-claude done 1 -\nkick-1 started 1 -\n")
+        self.run_auto()
+        self._assert_stopped_at("kick-1", "interrupted-before", kick=0, killed=False)
+
+    def test_t14_job_not_running_no_reboot(self):
+        self._write(os.path.join(self.fake, "jpid"), "ended interrupted pid=7\n")
+        self.run_auto()
+        self._assert_stopped_at("pre-reboot", "t14-job-not-running", kick=6, killed=True)
+
+    def test_reboot_command_fails(self):
+        self._write(os.path.join(self.fake, "reboot-fails"), "")
+        self.run_auto()
+        st = self.state()
+        self.assertIn(["reboot", "failed", "systemctl-reboot"], st)
+        self.assertEqual(st[-1][:2], ["final", "failed"])
+
+    def test_reboot_not_happening_fails_by_limit(self):
+        self._write(os.path.join(self.fake, "reboot-noop"), "")
+        self._write(os.path.join(self.fake, "boot_id"), "boot-1\n")
+        os.makedirs(self.fake + "/keep", exist_ok=True)
+        # 偽の再起動が起動の ID を変えても、プロセスが止まらなければ上限で失敗（再起動を待ち続けない）
+        self.run_auto()
+        self.assertIn(["reboot", "failed", "not-rebooted"], self.state())
+
+    def test_after_boot_same_boot_id_fails(self):
+        self._write(os.path.join(self.auto, "state"), "check done 1 -\nreboot requested 2 boot-1\n")
+        self.run_auto()
+        self.assertIn(["after-boot", "failed", "same-boot-id"], self.state())
+        self.assertEqual(self.irreversible()["reboot"], [])
+
+    def test_section_c_failure_is_final_failed(self):
+        self.run_auto()
+        self.run_auto(FAKE_C_EXIT="3")
+        self.assertEqual(self.stages()[-2:], ["section-c:failed", "final:failed"])
+
+    def test_user_manager_not_active_still_runs_c(self):
+        self.run_auto()
+        self._write(os.path.join(self.fake, "user-manager"), "inactive\n")
+        self.assertEqual(self.run_auto().returncode, 0)
+        with open(os.path.join(self.auto, "obs.tsv")) as f:
+            self.assertIn("auto.user_manager_wait\ttimeout\n", f.read())
+
+
+class CollectTest(M5AutoBase):
+    def run_collect(self, *a, **kw):
+        e = self.env(M5_WORK_GLOB=os.path.join(self.tmp, "arh-m5.*"), **kw)
+        return subprocess.run([os.path.join(self.bin, "bash"), COLLECT, *a], env=e, capture_output=True, text=True,
+                              timeout=60)
+
+    def tree(self):
+        h = hashlib.sha256()
+        for d, _, fs in sorted(os.walk(self.work)):
+            for f in sorted(fs):
+                p = os.path.join(d, f)
+                h.update(p.encode())
+                with open(p, "rb") as fh:
+                    h.update(fh.read())
+        return h.hexdigest()
+
+    def test_early_collect_says_unfinished_and_changes_nothing(self):
+        self._write(os.path.join(self.auto, "state"), "check done 1 -\nkick-2 started 5 -\n")
+        before = self.tree()
+        p = self.run_collect()
+        self.assertEqual(p.returncode, 0)
+        self.assertIn("=== M5 未完了 stage=kick-2 started ===", p.stdout)
+        self.assertEqual(self.tree(), before)
+        self.assertEqual(self.run_collect("1").returncode, 1)              # 区切りも出さない
+
+    def test_collect_after_final_is_same_every_time(self):
+        self.run_auto()
+        self.run_auto()
+        self._write(os.path.join(self.work, "result-a.json"), '{"stage": "m5-a"}\n')
+        a = self.run_collect()
+        b = self.run_collect()
+        self.assertEqual(a.stdout, b.stdout)
+        self.assertIn("final done", a.stdout)
+        self.assertIn("C の出力", a.stdout)
+        self.assertIn("parts=1", a.stdout)
+        self.assertNotRegex(a.stdout, r"\b1[0-9]{9}\b")                     # 段の記録の時刻は出さない
+        p = self.run_collect("1")
+        self.assertIn("=== M5 EVIDENCE PART 1/1 BEGIN ===\nQUJD\n", p.stdout)
+        self.assertEqual(self.run_collect("2").returncode, 1)
+
+    def test_two_work_dirs_refused(self):
+        os.makedirs(os.path.join(self.tmp, "arh-m5.y"))
+        self.assertIn("work-dir-not-one", self.run_collect().stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
