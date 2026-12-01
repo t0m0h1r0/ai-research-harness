@@ -905,6 +905,8 @@ class SystemdLauncherTests(Env):
         for err, cause in (("Failed to start arh-role@a.service: Access denied\n", "access-denied"),
                            ("Failed to start arh-role@a.service: Interactive authentication required.\n", "auth-required"),
                            ("Failed to connect to bus: No such file or directory\n", "bus"),
+                           ("Failed to connect to bus: Permission denied\n", "bus"),      # polkit の拒否と読まない
+                           ("Failed to start arh-role@a.service: No such file or directory\n", "other"),
                            ("Unit arh-role@a.service not found.\n", "unit-not-found"),
                            ("something at host-x9 " + "/ho" + "me/someone\n", "other"), ("", "no-message")):   # 場所は実行時に組み立てる
             if os.path.exists(self.paths.launch("a")):
@@ -931,6 +933,7 @@ class SystemdLauncherTests(Env):
             rep = dp.dispatch(self.c, self.paths, "/cfg", reads(it(1, "owner:a", "status:ready")), NOW,
                               launcher="systemd", no_lease=True, run=boom, proc_root=self.fake_proc)
             self.assertEqual(rep["launched"][0]["cause"], cause)
+            self.assertIsNone(rep["launched"][0]["exit"])                 # 終了していないので終了コードは無い
             self.assertEqual(rep["launched"][0]["requested"], False)
 
     def test_failed_systemctl_start_is_counted(self):

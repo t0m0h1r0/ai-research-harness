@@ -62,9 +62,10 @@ _UNIT_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
 
 
 LAUNCH_CAUSES = (   # systemctl start の標準エラーを決まった語に直す（先に当たった物。どれにも当たらなければ other）
+    # バスに届かない形を最初に見る（「Failed to connect to bus: Permission denied」を polkit の拒否と読まない：C の軽微 1）
+    ("bus", ("failed to connect to bus", "failed to connect to system scope bus")),
     ("auth-required", ("interactive authentication required", "authentication is required")),
     ("access-denied", ("access denied", "permission denied", "not authorized")),
-    ("bus", ("failed to connect to bus", "connection refused", "no such file or directory")),
     ("unit-not-found", ("not found", "no such unit", "could not be found")),
 )
 
@@ -923,7 +924,8 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                 if p.returncode != 0:
                     # 頼めなかった理由を残す（M5 の 4 回目で理由が記録に無く、原因を決められなかった：C の判定）。
                     # 標準エラーの文字列はそのまま出さず、決まった語に直す（R-OPS-5：報告は GitHub に貼られうる）
-                    ent["exit"] = p.returncode if isinstance(p.returncode, int) else None
+                    # 時間切れ・実行できないときは systemctl が終わっていないので、終了コードは無い（E の軽微 1）
+                    ent["exit"] = None if cause else p.returncode
                     ent["cause"] = cause or launch_cause(getattr(p, "stderr", "") or "")
                 rep["launched"].append(ent)
             else:
