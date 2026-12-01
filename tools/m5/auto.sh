@@ -79,8 +79,9 @@ for d in os.listdir(root):
     a0 = os.path.basename(argv[0])
     if a0 in ("node", "bun") and len(argv) > 1:
         a0 = os.path.basename(argv[1])
-    paths = (exe, argv[0])                       # 版ごとの本体（.../claude/versions/<版>）・遠隔の部品（~/.claude/remote/...）
-    if a0.startswith("claude") or any("/claude/versions/" in x or "/.claude/" in x for x in paths):
+    # 版ごとの本体（.../claude/versions/<版>）・遠隔の部品（~/.claude/remote/...）・npm の導入（node .../claude-code/cli.js）
+    paths = (exe, argv[0], argv[1] if len(argv) > 1 else "")
+    if a0.startswith("claude") or any("/claude/versions/" in x or "/.claude/" in x or "/claude-code/" in x for x in paths):
         print(d)
 PY
 }
@@ -188,7 +189,7 @@ fi
 OLD=$(awk '$1 == "reboot" && $2 == "requested" {print $4}' "$STATE" | tail -1)
 [ "$(boot_id)" != "$OLD" ] || fail after-boot "same-boot-id"
 if ! is_done after-boot; then
-  s=$(systemctl is-system-running --wait 2>/dev/null || true); obs auto.system_state "$s"
+  s=$(timeout 600 systemctl is-system-running --wait 2>/dev/null || true); obs auto.system_state "${s:-timeout}"   # 上限つき（E の軽微 5）
   UA=$(id -u arh-a 2>/dev/null) || fail after-boot "uid-a"
   n=0; um=timeout
   while [ "$n" -le "$LIMIT" ]; do
