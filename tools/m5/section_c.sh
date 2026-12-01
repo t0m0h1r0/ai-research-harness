@@ -1,7 +1,8 @@
 #!/bin/bash
 # M5 の区間 C（再起動の後の読み取りと、証拠の束の作成）。自動の段（auto.sh）が起動の後に root で流し、出力は <WORK>/auto/c.out。
 # 途中の段で失敗したときも、束だけは作るために流す（そのときの T-40〜T-42 の値は、再起動の前の物で、照らさない）。
-# 中身は手順 0.21 の区間 C と同じ（変えたのは：<WORK> を引数で受ける・自動の段の観測と段の記録を足す・窓の行を外す）。
+# 中身は手順 0.21 の区間 C と同じ（変えたのは：<WORK> を引数で受ける・自動の段の観測と段の記録を足す・窓の行を外す・
+# c.boot_utc を PID 1 の開始の時刻から求める〔LXC で btime がホストの値だった〕）。
 # 使い方：section_c.sh <WORK>
 set -euo pipefail
 abort() { printf '=== M5-C ABORT step=%s ===\n' "$1"; exit 1; }
@@ -66,7 +67,8 @@ else:
     print('missing')" "$ST/a/jobs")"
 obs t42.timer "$(systemctl is-enabled arh-dispatch.timer 2>&1 || true)"
 # 再起動の時刻（UTC）。窓は無い（1.0）：再起動は自動の段が、区間 B の完了と T-14 のジョブの生存を確かめてから行う
-obs c.boot_utc "$(date -u -d "@$(awk '/^btime /{print $2}' /proc/stat)" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+# btime は LXC ではホストの kernel の起動の時刻（4 回目は 11-23 の値）。この系の起動は PID 1 の開始の時刻（btime + 22 番目 / tick）
+obs c.boot_utc "$(date -u -d "@$(( $(awk '/^btime /{print $2}' /proc/stat) + $(awk '{print $22}' /proc/1/stat) / $(getconf CLK_TCK) ))" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
 obs c.now_utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 obs b.refused_count "$(cat "$WORK"/kick-*.json 2>/dev/null | grep -c '"refused": "' || true)"
 # 自動の段の観測（auto.sh が決まった語・数だけを書く）と、段の並び（時刻を除く）

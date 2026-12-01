@@ -6,13 +6,16 @@
 # 段：check → wait-a → stop-claude → kick-1..6 → pre-reboot → reboot →（起動の後）after-boot → section-c → final
 # 使い方：auto.sh <WORK>（<WORK>/auto/env は区間 A4 が書く）
 #
-# 試験のための差し替え（既定は実機の物）：M5_PROC（/proc）、M5_BOOT_ID_FILE、M5_KILL（kill）、M5_POLL（秒）、
+# 起動の印は PID 1（この系の systemd）の開始の時刻（/proc/1/stat の 22 番目）。/proc/sys/kernel/random/boot_id と
+# /proc/stat の btime は、LXC のコンテナでは kernel（ホスト）の値で、コンテナの再起動で変わらない（M5 の 4 回目）。
+#
+# 試験のための差し替え（既定は実機の物）：M5_PROC（/proc）、M5_BOOT_ID_FILE（起動の印を読むファイル）、M5_KILL（kill）、M5_POLL（秒）、
 # M5_LIMIT（各段の見回りの上限の回数）、M5_SECTION_C（区間 C のスクリプト）
 set -uo pipefail
 WORK=${1:?WORK}
 AUTO="$WORK/auto"; STATE="$AUTO/state"; LOG="$AUTO/log"; AOBS="$AUTO/obs.tsv"
 PROC=${M5_PROC:-/proc}
-BOOT_ID_FILE=${M5_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}
+BOOT_ID_FILE=${M5_BOOT_ID_FILE:-}
 KILL=${M5_KILL:-kill}
 POLL=${M5_POLL:-2}
 LIMIT=${M5_LIMIT:-1800}                         # 見回りの上限（既定 2 秒 × 1800 = 1 時間）。超えたらその段で失敗
@@ -26,7 +29,9 @@ mark() { printf '%s %s %s %s\n' "$1" "$2" "$(now)" "${3:--}" >> "$STATE"; log "�
 obs() { printf '%s\t%s\n' "$1" "$2" >> "$AOBS"; }
 is_done() { grep -q "^$1 done " "$STATE" 2>/dev/null; }
 final() { grep -q '^final ' "$STATE" 2>/dev/null; }
-boot_id() { tr -d '\n' < "$BOOT_ID_FILE"; }
+boot_id() {                                   # 起動の印：PID 1 の開始の時刻（kernel の起動からの tick）
+  if [ -n "$BOOT_ID_FILE" ]; then tr -d '\n' < "$BOOT_ID_FILE"; else awk '{print $22}' /proc/1/stat; fi
+}
 
 # 失敗：その段で止める。取り消せない操作（Claude Code を止める・判定・再起動）はもう行わず、区間 C で束だけを作る
 fail() {
