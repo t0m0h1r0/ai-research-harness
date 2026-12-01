@@ -20,6 +20,7 @@ ALLOWED = {
     "FXB": PATH_RE,
     "JR": r"arh-job-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{12}",
     "p1": r"[A-Za-z]+ [A-Za-z]+ pid=(?:[0-9]+|other)",
+    "RC_UNIT": r"arh-rc-[a-z0-9-]{1,40}\.service",       # M3 の確かめ（tools/m3/rc_auto.sh、#107）
 }
 LINE_RE = re.compile(r'^declare -[-a-zA-Z]* ([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"$')
 ESCAPES = {"\\": "\\", '"': '"', "$": "$", "`": "`"}
