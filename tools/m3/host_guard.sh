@@ -3,11 +3,14 @@
 # 確かめ、どれか 1 つでも研究のホストの側なら、何も作らずに止まる（終了 1）。通れば `=== M3 HOST OK ===`（終了 0）。
 # 読み取りだけ（書き込み・作成・削除なし）。M3 の確かめの文は、道具を取得する前に、この本文と同じ行を貼る命令の最初に置く。
 # --mark-optional：印の検査を外す（試験用のホストの用意の時に、印を 1 回だけ置く命令の最初で使う：docs/test-host.md の 3.5 節 G）
-# 試験のための差し替え：M3_GUARD_ROOT（既定は空＝本物の / ）。PATH は呼び出し側のまま
+# 試験のための差し替え：M3_GUARD_ROOT（既定は空＝本物の / ）。PATH は呼び出し側のまま。
+# **この本文を単独で流す手順にしない**（端末に M3_GUARD_ROOT が残ると、偽の根を見て OK になる。E の PR #119 の軽微 2）。
+# 確かめの文には、変数を使わない host_guard_paste.txt（R=）を貼る
 R=${M3_GUARD_ROOT:-}
 stop() { echo "=== M3 ABORT step=$1（$2。何も作っていない） ==="; exit 1; }
-# (1) GPU：命令・装置・カーネルのモジュールのどれか
-if command -v nvidia-smi >/dev/null 2>&1 || ls "$R"/dev/nvidia* >/dev/null 2>&1 || [ -e "$R/sys/module/nvidia" ]; then
+# (1) GPU：命令か装置のどれか。カーネルのモジュール（/sys/module/nvidia）は見ない：LXC では、GPU のある別の入れ物と
+# 同じカーネルを共有し、試験用のホストでも見えうる（E の PR #119 の注意。試験用のホストで必ず止まる形を避ける）
+if command -v nvidia-smi >/dev/null 2>&1 || ls "$R"/dev/nvidia* >/dev/null 2>&1; then
   stop host-gpu "GPU がある。研究のホストの見込み"
 fi
 # (2) 研究のリポジトリのクローン（展開の場所 /srv/arh の外。深さ 5 まで、別のファイルの木はたどらない）

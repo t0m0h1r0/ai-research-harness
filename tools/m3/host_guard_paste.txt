@@ -1,0 +1,12 @@
+# 貼る文の本文（M3 の確かめの文に、この行のとおりに置く。host_guard.sh の本文と同じ行で、R= だけが違う。#107・R-SAFE-2）
+R=
+stop() { echo "=== M3 ABORT step=$1（$2。何も作っていない） ==="; exit 1; }
+if command -v nvidia-smi >/dev/null 2>&1 || ls "$R"/dev/nvidia* >/dev/null 2>&1; then
+  stop host-gpu "GPU がある。研究のホストの見込み"
+fi
+c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 5 -type d -name basilisk-cupy -not -path "$R/srv/arh/*" -print -quit 2>/dev/null || true)   # 無い場所があっても、set -e の下で黙って止まらない
+[ -z "$c" ] || stop host-research-clone "研究のリポジトリのクローンがある。研究のホストの見込み"
+if [ "${1:-}" != --mark-optional ]; then
+  [ -f "$R/etc/arh-test-host" ] && [ ! -L "$R/etc/arh-test-host" ] || stop host-no-mark "試験用のホストの印が無い"
+fi
+echo "=== M3 HOST OK ==="

@@ -46,18 +46,21 @@ class HostGuardTest(unittest.TestCase):
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "=== M3 HOST OK ==="))
 
     def test_each_gpu_signal_stops(self):
-        for kind in ("command", "device", "module"):
+        for kind in ("command", "device"):
             with self.subTest(kind=kind):
                 self.setUp()
                 if kind == "command":
                     with open(os.path.join(self.bin, "nvidia-smi"), "w") as f:
                         f.write("#!/bin/bash\nexit 0\n")
                     os.chmod(os.path.join(self.bin, "nvidia-smi"), 0o755)
-                elif kind == "device":
-                    self.touch("dev/nvidia0")
                 else:
-                    os.makedirs(os.path.join(self.root, "sys/module/nvidia"))
+                    self.touch("dev/nvidia0")
                 self.assertStops("host-gpu")
+
+    def test_shared_kernel_module_alone_does_not_stop(self):
+        # LXC で GPU のある別の入れ物とカーネルを共有すると、モジュールだけが見えうる：それだけでは止めない（E の注意）
+        os.makedirs(os.path.join(self.root, "sys/module/nvidia"))
+        self.assertEqual(self.run_guard().returncode, 0)
 
     def test_research_clone_outside_deploy_area_stops(self):
         os.makedirs(os.path.join(self.root, "root/work/x/basilisk-cupy"))
@@ -90,6 +93,18 @@ class HostGuardTest(unittest.TestCase):
         p = subprocess.run([os.path.join(self.bin, "bash"), "-euo", "pipefail", GUARD], env=env, capture_output=True,
                            text=True, timeout=60)
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "=== M3 HOST OK ==="))
+
+    def test_paste_texts_match_the_script(self):
+        # 確かめの文に貼る本文は、host_guard.sh の本文と同じ行（R= だけが違う）。用意の文は、印の検査の 3 行を除いた物。
+        # 1 か所だけ直して食い違わないように（C の PR #119 の軽微 1）
+        def body(path):
+            return [l for l in open(path).read().splitlines() if l and not l.startswith("#")]
+        script = body(GUARD)
+        paste = body(os.path.join(ROOT, "tools", "m3", "host_guard_paste.txt"))
+        self.assertEqual(paste, ["R=" if l.startswith("R=${M3_GUARD_ROOT") else l for l in script])
+        i = next(k for k, l in enumerate(paste) if l.startswith('if [ "${1:-}" != --mark-optional ]'))
+        self.assertEqual(body(os.path.join(ROOT, "tools", "m3", "host_guard_paste_onetime.txt")), paste[:i] + paste[i + 3:])
+        self.assertEqual(paste[i + 1].split()[1:3], ["-f", '"$R/etc/arh-test-host"'])      # 除くのは印の検査そのもの
 
     def test_guard_is_read_only(self):
         before = sorted(os.walk(self.root))
