@@ -12,13 +12,13 @@
 | `job_state` | 意味（研究の側） | 基盤の `arh job` の対応 | 区分 |
 | --- | --- | --- | --- |
 | `NOT RUN` | 仕事のディレクトリにプロセスの番号が無い（起動の失敗） | `end_reason=launch-failed`（`systemd-run` の失敗）、`spec-missing`（起こし直しの材料が無い）。投入の猶予（`SUBMIT_GRACE`、300 秒）を過ぎても `status=submitted` のままの物（生存 False、`end_reason` 無し）も、これに近い | **一部**：基盤は理由ごとに分ける。猶予の後の `submitted` には名前が無い |
-| `SUBMITTED` | 生きているが、進みの印がまだ無い | `status=running`（生存 True）。投入の直後は `status=submitted`（猶予の中は生存 True） | **基盤に区別が無い**：`running` は SUBMITTED・STARTED・RUNNING をまとめる |
+| `SUBMITTED` | 生きているが、進みの印がまだ無い | `status=running`（生存 True）。投入の直後は `status=submitted`（猶予の中は生存 True） | **基盤に区別が無い**：`running` は SUBMITTED・STARTED・RUNNING をまとめる。ただし基盤の記録には `phase`（`waiting-gpu`・`starting`・`running`）と `started_at` があり、GPU の待ちと計算中は記録の上では分けられる。`arh job status` の出力に出るのは `started_at` だけで、`phase` は出ない（E の軽微 2。#92 の 2 の材料） |
 | `STARTED` | 生きていて、進みの印がちょうど 1 つ | 同上 | **基盤に無い** |
 | `RUNNING` | 生きていて、進みの印が 2 つ以上、最後の更新が停滞の時間の中 | 同上 | **基盤に無い**（区別として） |
 | `STALLED` | 生きているが、停滞の時間（既定 1800 秒）ログ・出力が更新されない、または起動の時間の中に最初の印が無い | 無い。基盤は `--timeout`（unit の `RuntimeMaxSec`）で時間の上限を超えた仕事を止めるだけで、その終わり方は `killed`（停止の印が無く、系が停止中でない） | **基盤に無い** |
 | `ERRORED` | 生きているが、ログに Python の traceback がある（一部が失敗） | 無い（基盤はログを読まない） | **基盤に無い** |
-| `DONE` | 終了の状態 0（`--done` の型を指定すれば、その型もログにある） | `end_reason=completed`（終了の状態 0） | **一部**：基盤に「完了の型」の確かめが無い（0 で終わっても完了の印が無い物を、基盤は `completed` と読む） |
-| `FAILED` | 0 でない終了、終了の状態の無い終わり（殺された）、0 でも完了の型が無い | `end_reason=failed`（0 でない終了）、`killed`（シグナルで終わった：停止の印が無く、系が停止中でない）、`interrupted`（系の停止中のシグナル、または包むプロセスごと止まった） | **一部**：基盤は理由ごとに分ける。「0 でも完了の型が無い」は基盤では `completed` |
+| `DONE` | 終了の状態 0（`--done` の型を指定すれば、その型もログにある） | `end_reason=completed`（終了の状態 0） | **一部**：基盤に「完了の型」の確かめが無い（0 で終わっても完了の印が無い物を、基盤は `completed` と読む）。**成否が逆になる場合**（E の軽微 1）：`job_state` は、終了の状態が無くても、プロセスが死んでいて `--done` の型がログにあれば DONE にする（`--pid` で調べる形や、型を出した後に殺された仕事）。基盤では同じ仕事は `killed`・`interrupted`。また、子が SIGTERM の後に 0 で終わると、`job_state` は終了の状態 0 で DONE、基盤は停止の経路の `stopped`・`killed`・`interrupted` |
+| `FAILED` | 0 でない終了、終了の状態の無い終わり（殺された）、0 でも完了の型が無い | `end_reason=failed`（0 でない終了）、`killed`（シグナルで終わった：停止の印が無く、系が停止中でない）、`interrupted`（系の停止中のシグナル、または包むプロセスごと止まった） | **一部**：基盤は理由ごとに分ける。「0 でも完了の型が無い」は基盤では `completed`。逆に、基盤の `killed`・`interrupted`・`stopped` の一部は `job_state` では DONE（上の行） |
 
 ## 2. 基盤にだけある物
 | 基盤の `arh job` | 意味 | 研究の側の近い物 |
