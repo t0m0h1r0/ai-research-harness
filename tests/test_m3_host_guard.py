@@ -1,0 +1,93 @@
+"""tools/m3/host_guard.sh（要求仕様 R-SAFE-2、#107）の試験。一時の場所を本物の / の代わりにし（M3_GUARD_ROOT）、
+PATH は決まった本物の道具と、要る時だけ偽の nvidia-smi。それぞれの条件を 1 つずつ満たす形で止まり、試験用のホストの形
+（GPU なし・クローンなし・印あり）でだけ通ることを確かめる。"""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+GUARD = os.path.join(ROOT, "tools", "m3", "host_guard.sh")
+REAL = ["bash", "ls", "find"]
+
+
+class HostGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.root = os.path.join(self.tmp, "root")
+        self.bin = os.path.join(self.tmp, "bin")
+        for d in ("dev", "sys/module", "etc", "root", "home", "srv", "opt"):
+            os.makedirs(os.path.join(self.root, d))
+        os.makedirs(self.bin)
+        for t in REAL:
+            os.symlink(shutil.which(t), os.path.join(self.bin, t))
+        self.touch("etc/arh-test-host")
+
+    def touch(self, rel):
+        p = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "w").close()
+
+    def run_guard(self, *args):
+        env = {"PATH": self.bin, "M3_GUARD_ROOT": self.root, "LANG": "C.UTF-8"}
+        return subprocess.run([os.path.join(self.bin, "bash"), GUARD, *args], env=env, capture_output=True, text=True,
+                              timeout=60)
+
+    def assertStops(self, step):
+        p = self.run_guard()
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn(f"ABORT step={step}", p.stdout)
+        self.assertNotIn("HOST OK", p.stdout)
+
+    def test_test_host_shape_passes(self):
+        p = self.run_guard()
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "=== M3 HOST OK ==="))
+
+    def test_each_gpu_signal_stops(self):
+        for kind in ("command", "device", "module"):
+            with self.subTest(kind=kind):
+                self.setUp()
+                if kind == "command":
+                    with open(os.path.join(self.bin, "nvidia-smi"), "w") as f:
+                        f.write("#!/bin/bash\nexit 0\n")
+                    os.chmod(os.path.join(self.bin, "nvidia-smi"), 0o755)
+                elif kind == "device":
+                    self.touch("dev/nvidia0")
+                else:
+                    os.makedirs(os.path.join(self.root, "sys/module/nvidia"))
+                self.assertStops("host-gpu")
+
+    def test_research_clone_outside_deploy_area_stops(self):
+        os.makedirs(os.path.join(self.root, "root/work/x/basilisk-cupy"))
+        self.assertStops("host-research-clone")
+
+    def test_clone_in_deploy_area_is_not_counted(self):
+        os.makedirs(os.path.join(self.root, "srv/arh/basilisk-cupy/a/basilisk-cupy"))   # 展開の場所（M5 の試験の形）
+        self.assertEqual(self.run_guard().returncode, 0)
+
+    def test_missing_or_linked_mark_stops(self):
+        os.unlink(os.path.join(self.root, "etc/arh-test-host"))
+        self.assertStops("host-no-mark")
+        other = os.path.join(self.tmp, "elsewhere")
+        open(other, "w").close()
+        os.symlink(other, os.path.join(self.root, "etc/arh-test-host"))
+        self.assertStops("host-no-mark")
+
+    def test_mark_optional_for_one_time_placement(self):
+        # 用意の時に印を 1 回だけ置く命令の最初で使う形：印が無くても、GPU とクローンの検査は残る
+        os.unlink(os.path.join(self.root, "etc/arh-test-host"))
+        self.assertEqual(self.run_guard("--mark-optional").returncode, 0)
+        self.touch("dev/nvidia0")
+        p = self.run_guard("--mark-optional")
+        self.assertIn("ABORT step=host-gpu", p.stdout)
+
+    def test_guard_is_read_only(self):
+        before = sorted(os.walk(self.root))
+        self.run_guard()
+        self.assertEqual(sorted(os.walk(self.root)), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
