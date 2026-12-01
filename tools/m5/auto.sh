@@ -128,7 +128,8 @@ BOOT_A=$(cat "$AUTO/test-host.ok")
 REQ=$(awk '$1 == "reboot" && $2 == "requested" {print $4}' "$STATE" | tail -1)
 
 if [ -z "$REQ" ]; then
-  [ "$(boot_id)" = "$BOOT_A" ] || { mark check failed "boot-id-changed-before-reboot"; mark final failed check; exit 1; }
+  # 予定より前の再起動（4 回目の形）：試験用のホストの印は確かめたので、取り消せない操作はせず、区間 C で束だけを作る
+  [ "$(boot_id)" = "$BOOT_A" ] || fail check "boot-changed-before-reboot"
   is_done check || mark check done
 
   # ---- wait-a：区間 A4 の bash が終わった（印のファイルがあり、その pid がもう無い）

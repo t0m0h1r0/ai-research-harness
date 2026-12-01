@@ -193,10 +193,13 @@ class AutoTest(M5AutoBase):
         self.assertEqual(self.run_auto().returncode, 1)
         self._assert_stopped_at("check", "gpu-present", c_ran=False)
 
-    def test_other_boot_before_reboot_does_nothing(self):
+    def test_unexpected_reboot_still_makes_bundle(self):
+        # 予定より前の再起動（4 回目の形）：止める・判定・再起動はせず、区間 C で束だけを作り、回収で出せる（C の重要 1）
         self._write(os.path.join(self.fake, "boot_id"), "boot-9\n")
         self.run_auto()
-        self._assert_stopped_at("check", "boot-id-changed-before-reboot", c_ran=False)
+        self._assert_stopped_at("check", "boot-changed-before-reboot", c_ran=True)
+        self.assertIn("section-c:done", self.stages())
+        self.assertTrue(os.path.exists(os.path.join(self.work, "evidence.gz.b64")))
 
     def test_no_progress_without_a4_mark(self):
         # A4 の bash がまだ動いている（pid がある）：見回りの上限まで待っても、止める・判定・再起動をしない
