@@ -480,6 +480,7 @@ class ResearchTests(Base):
         self.assertIn("--exclude-per-directory=.gitignore", others)
         self.assertNotIn("--exclude-standard", others)                  # info/exclude・利用者の除外で隠さない
         self.assertTrue(any(a[-2:] == ["ls-files", "-v"] for a in fr.git))
+        self.assertTrue(all(a[1] == "--no-optional-locks" for a in fr.git), fr.git)   # 確かめる側はクローンに書かない（#54）
         for attr, val, word in (("others", done(0, "conftest.py\n"), "未コミットの変更あり"),
                                 ("flags", done(0, "H a.py\nh b.py\n"), "未コミットの変更あり"),      # assume-unchanged
                                 ("flags", done(0, "S b.py\n"), "未コミットの変更あり"),               # skip-worktree
@@ -531,6 +532,19 @@ class ResearchTests(Base):
         self.assertIs(vf._clean(runner, "e", repo), False)              # 設定と info/exclude で隠れない
         os.unlink(os.path.join(repo, "conftest.py"))
         self.assertIs(vf._clean(runner, "e", repo), True)
+        # 追跡しているファイルの ctime が動いても、確かめる側は .git/index を書き直さない（#54。M5 の 3 回目の T-10・T-11 の仮説）
+        import hashlib
+        idx = os.path.join(repo, ".git", "index")
+        h = lambda: hashlib.sha256(open(idx, "rb").read()).hexdigest()
+        import time as _t
+        past = _t.time() - 3600                                         # 過去の時刻を付け直す（ctime が動き、記録の stat と違う。
+        os.utime(os.path.join(repo, "a.py"), (past, past))              # 今の時刻だと git の「際どい」扱いで書き直しが起きない）
+        before = h()
+        self.assertIs(vf._clean(runner, "e", repo), True)
+        self.assertEqual(h(), before)
+        _real_run(["git", "-C", repo, "status", "--porcelain"], env={"PATH": "/usr/bin:/bin", "HOME": self_tmp,
+                                                                  "GIT_CONFIG_NOSYSTEM": "1"})
+        self.assertNotEqual(h(), before)                               # 対照：普通の status は書き直す（試験が空に通らない）
         git("update-index", "--assume-unchanged", "a.py")
         with open(os.path.join(repo, "a.py"), "a") as f:
             f.write("changed")

@@ -124,7 +124,7 @@ def _repos_role(cfg, root, runner, dry, r, keys, hook_src, author, rep) -> None:
             if dry:
                 rep["actions"].append(f"{r}/{key}：既にある（dry-run では中身を確かめない）")
                 continue
-            p = _role(runner, r, ["git", "-C", dest, "config", "--get", "remote.origin.url"], None, 60, "git")
+            p = _role(runner, r, ["git", *_verify.GIT_RO, "-C", dest, "config", "--get", "remote.origin.url"], None, 60, "git")
             if p.returncode != 0:
                 raise StageError(f"{r}/{key}：既にある物が git のリポジトリでない（上書きしない）")
             if p.stdout.strip() != url:
@@ -144,7 +144,7 @@ def _repos_role(cfg, root, runner, dry, r, keys, hook_src, author, rep) -> None:
             os.rename(tmp, dest)
             rep["actions"].append(f"{r}/{key}：取得した")
         # 作者（R-SEC-8）
-        got = _role(runner, r, ["git", "-C", dest, "config", "--get", "user.email"], None, 60, "git")
+        got = _role(runner, r, ["git", *_verify.GIT_RO, "-C", dest, "config", "--get", "user.email"], None, 60, "git")
         if got.returncode == 0 and got.stdout.strip() not in ("", author[1]):
             raise StageError(f"{r}/{key}：既にあるクローンの作者の email が設定と違う（上書きしない）")
         if got.returncode != 0 or got.stdout.strip() != author[1]:
@@ -164,8 +164,9 @@ def _repos_role(cfg, root, runner, dry, r, keys, hook_src, author, rep) -> None:
                 raise StageError(f"{r}/{key}：pre-push のフックを置けない")
             rep["actions"].append(f"{r}/{key}：pre-push のフックを置いた")
         # 確かめる版を記録に残す（変えない。HEAD と作業の木が清潔か：E の判定 PR #75 の Major 2）
-        h = _role(runner, r, ["git", "-C", dest, "rev-parse", "HEAD"], None, 60, "git")
-        st = _role(runner, r, ["git", "-C", dest, "status", "--porcelain"], None, 120, "git")
+        # 読み取りは --no-optional-locks（index を書き直さない。#54）
+        h = _role(runner, r, ["git", *_verify.GIT_RO, "-C", dest, "rev-parse", "HEAD"], None, 60, "git")
+        st = _role(runner, r, ["git", *_verify.GIT_RO, "-C", dest, "status", "--porcelain"], None, 120, "git")
         head = h.stdout.strip() if h.returncode == 0 and re.match(r"^[0-9a-f]{40}$", h.stdout.strip()) else None
         rep["clones"][f"{r}/{key}"] = {"head": head,
                                        "clean": (not st.stdout.strip()) if st.returncode == 0 else None}
