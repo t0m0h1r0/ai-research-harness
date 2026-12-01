@@ -522,7 +522,7 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
 
     # preflight
     checks = None
-    if system and apply:
+    if system and apply and not dry_run:              # 印は本当に変える実行だけ（C の判定 PR #96 の重要 1）
         _progress.mark("preflight", "start")
     if run_doctor:
         checks = (doctor_fn or _doctor.run_all)(profile_path, local_path, claude_home=claude_home, network=network)

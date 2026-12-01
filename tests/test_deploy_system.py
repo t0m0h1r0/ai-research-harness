@@ -665,6 +665,25 @@ class SingleEntryTests(SystemBase):
         with mock.patch.dict(os.environ, {"ARH_PROGRESS_FILE": link}):     # リンクはたどらない
             progress.mark("x", "start")
         self.assertFalse(os.path.exists(target))
+        fifo = os.path.join(self.root, "..", "pfifo")                      # 読み手のいない FIFO で止まらない（C の軽微 1）
+        os.mkfifo(fifo)
+        import threading
+        t = threading.Thread(target=lambda: (os.environ.__setitem__("ARH_PROGRESS_FILE", fifo), progress.mark("x", "start")))
+        with mock.patch.dict(os.environ, {}):
+            t.start()
+            t.join(5)
+        self.assertFalse(t.is_alive())
+        r = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)                     # 読み手がいても、通常のファイルでなければ書かない
+        try:
+            with mock.patch.dict(os.environ, {"ARH_PROGRESS_FILE": fifo}):
+                progress.mark("x", "start")
+            try:
+                got = os.read(r, 100)
+            except BlockingIOError:
+                got = b""
+            self.assertEqual(got, b"")
+        finally:
+            os.close(r)
 
     def test_cli_keeps_ignored_signals_ignored(self):
         # 元が無視（nohup の SIGHUP など）なら置き換えない：端末の切断で展開を止めない（C の軽微 1・E の Minor 2、PR #78）

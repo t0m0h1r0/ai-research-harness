@@ -603,7 +603,8 @@ def run_admin(cfg: dict, dry_run: bool = False, sysx: Sys | None = None, require
               ("scheduling", stage_scheduling))
     for name, fn in stages:
         plan = Plan()
-        _progress.mark(name, "start")
+        if not dry_run:                                # dry-run では印を書かない（C の判定 PR #96 の重要 1）
+            _progress.mark(name, "start")
         try:
             fn(cfg, sysx, dry_run, plan, **(unit_kw if name in ("trust", "units", "scheduling") else {}))
             status = "done" if not dry_run else "planned"
@@ -614,7 +615,8 @@ def run_admin(cfg: dict, dry_run: bool = False, sysx: Sys | None = None, require
         if plan.timer is not None:
             entry["timer"] = plan.timer
         report["stages"].append(entry)
-        _progress.mark(name, status)
+        if not dry_run:
+            _progress.mark(name, status)
         if status == "failed":
             break
     report["ok"] = all(s["status"] != "failed" for s in report["stages"]) and len(report["stages"]) == len(stages)

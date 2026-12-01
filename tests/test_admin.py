@@ -181,6 +181,9 @@ class AdminTests(unittest.TestCase):
         names = ["os-users", "ownership", "trust", "units", "scheduling"]
         self.assertEqual(ev, [x for n in names for x in ([n, "start"], [n, "done"])])
         os.unlink(pf)
+        with mock.patch.dict(os.environ, {"ARH_PROGRESS_FILE": pf}):  # 本物の run_admin の dry-run は書かない（C の重要 1）
+            self.admin(dry=True)
+        self.assertFalse(os.path.exists(pf))
         with mock.patch.dict(os.environ, {}, clear=False):
             os.environ.pop("ARH_PROGRESS_FILE", None)
             self.admin()
