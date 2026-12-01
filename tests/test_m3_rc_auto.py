@@ -58,9 +58,27 @@ esac
 exit 0
 """
 JOURNALCTL = r"""#!/bin/bash
+echo "journalctl $*" >> "$FAKE_DIR/jcalls"
 want=""; fmt=cat
-for a in "$@"; do case "$a" in _SYSTEMD_INVOCATION_ID=*) want=${a#*=} ;; short-iso) fmt=iso ;; esac; done
+for a in "$@"; do case "$a" in _SYSTEMD_INVOCATION_ID=*) want=${a#*=} ;; short-iso) fmt=iso ;; json) fmt=json ;; esac; done
 [ -f "$FAKE_DIR/journal" ] || exit 0
+if [ "$fmt" = json ]; then          # -u・--since @t・--until @t の時刻の範囲。行の本文が「systemd: 」で始まれば systemd 自身の行
+  exec python3 -I -c '
+import json, sys
+a = sys.argv[2:]
+since = int(a[a.index("--since") + 1][1:]) if "--since" in a else 0
+until = int(a[a.index("--until") + 1][1:]) if "--until" in a else 10**12
+for line in open(sys.argv[1]):
+    t, inv, msg = (line.rstrip("\n").split(" ", 2) + ["", ""])[:3]
+    if not since <= int(t) <= until:
+        continue
+    sysd = msg.startswith("systemd: ")
+    e = {"__REALTIME_TIMESTAMP": str(int(t) * 1000000), "SYSLOG_IDENTIFIER": "systemd" if sysd else "script",
+         "MESSAGE": msg[len("systemd: "):] if sysd else msg}
+    e["INVOCATION_ID" if sysd else "_SYSTEMD_INVOCATION_ID"] = inv
+    print(json.dumps(e))
+' "$FAKE_DIR/journal" "$@"
+fi
 awk -v w="$want" -v f="$fmt" '(w == "" || $2 == w) { t = $1; $1 = ""; $2 = ""; sub(/^  /, "");
   if (f == "iso") print t, "testbox", $0; else print $0 }' "$FAKE_DIR/journal"
 """
@@ -346,6 +364,67 @@ class RcCollectTest(M3Base):
         p = self.run_collect(M3_LIMIT="1")
         self.assertIn("=== M3 未完了 stage=check done ===", p.stdout)
 
+    def test_collect_requires_work_argument_and_names_it(self):
+        # 引数を忘れて前の回を黙って出さない（C の PR #116 の軽微 2）。読んだ場所の名を最初に出す
+        p = subprocess.run([os.path.join(self.bin, "bash"), COLLECT], env=self.env(), capture_output=True, text=True,
+                           timeout=60)
+        self.assertIn("ABORT step=no-work-arg", p.stdout)
+        self.both()
+        p = self.run_collect()
+        self.assertIn(f"=== M3 WORK {os.path.basename(self.work)}（{UNIT}） ===", p.stdout)
+
+    def _state_time(self, stage):
+        with open(os.path.join(self.work, "state")) as f:
+            return next(int(l.split()[2]) for l in f if l.split()[:1] == [stage])
+
+    def test_after_reboot_all_invocations_include_the_restarted_one(self):
+        # 起動の後の全ての起動の単位を、再起動の要求から後片付けまで出す。起動し直しの原因（systemd の行）が読める
+        # （0.5 の回の C の軽微 3、F の 0.6 の指示）。起動の単位の識別は出さない
+        self.both()
+        t0, t1 = self._state_time("reboot"), self._state_time("cleanup")
+        first, second = "a" * 32, "b" * 32
+        with open(os.path.join(self.fake, "journal"), "a") as f:
+            f.write(f"{t0} {first} Connecting\n")
+            f.write(f"{t0} {first} systemd: arh-rc-test.service: Main process exited, code=exited, status=1/FAILURE\n")
+            f.write(f"{t0} {first} systemd: arh-rc-test.service: Scheduled restart job, restart counter is at 1.\n")
+            for i in range(80):                                        # 画面の描き直しの行
+                f.write(f"{t1} {second} redraw {i}\n")
+            f.write(f"{t1 + 100} {second} after cleanup\n")              # 後片付けの後：範囲の外
+        p = self.run_collect()
+        out = p.stdout[p.stdout.index("=== M3 JOURNAL after-reboot-all BEGIN"):]
+        self.assertIn("Main process exited, code=exited, status=1/FAILURE", out)
+        self.assertIn("Scheduled restart job, restart counter is at 1.", out)
+        self.assertIn("起動の単位 1", out)
+        self.assertIn("再起動で止まる前の単位を含む", out)                 # 数を起動し直しの回数と読ませない（C の軽微 1）
+        self.assertIn("redraw 0", out)
+        self.assertIn("redraw 79", out)
+        self.assertNotIn("redraw 30", out)                                 # 先頭 20・末尾 40 の間を省く
+        self.assertIn("行を省いた", out)
+        self.assertNotIn("after cleanup", out)
+        self.assertNotIn(first, out)
+        self.assertNotIn(second, out)
+        jc = open(os.path.join(self.fake, "jcalls")).read()
+        self.assertIn(f"-u {UNIT} --since @{t0} --until @{t1}", jc)
+
+    def test_after_reboot_section_redacts_names_and_ids(self):
+        # after の節にも、ホスト名・利用者名と 32 字の 16 進の識別の置き換えが効く（E の PR #118 の軽微 1・2）
+        self.both()
+        t0 = self._state_time("reboot")
+        hexid = "c" * 32
+        with open(os.path.join(self.fake, "journal"), "a") as f:
+            f.write(f"{t0} {'d' * 32} systemd: started on testbox by alice, job {hexid}\n")
+        p = self.run_collect()
+        out = p.stdout[p.stdout.index("=== M3 JOURNAL after-reboot-all BEGIN"):]
+        self.assertIn("started on <NAME> by <NAME>, job <ID>", out)
+        for bad in ("testbox", "alice", hexid):
+            self.assertNotIn(bad, out)
+
+    def test_after_reboot_section_says_when_journal_is_gone(self):
+        self.both()
+        os.unlink(os.path.join(self.fake, "journal"))
+        p = self.run_collect()
+        self.assertIn("この時刻の範囲の journal は残っていない", p.stdout)
+
     def test_collect_has_each_invocation_and_redacts(self):
         self.both()
         mail = "a" + "@" + "b.example"                                   # 試験の値は実行の時に組む（漏えいの検査）
@@ -363,8 +442,9 @@ class RcCollectTest(M3Base):
             self.assertIn(good, p.stdout)
 
 
-@unittest.skipUnless(os.geteuid() == 0, "root だけ（rc_setup.sh は root でなければ何もしない）")
-class RcSetupTest(M3Base):
+class SetupBase(M3Base):
+    """rc_setup.sh の試験の共通の準備（試験は持たない。C の PR #116 の軽微 3：親の試験を重ねて流さない）"""
+
     def setUp(self):
         super().setUp()
         for t in ("id", "chmod", "kill", "script"):
@@ -394,6 +474,10 @@ class RcSetupTest(M3Base):
         return subprocess.run([os.path.join(self.bin, "bash"), SETUP, *self.args], env=e, capture_output=True, text=True,
                               timeout=60)
 
+
+
+@unittest.skipUnless(os.geteuid() == 0, "root だけ（rc_setup.sh は root でなければ何もしない）")
+class RcSetupTest(SetupBase):
     def test_setup_writes_units_and_starts_auto(self):
         self.fk("rc-count", "1")              # 試験用のホストの形：指示を受ける root の会話が Remote Control のサーバ（C の重要 1）
         p = self.run_setup()
@@ -485,12 +569,10 @@ class RcSetupTest(M3Base):
         self.assertEqual(os.listdir(self.units), [])
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 @unittest.skipUnless(os.geteuid() == 0, "root だけ（rc_setup.sh は root でなければ何もしない）")
-class RcSetupPerRunTest(RcSetupTest):
+class RcSetupPerRunTest(SetupBase):
     """回ごとの名（F の判断、#107）：前の回の unit は、無効・停止なら残したまま次の回を始める。違えば何も変えずに止まる。"""
 
     def _old_units(self):
@@ -544,3 +626,6 @@ class RcAutoPerRunTest(M3Base):
         self.assertIn(f"systemctl disable {RUN_AUTO}", self.calls())
         self.assertNotIn(f"systemctl disable --now {UNIT}", self.calls())    # 前の回の unit に触れない
 
+
+if __name__ == "__main__":
+    unittest.main()
