@@ -130,8 +130,8 @@ job_state() {
     | python3 -I -c "
 import json, sys
 try:
-    j = {x.get('id'): x for x in json.load(sys.stdin)}.get(sys.argv[1]) or {}
-except (ValueError, AttributeError, TypeError):
+    j = {x.get('id'): x for x in json.load(sys.stdin)['jobs']}.get(sys.argv[1]) or {}   # arh job status は {"jobs": […]}
+except (ValueError, AttributeError, TypeError, KeyError):
     sys.exit(2)
 w = lambda v: str(v) if str(v) in ('running', 'ended', 'submitted', 'True', 'False', 'None') else 'other'
 print('%s %s' % (w(j.get('status')), w(j.get('alive'))))" "$JR"

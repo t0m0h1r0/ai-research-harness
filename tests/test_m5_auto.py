@@ -9,6 +9,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -57,10 +58,11 @@ done
 """
 ID = "#!/bin/bash\necho 4001\n"
 GETENT = "#!/bin/bash\necho \"$2:x:4001:4001::/home/$2:/bin/sh\"\n"
-# 役割 a の利用者で流す `arh job status` の偽物：FAKE_DIR/jobstatus の JSON（無ければ T-14 のジョブが動いている形）
+# 役割 a の利用者で流す `arh job status` の偽物：FAKE_DIR/jobstatus を出す。中身は試験が**本物の arh.job.status()** で
+# 作る（出力の形を道具と同じにする：PR #105 の E の重大。前の偽物は配列で、本物の {"jobs": […]} と違った）
 RUNUSER = r"""#!/bin/bash
 echo "runuser $*" >> "$FAKE_DIR/calls"
-cat "$FAKE_DIR/jobstatus" 2>/dev/null || printf '[{"id": "%s", "status": "running", "alive": true}]\n' "$FAKE_JR"
+cat "$FAKE_DIR/jobstatus"
 """
 JR = "arh-job-m5keep-0123456789ab"
 SECTION_C = r"""#!/bin/bash
@@ -69,6 +71,23 @@ echo "C の出力"
 printf 'QUJD' > "$1/evidence.gz.b64"
 exit "${FAKE_C_EXIT:-0}"
 """
+
+
+def real_job_status(tmp, status="running", alive=True):
+    """本物の arh.job.status() の出力（`arh job status` の JSON と同じ形）を作る。alive=True は、この試験のプロセスの
+    pid と開始の時刻を記録に書いて、本物の判定で動いている形にする。"""
+    import json
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from arh import job as jb
+    st = jb.State(os.path.join(tmp, "jobstate"), "a")
+    os.makedirs(st.jobs, exist_ok=True)
+    rec = {"id": JR, "status": status}
+    if status == "running":
+        rec.update(pid=os.getpid(), proc_start=jb._proc_start(os.getpid()) if alive else "0")
+    with open(st.rec(JR), "w") as f:
+        json.dump(rec, f)
+    return json.dumps({"jobs": jb.status(st)})
 
 
 class M5AutoBase(unittest.TestCase):
@@ -91,6 +110,7 @@ class M5AutoBase(unittest.TestCase):
             self._script(os.path.join(self.bin, name), body)
         self.kill = self._script(os.path.join(self.tmp, "fakekill"), KILL)
         self.section_c = self._script(os.path.join(self.tmp, "section_c.sh"), SECTION_C)
+        self._write(os.path.join(self.fake, "jobstatus"), real_job_status(self.tmp))
         self._write(os.path.join(self.fake, "boot_id"), "boot-1\n")
         self._write(os.path.join(self.auto, "test-host.ok"), "boot-1")
         self._write(os.path.join(self.auto, "a4.done"), "4194399")          # A4 の bash は終わっている（偽の /proc に無い）
@@ -407,7 +427,7 @@ class AutoTest(M5AutoBase):
         self._assert_stopped_at("kick-1", "interrupted-before", kick=0, killed=False)
 
     def test_t14_job_not_running_no_reboot(self):
-        self._write(os.path.join(self.fake, "jobstatus"), f'[{{"id": "{JR}", "status": "ended", "alive": false}}]\n')
+        self._write(os.path.join(self.fake, "jobstatus"), real_job_status(self.tmp, status="running", alive=False))
         self.run_auto()
         self._assert_stopped_at("pre-reboot", "t14-job-not-running", kick=6, killed=True)
 
