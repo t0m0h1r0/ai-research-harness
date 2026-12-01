@@ -16,7 +16,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AUTO = os.path.join(ROOT, "tools", "m3", "rc_auto.sh")
 COLLECT = os.path.join(ROOT, "tools", "m3", "rc_collect.sh")
 SETUP = os.path.join(ROOT, "tools", "m3", "rc_setup.sh")
-REAL = ["bash", "sh", "python3", "date", "cat", "tr", "awk", "grep", "sleep", "sync", "mkdir", "touch", "dirname",
+REAL = ["bash", "sh", "python3", "date", "cat", "tr", "awk", "grep", "sync", "mkdir", "touch", "dirname",
         "cut", "head", "tail", "install", "printf", "env", "ls", "sort", "cp"]
 UNIT = "arh-rc-test.service"
 AUTO_UNIT = "arh-m3-auto.service"
@@ -41,7 +41,7 @@ case "$1" in
             echo "9000000001 $(inv) Remote Control: https://claude.ai/code/$s" >> "$J"; done
           kill -KILL "$PPID" ;;
   disable) [ "$2" = --now ] && echo inactive > "$FAKE_DIR/active"; echo disabled > "$FAKE_DIR/enabled" ;;
-  is-enabled) cat "$FAKE_DIR/enabled" 2>/dev/null || echo enabled ;;
+  is-enabled) e=$(cat "$FAKE_DIR/enabled" 2>/dev/null || echo enabled); echo "$e"; [ "$e" = enabled ] || exit 1 ;;   # 本物と同じ終了
   show) p=$2; [ "$2" = -p ] && p=$3
         case "$p" in
           InvocationID) inv ;;
@@ -61,6 +61,15 @@ awk -v w="$want" -v f="$fmt" '(w == "" || $2 == w) { t = $1; $1 = ""; $2 = ""; s
   if (f == "iso") print t, "testbox", $0; else print $0 }' "$FAKE_DIR/journal"
 """
 HOSTNAME = "#!/bin/bash\necho testbox\n"
+# 本物の sleep の前に、注入の印（FAKE_DIR/late：「<起動の単位> <識別>」）があれば、今の起動の単位がそれと同じ時に 1 回だけ、
+# その単位に識別の行を足す（戻る行が、最初の識別の後に遅れて出る形）
+SLEEP = r"""#!/bin/bash
+L="$FAKE_DIR/late"
+if [ -f "$L" ] && [ "$(cut -d' ' -f1 "$L")" = "$(cat "$FAKE_DIR/inv" 2>/dev/null)" ]; then
+  echo "$(date +%s) $(cut -d' ' -f1 "$L") Remote Control: https://claude.ai/code/$(cut -d' ' -f2 "$L")" >> "$FAKE_DIR/journal"; rm -f "$L"
+fi
+exec REALSLEEP "$@"
+"""
 GETENT = ("#!/bin/bash\ncase \"$2\" in root) echo \"root:x:0:0::$FAKE_DIR:/bin/sh\";; '' ) "
           "echo \"root:x:0:0::$FAKE_DIR:/bin/sh\"; echo 'alice:x:1000:1000::/srv/a:/bin/sh';; esac\n")
 
@@ -79,7 +88,7 @@ class M3Base(unittest.TestCase):
             if p:
                 os.symlink(p, os.path.join(self.bin, t))
         for name, body in (("systemctl", SYSTEMCTL), ("journalctl", JOURNALCTL), ("hostname", HOSTNAME),
-                           ("getent", GETENT)):
+                           ("getent", GETENT), ("sleep", SLEEP.replace("REALSLEEP", shutil.which("sleep")))):
             self._script(os.path.join(self.bin, name), body)
         self._write(os.path.join(self.fake, "boot_id"), "boot-1\n")
         self._write(os.path.join(self.fake, "sids-start"), S1)
@@ -99,7 +108,7 @@ class M3Base(unittest.TestCase):
 
     def env(self, **kw):
         e = {"PATH": self.bin, "FAKE_DIR": self.fake, "M5_BOOT_ID_FILE": os.path.join(self.fake, "boot_id"),
-             "M3_POLL": "0", "M3_LIMIT": "3", "M3_SETTLE": "2", "M3_BOOT_EPOCH": "9000000000", "HOME": self.tmp,
+             "M3_POLL": "0", "M3_LIMIT": "3", "M3_SETTLE": "2", "M3_CTRL_SETTLE": "2", "M3_BOOT_EPOCH": "9000000000", "HOME": self.tmp,
              "LANG": "C.UTF-8"}
         e.update(kw)
         return e
@@ -149,8 +158,10 @@ class RcAutoTest(M3Base):
         self.assertEqual(self.stages(), ["check done", "start-rc done", "control done", "reboot requested",
                                          "after-boot done", "settle done", "cleanup done", "final done"])
         o = self.obs()
-        self.assertEqual((o["m3.control_same"], o["m3.boot_same"], o["m3.boot_same_as_first"]), ("yes", "yes", "yes"))
-        self.assertEqual((o["m3.start_sessions"], o["m3.control_sessions"], o["m3.boot_sessions"]), ("1", "1", "1"))
+        self.assertEqual((o["m3.control_same"], o["m3.boot_same"], o["m3.boot_same_as_first"]), ("all", "all", "all"))
+        self.assertEqual((o["m3.control_returned"], o["m3.boot_returned"], o["m3.boot_returned_as_first"]), ("1/1",) * 3)
+        self.assertEqual((o["m3.start_sessions"], o["m3.control_sessions"], o["m3.before_reboot_sessions"],
+                          o["m3.boot_sessions"]), ("1", "1", "1", "1"))
         self.assertEqual((o["m3.control_stop"], o["m3.reboot_stop"]), ("sent-exited", "sent-exited"))
         self.assertEqual((o["m3.settle_active"], o["m3.settle_same_process"], o["m3.settle_restarts"]), ("active", "yes", "0"))
         self.assertEqual(o["m3.stop_to_boot_s"], str(9000000000 - self._req_epoch()))
@@ -176,7 +187,7 @@ class RcAutoTest(M3Base):
         self.fk("old-line", "")
         self.fk("sids-restart", S2)
         self.run_auto()
-        self.assertEqual(self.obs()["m3.control_same"], "no")
+        self.assertEqual((self.obs()["m3.control_same"], self.obs()["m3.control_returned"]), ("none", "0/1"))
 
     def test_boot_order_new_then_returned_is_same(self):
         # E の重大 2：起動の後に新しいセッションの行が先、戻った前のセッションの行が後でも「同じ」（集合で読む）
@@ -185,24 +196,51 @@ class RcAutoTest(M3Base):
         self.fk("sids-boot", f"{S1} {S3}")
         self.both()
         o = self.obs()
-        self.assertEqual((o["m3.boot_same"], o["m3.boot_sessions"]), ("yes", "2"))
+        self.assertEqual((o["m3.boot_same"], o["m3.boot_returned"], o["m3.boot_sessions"]), ("all", "1/1", "2"))
+
+    def test_returned_line_after_first_sid_is_read_at_end_of_watch(self):
+        # 2 回目の判定 C の (i)・E の (a)：起動の後は新しい S3 だけが先に出て、前の S1 は観察の間に遅れて出る → all。
+        # 対照でも同じ（新しい S2 が先、S1 が遅れて）
+        self.fk("sids-restart", S2)
+        self.fk("sids-boot", S3)
+        self.fk("late", f"inv2 {S1}")
+        self.run_auto()
+        self.fk("late", f"inv3 {S1}")
+        self.run_auto()
+        o = self.obs()
+        self.assertEqual((o["m3.control_same"], o["m3.control_sessions"]), ("all", "2"))
+        # 直前の全て {S2, S1} のうち遅れて戻った S1 だけ → some 1/2。最初の物 {S1} とは all（読み直さなければ none）
+        self.assertEqual((o["m3.boot_same"], o["m3.boot_returned"], o["m3.boot_sessions"]), ("some", "1/2", "2"))
+        self.assertEqual(o["m3.boot_same_as_first"], "all")
+
+    def test_compares_with_all_sessions_before_reboot(self):
+        # 2 回目の判定 C の (ii)・E の (b)：対照の単位に、戻った S3 と新しい S1（文字の順で先）が出て、再起動の後は S3 だけが
+        # 戻る → 直前の全て {S1, S3} のうち 1 つ：some 1/2。最初の物 {S3} とは all
+        self.fk("sids-start", S3)
+        self.fk("sids-restart", f"{S1} {S3}")
+        self.fk("sids-boot", S3)
+        self.both()
+        o = self.obs()
+        self.assertEqual((o["m3.control_same"], o["m3.before_reboot_sessions"]), ("all", "2"))
+        self.assertEqual((o["m3.boot_same"], o["m3.boot_returned"]), ("some", "1/2"))
+        self.assertEqual((o["m3.boot_same_as_first"], o["m3.boot_returned_as_first"]), ("all", "1/1"))
 
     def test_boot_compares_with_session_before_reboot(self):
         # 対照で別のセッションになったら、起動の後は対照の後の物（再起動の直前の物）と比べ、最初の物とも別に記録する
         self.fk("sids-restart", S2)
         self.both()
         o = self.obs()
-        self.assertEqual((o["m3.control_same"], o["m3.boot_same"], o["m3.boot_same_as_first"]), ("no", "yes", "no"))
+        self.assertEqual((o["m3.control_same"], o["m3.boot_same"], o["m3.boot_same_as_first"]), ("none", "all", "none"))
 
     def test_different_session_after_boot(self):
         self.fk("sids-boot", S3)
         self.both()
-        self.assertEqual((self.obs()["m3.boot_same"], self.obs()["m3.control_same"]), ("no", "yes"))
+        self.assertEqual((self.obs()["m3.boot_same"], self.obs()["m3.control_same"]), ("none", "all"))
 
     def test_no_session_after_boot(self):
         self.fk("sids-boot", "")
         self.both()
-        self.assertEqual(self.obs()["m3.after_boot_session"], "no")
+        self.assertEqual((self.obs()["m3.after_boot_session"], self.obs()["m3.boot_same"]), ("no", "no-session"))
         self.assertIn("final done", self.stages())
 
     def test_reboot_stop_words_are_recorded(self):
@@ -233,10 +271,22 @@ class RcAutoTest(M3Base):
         self.assertIn(["reboot", "failed", "rc-not-active-before-reboot"], self.state())
         self.assertNotIn("systemctl reboot", self.calls())
 
-    def test_not_test_host_does_nothing(self):
-        os.unlink(os.path.join(self.work, "test-host.ok"))
-        self.assertEqual(self.run_auto().returncode, 1)
-        self.assertEqual(self.calls(), [])
+    def test_check_failures_only_clean_up(self):
+        # 2 回目の判定 C・E の軽微：check の失敗でも、rc_setup.sh が有効にした unit を無効にする（ほかは何もしない）
+        for case in ("no-mark", "gpu"):
+            with self.subTest(case=case):
+                self.setUp()
+                if case == "no-mark":
+                    os.unlink(os.path.join(self.work, "test-host.ok"))
+                else:
+                    self._script(os.path.join(self.bin, "nvidia-smi"), "#!/bin/bash\nexit 0\n")
+                self.assertEqual(self.run_auto().returncode, 1)
+                self.assertEqual(self.calls(), [f"systemctl disable --now {UNIT}", f"systemctl disable {AUTO_UNIT}",
+                                                f"systemctl is-enabled {UNIT}", f"systemctl show -p ActiveState --value {UNIT}"])
+                self.assertEqual(self.stages()[-2:], ["cleanup done", "final failed"])
+                self.assertEqual(self.obs()["m3.cleanup"], "inactive disabled")   # is-enabled の終了 1 で行が増えない
+                with open(os.path.join(self.work, "obs.tsv")) as f:
+                    self.assertEqual(len(f.read().splitlines()), 1)
 
     def test_unexpected_exit_after_boot_is_recorded_and_cleans_up(self):
         self.run_auto()
@@ -267,7 +317,9 @@ class RcAutoTest(M3Base):
                 self._write(os.path.join(self.work, "env"), text)
                 self.run_auto()
                 self.assertIn(["env", "failed", "env-read"], self.state())
-                self.assertEqual(self.calls(), [])
+                self.assertEqual([c for c in self.calls() if "disable" not in c and "show" not in c and "is-enabled" not in c], [])
+                self.assertIn(f"systemctl disable --now {UNIT}", self.calls())     # 読めない時は固定の名で後片付け
+                self.assertFalse([c for c in self.calls() if "ssh.service" in c])
 
 
 class RcCollectTest(M3Base):
