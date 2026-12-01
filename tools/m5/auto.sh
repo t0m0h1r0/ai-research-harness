@@ -80,7 +80,9 @@ for d in os.listdir(root):
     if a0 in ("node", "bun") and len(argv) > 1:
         a0 = os.path.basename(argv[1])
     # 版ごとの本体（.../claude/versions/<版>）・遠隔の部品（~/.claude/remote/...）・npm の導入（node .../claude-code/cli.js）
-    paths = (exe, argv[0], argv[1] if len(argv) > 1 else "")
+    # argv[1] を見るのは node・bun で動かす形だけ（ほかの命令の引数のパスで止めない：PR #101 の E の軽微 1）
+    js = argv[1] if len(argv) > 1 and os.path.basename(argv[0]) in ("node", "bun") else ""
+    paths = (exe, argv[0], js)
     if a0.startswith("claude") or any("/claude/versions/" in x or "/.claude/" in x or "/claude-code/" in x for x in paths):
         print(d)
 PY
