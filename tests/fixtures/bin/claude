@@ -5,12 +5,15 @@ stream-json の形の行だけを標準出力に出す。モードは環境の F
   ok                 指定のモデル（--model）で応答して正常に終わる
   mismatch           設定と違うモデルで応答する（判定は保留にする：T-23）
   model-unavailable  指定のモデルが使えない誤りで終わる（記録は失敗、代わりのモデルを渡さない：T-23b）
+  slow               ok と同じだが、開始の行の後に FAKE_SLEEP 秒（既定 60、0〜600）眠ってから終わる（T-21 の二重の
+                     起動の拒否を実機で見るため：本体が動いている間に、もう一度起こす。M5 の判定の表、B の判断）
 FAKE_LOG（任意）があれば、引数の一覧（-p の文は除く）を 1 行の JSON で足す（T-23・T-23b で本体の引数を
 観測するため：--model が完全な ID か、代わりのモデルの指定が無いか）。ほかのファイルは書かない。
 """
 import json
 import os
 import sys
+import time
 
 
 def out(o):
@@ -18,10 +21,19 @@ def out(o):
 
 
 mode = os.environ.get("FAKE_MODE", "ok")
-if mode not in ("ok", "mismatch", "model-unavailable"):
+if mode not in ("ok", "mismatch", "model-unavailable", "slow"):
     # 知らないモード（綴りの誤りなど）は黙って ok にせず、失敗で終わる（E の判定 PR #87 の Minor 1）
     print(f"fake claude: 知らない FAKE_MODE: {mode!r}", file=sys.stderr)
     sys.exit(2)
+sleep = 0.0
+if mode == "slow":
+    try:
+        sleep = float(os.environ.get("FAKE_SLEEP", "60"))
+    except ValueError:
+        sleep = -1.0
+    if not 0 <= sleep <= 600:                       # 形の違う値・範囲の外は黙って直さず失敗で終わる
+        print("fake claude: FAKE_SLEEP は 0〜600 の秒", file=sys.stderr)
+        sys.exit(2)
 argv = sys.argv[1:]
 log = os.environ.get("FAKE_LOG")
 if log:
@@ -38,5 +50,7 @@ if mode == "model-unavailable":
 model = "fake-other-model" if mode == "mismatch" else want
 out({"type": "system", "subtype": "init", "model": model, "tools": ["Read", "Edit"], "mcp_servers": [],
      "session_id": "fake-session"})
+if sleep:
+    time.sleep(sleep)
 out({"type": "assistant", "message": {"model": model, "content": []}})
 out({"type": "result", "is_error": False, "modelUsage": {model: {}}, "session_id": "fake-session"})
