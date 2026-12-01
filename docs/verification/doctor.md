@@ -12,6 +12,7 @@
 | `python` | 3.11 以上 | — | それ未満 | — |
 | `os` | `/etc/os-release` と仮想化（`systemd-detect-virt`）を読めた | — | — | 読めない |
 | `systemd` | PID 1 が systemd | — | ほかの init | 読めない |
+| `polkit` | polkit の本体（`/usr/bin/pkaction`）と D-Bus（`dbus-daemon`・`dbus-broker`）がある | 無いが apt がある（デプロイの管理者の段が入れる） | 無く、apt も無い（先に入れる。判定の利用者が役割の unit を始めるのに要る） | — |
 | `command:<git・gh・systemctl・flock>` | 実行に成功（版は成功したときだけ読む） | — | 無い・終了の状態が 0 でない | 実行できない・時間切れ |
 | `config` | 設定が正しい（#6） | — | 誤り | 指定なし |
 | `pin:<項目>` | — | 版が未固定 | — | — |

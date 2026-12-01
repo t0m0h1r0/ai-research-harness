@@ -214,6 +214,23 @@ def check_systemd(read: Callable[[str], str | None]) -> Check:
     return Check("systemd", FAIL if comm else UNKNOWN, f"PID 1 は {comm or '不明'}（timer・ユニットが使えない）")
 
 
+def check_polkit(exists: Callable[[str], bool] = os.path.exists) -> Check:
+    """polkit の本体と D-Bus（判定の利用者が役割の unit を始めるのに要る。M5 の 4 回目）。無ければ、apt の系では
+    デプロイの管理者の段が入れる（WARN）。apt でない系は先に入れる（FAIL：プリフライトで止める）。"""
+    need = []
+    if not exists("/usr/bin/pkaction"):
+        need.append("polkitd")
+    if not (exists("/usr/bin/dbus-daemon") or exists("/usr/bin/dbus-broker")):
+        need.append("dbus")
+    if not need:
+        return Check("polkit", PASS, "polkit の本体と D-Bus がある")
+    names = "・".join(need)
+    if exists("/usr/bin/apt-get"):
+        return Check("polkit", WARN, f"{names} が無い。デプロイの管理者の段が apt で入れる")
+    return Check("polkit", FAIL, f"{names} が無い。apt でない系なので、先に入れてからデプロイする"
+                                 "（判定の利用者が役割の unit を始めるのに要る）")
+
+
 def scan_processes(proc_root: str = "/proc") -> list[list[str]]:
     out = []
     try:
@@ -333,7 +350,7 @@ def _read(path: str) -> str | None:
 def run_all(profile: str | None = None, local: str | None = None, run: Runner = subprocess.run,
             read: Callable[[str], str | None] = _read, claude_home: str = "~/.claude",
             procs: list[list[str]] | None = None, network: bool = True) -> list[Check]:
-    checks = [check_python(), check_os(read, run), check_systemd(read)]
+    checks = [check_python(), check_os(read, run), check_systemd(read), _guard("polkit", check_polkit)]
     for name, args in (("git", ["--version"]), ("gh", ["--version"]), ("systemctl", ["--version"]),
                        ("flock", ["--version"])):
         checks.append(check_command(name, run, args))

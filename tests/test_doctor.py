@@ -337,5 +337,19 @@ class DoctorTests(unittest.TestCase):
             self.assertEqual(code, 1)
 
 
+
+class PolkitCheckTests(unittest.TestCase):
+    def test_states(self):
+        # polkit の本体と D-Bus：あれば PASS、無くて apt があれば WARN（デプロイが入れる）、apt も無ければ FAIL
+        def ex(*have):
+            return lambda p: p in have
+        self.assertEqual(dr.check_polkit(ex("/usr/bin/pkaction", "/usr/bin/dbus-daemon")).result, dr.PASS)
+        self.assertEqual(dr.check_polkit(ex("/usr/bin/pkaction", "/usr/bin/dbus-broker")).result, dr.PASS)
+        w = dr.check_polkit(ex("/usr/bin/dbus-daemon", "/usr/bin/apt-get"))
+        self.assertEqual((w.result, "polkitd" in w.detail, "dbus" in w.detail), (dr.WARN, True, False))
+        f = dr.check_polkit(ex())
+        self.assertEqual((f.result, "polkitd・dbus" in f.detail), (dr.FAIL, True))
+
+
 if __name__ == "__main__":
     unittest.main()

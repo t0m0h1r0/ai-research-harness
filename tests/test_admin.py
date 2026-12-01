@@ -95,6 +95,13 @@ class FakeSys(ad.Sys):
         self.groups: dict[str, set[str]] = {}
         self.calls: list[list[str]] = []
         self.next_uid = 61000
+        for b in (ad.POLKIT_BIN, ad.DBUS_BINS[0]):            # 既定は polkit の本体と D-Bus がある系（無い形は別の試験）
+            self.touch(b)
+
+    def touch(self, real):
+        p = self.path(real)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "w").close()
 
     def fake_run(self, argv, **k):
         self.calls.append(argv)
@@ -103,6 +110,16 @@ class FakeSys(ad.Sys):
             self.users[name] = User(name, self.next_uid)
             self.groups[name] = {name}
             self.next_uid += 1
+        elif argv[:5] == ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"]:
+            out = ""
+            if "polkitd" in argv:
+                self.touch(ad.POLKIT_BIN)
+                out += ("Unpacking polkitd (126-2) ...\nSetting up libpolkit-gobject-1-0:amd64 (126-2) ...\n"
+                        "Setting up polkitd (126-2) ...\n")
+            if "dbus" in argv:
+                self.touch(ad.DBUS_BINS[0])
+                out += "Setting up dbus (1.16.2-2) ...\n"
+            return subprocess.CompletedProcess(argv, 0, out, "")
         elif argv[:2] == ["loginctl", "enable-linger"]:
             p = self.path(f"/var/lib/systemd/linger/{argv[2]}")
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -230,7 +247,82 @@ class AdminTests(unittest.TestCase):
         rep = self.admin()                                                 # 2 回目は daemon-reload だけ（毎回呼ぶ）
         self.assertTrue(rep["ok"])
         self.assertEqual([a for s in rep["stages"] for a in s["actions"]], ["systemctl daemon-reload"])
-        self.assertEqual(self.sys.calls, [["systemctl", "daemon-reload"], ["systemctl", "is-enabled", "arh-dispatch.timer"]])
+        self.assertEqual(self.sys.calls, [["systemctl", "daemon-reload"], ["pkaction", "--action-id", ad.MANAGE_UNITS],
+                                          ["systemctl", "is-enabled", "arh-dispatch.timer"]])
+
+    def _no(self, *bins):
+        for b in bins:
+            os.unlink(self.p(b))
+
+    def test_polkit_missing_is_installed_with_apt(self):
+        # polkit の本体が無い系（M5 の 4 回目の試験のホスト）：apt で入れ、入れたことを操作に書く。2 回目は入れない
+        self._no(ad.POLKIT_BIN)
+        self.sys.touch(ad.APT_GET)
+        rep = self.admin()
+        self.assertTrue(rep["ok"], rep)
+        apt = [c for c in self.sys.calls if "apt-get" in c]
+        self.assertEqual(apt, [["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
+                                "--no-install-recommends", "polkitd"]])
+        sched = next(s for s in rep["stages"] if s["stage"] == "scheduling")
+        # 入った包みと版（依存を含む）を報告の操作に残す（PR #103 の E の軽微 1）
+        self.assertIn("polkitd を入れる（apt。判定の利用者が役割の unit を始めるのに要る）："
+                      "入った包み libpolkit-gobject-1-0:amd64 126-2、polkitd 126-2", sched["actions"])
+        self.sys.calls.clear()
+        self.assertTrue(self.admin()["ok"])
+        self.assertFalse([c for c in self.sys.calls if "apt-get" in c])          # 冪等
+
+    def test_dbus_missing_is_installed_too(self):
+        self._no(ad.POLKIT_BIN, ad.DBUS_BINS[0])
+        self.sys.touch(ad.APT_GET)
+        self.assertTrue(self.admin()["ok"])
+        self.assertEqual([c[-2:] for c in self.sys.calls if "apt-get" in c], [["polkitd", "dbus"]])
+
+    def test_polkit_missing_without_apt_stops_before_rules(self):
+        # apt でない系：入れる物の名を示して止め、規則・unit を置かない
+        self._no(ad.POLKIT_BIN)
+        rep = self.admin()
+        self.assertFalse(rep["ok"])
+        sched = next(s for s in rep["stages"] if s["stage"] == "scheduling")
+        self.assertIn("polkitd が無い", sched["problems"][0])
+        self.assertFalse(os.path.exists(self.p(ad.POLKIT_RULE)))
+        self.assertFalse([c for c in self.sys.calls if "apt-get" in c])
+
+    def test_apt_failure_stops(self):
+        self._no(ad.POLKIT_BIN)
+        self.sys.touch(ad.APT_GET)
+        real = self.sys.fake_run
+        self.sys.run = lambda argv, **k: (subprocess.CompletedProcess(argv, 100, "", "") if "apt-get" in argv
+                                          else real(argv, **k))
+        rep = self.admin()
+        self.assertFalse(rep["ok"])
+        self.assertIn("失敗（終了 100）", next(s for s in rep["stages"] if s["stage"] == "scheduling")["problems"][0])
+
+    def test_installed_but_binary_missing_stops(self):
+        self._no(ad.POLKIT_BIN)
+        self.sys.touch(ad.APT_GET)
+        real = self.sys.fake_run
+        self.sys.run = lambda argv, **k: (subprocess.CompletedProcess(argv, 0, "", "") if "apt-get" in argv
+                                          else real(argv, **k))
+        rep = self.admin()
+        self.assertFalse(rep["ok"])
+        self.assertIn("本体が見つからない", next(s for s in rep["stages"] if s["stage"] == "scheduling")["problems"][0])
+
+    def test_polkit_unreachable_stops(self):
+        # 本体に問い合わせられない（D-Bus で起動しない）なら、展開を成功と報告しない（C の 4 回目の重要 1 の (b)）
+        real = self.sys.fake_run
+        self.sys.run = lambda argv, **k: (subprocess.CompletedProcess(argv, 1, "", "") if argv[0] == "pkaction"
+                                          else real(argv, **k))
+        rep = self.admin()
+        self.assertFalse(rep["ok"])
+        self.assertIn("polkit に問い合わせられない", next(s for s in rep["stages"] if s["stage"] == "scheduling")["problems"][0])
+
+    def test_dry_run_reports_polkit_install_without_running(self):
+        self._no(ad.POLKIT_BIN)
+        self.sys.touch(ad.APT_GET)
+        rep = ad.run_admin(self.c, dry_run=True, sysx=self.sys, require_root=False)
+        sched = next(s for s in rep["stages"] if s["stage"] == "scheduling")
+        self.assertTrue(any("polkitd を入れる" in a for a in sched["actions"]))
+        self.assertFalse([c for c in self.sys.calls if "apt-get" in c or c[0] == "pkaction"])
 
     def test_existing_user_in_admin_group_refused(self):
         self.sys.users["arh-a"] = User("arh-a", 60500)

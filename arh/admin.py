@@ -8,6 +8,8 @@
   units      役割の unit（arh-role@.service）と、役割ごとの drop-in（作業の場所）を置く。変われば daemon-reload。
   scheduling 判定の unit（arh-dispatch.service、判定の利用者で動く）と timer（dispatch.interval ごと）、polkit の規則
              （判定の利用者に arh-role@<役割>.service の start だけを許す。V-11）を置く。timer は --enable-timer の明示だけで有効に。
+             polkit の本体（polkitd）と D-Bus（dbus）が無ければ、apt の系では入れる（規則は本体が無いと効かない：
+             M5 の 4 回目で、判定の利用者の systemctl start が Access denied になった。段 16b で確かめた）。
 
 `--prefix` の下の展開（layout の段）の後に行う。root で動かす（それ以外は拒む）。dry-run は確かめて、行う操作を出すだけ。
 操作は Runner（命令を動かす）と Sys（利用者・所有の読み書き）を通すので、試験では偽物に差し替える。
@@ -47,6 +49,11 @@ class AdminError(Exception):
 
 
 CMD_TIMEOUT = 120.0     # 管理者の段の命令の時間の上限（秒）
+APT_TIMEOUT = 900.0     # パッケージの導入の時間の上限（秒）
+POLKIT_BIN = "/usr/bin/pkaction"                                # polkitd の包みが置く（Debian 13 の polkitd 126）
+DBUS_BINS = ("/usr/bin/dbus-daemon", "/usr/bin/dbus-broker")
+APT_GET = "/usr/bin/apt-get"
+MANAGE_UNITS = "org.freedesktop.systemd1.manage-units"
 
 
 @dataclass
@@ -102,14 +109,14 @@ class Plan:
     timer: str | None = None                             # 判定の timer の今の状態（scheduling の段）
 
 
-def _cmd(sysx: Sys, argv: list[str], dry: bool, plan: Plan, what: str) -> None:
+def _cmd(sysx: Sys, argv: list[str], dry: bool, plan: Plan, what: str, timeout: float = CMD_TIMEOUT) -> None:
     plan.actions.append(what)
     if dry:
         return
     try:
-        p = sysx.call(argv, capture_output=True, text=True)
+        p = sysx.call(argv, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise AdminError([f"{what}：時間切れ（{int(CMD_TIMEOUT)} 秒）"]) from None
+        raise AdminError([f"{what}：時間切れ（{int(timeout)} 秒）"]) from None
     except OSError:
         raise AdminError([f"{what}：命令を動かせない"]) from None
     if p.returncode != 0:
@@ -485,10 +492,22 @@ def stage_scheduling(cfg: dict, sysx: Sys, dry: bool, plan: Plan, enable_timer: 
                      disable_timer: bool = False, **kw) -> None:
     """判定の unit・timer と polkit の規則を置く。timer は置くだけで、--enable-timer の明示のときだけ有効にする
     （有効にすると自動の起動が始まる）。"""
+    ensure_polkit(sysx, dry, plan)
     for real, text in scheduling_texts(cfg, **kw).items():
         _put(sysx, real, text, dry, plan)
     # 役割の unit・判定の unit の両方を置いた後に、毎回 1 回（C の判定 PR #40・#41 の軽微）
     _cmd(sysx, ["systemctl", "daemon-reload"], dry, plan, "systemctl daemon-reload")
+    # polkit に問い合わせられること（本体が D-Bus で起動し、unit の管理の操作を知っている）。判定の利用者が実際に
+    # 許されるかは、規則の中身と本体の両方に依るので、ここでは本体に届くことまで（C の 4 回目の重要 1 の (b) の範囲）
+    if not dry:
+        try:
+            q = sysx.call(["pkaction", "--action-id", MANAGE_UNITS], capture_output=True, text=True)
+            rc = q.returncode
+        except (OSError, subprocess.SubprocessError):
+            rc = None
+        if rc != 0:
+            raise AdminError([f"polkit に問い合わせられない（pkaction の終了 {rc}。本体が D-Bus で起動しない見込み）"])
+        plan.ok.append("polkit に問い合わせられる（unit の管理の操作）")
     if enable_timer and disable_timer:
         raise AdminError(["--enable-timer と --disable-timer は同時に指定できない"])
     if enable_timer:
@@ -506,6 +525,41 @@ def stage_scheduling(cfg: dict, sysx: Sys, dry: bool, plan: Plan, enable_timer: 
             now = "unknown"
     plan.ok.append(f"判定の timer の今の状態：{now}")
     plan.timer = now
+
+
+def ensure_polkit(sysx: Sys, dry: bool, plan: Plan) -> None:
+    """polkit の本体と D-Bus が無ければ、apt の系では入れる（冪等。入れた物を報告の操作に書く）。apt でない系は止める
+    （入れる物の名を示す）。判定の利用者に役割の unit の start を許す規則は、本体が無いと効かない（M5 の 4 回目）。"""
+    need = []
+    if not os.path.exists(sysx.path(POLKIT_BIN)):
+        need.append("polkitd")
+    if not any(os.path.exists(sysx.path(b)) for b in DBUS_BINS):
+        need.append("dbus")
+    if not need:
+        plan.ok.append("polkit の本体と D-Bus がある")
+        return
+    if not os.path.exists(sysx.path(APT_GET)):
+        raise AdminError([f"{'・'.join(need)} が無い（判定の利用者が役割の unit を始めるのに要る）。apt でない系なので、"
+                          f"先に入れてからデプロイする"])
+    what = f"{'・'.join(need)} を入れる（apt。判定の利用者が役割の unit を始めるのに要る）"
+    plan.actions.append(what)
+    if dry:
+        return
+    try:
+        p = sysx.call(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends",
+                       *need], capture_output=True, text=True, timeout=APT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise AdminError([f"{what}：時間切れ（{int(APT_TIMEOUT)} 秒）"]) from None
+    except OSError:
+        raise AdminError([f"{what}：命令を動かせない"]) from None
+    if p.returncode != 0:
+        raise AdminError([f"{what}：失敗（終了 {p.returncode}）"])
+    # 入った包みと版（依存を含む）を残す（版の固定と、後で原因を調べるため。PR #103 の E の軽微 1）
+    got = re.findall(r"^Setting up ([a-z0-9][a-z0-9.+:-]*) \(([0-9A-Za-z.+~:-]+)\)", p.stdout or "", re.M)
+    # 報告の操作の文に足す（段の報告は ok を数でしか出さないため）
+    plan.actions[-1] = f"{what}：入った包み " + ("、".join(f"{a} {b}" for a, b in got) if got else "（apt の出力から読めない）")
+    if not os.path.exists(sysx.path(POLKIT_BIN)):
+        raise AdminError(["polkitd を入れたが、本体が見つからない"])
 
 
 STOPPED_TIMER_STATES = ("disabled", "not-found", "masked")
