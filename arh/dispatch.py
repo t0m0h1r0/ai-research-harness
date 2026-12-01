@@ -61,6 +61,26 @@ PENDING_CYCLES = 2          # 判定が渡す起動の理由の期限（判定�
 _UNIT_SECONDS = {"s": 1, "min": 60, "h": 3600, "d": 86400}
 
 
+LAUNCH_CAUSES = (   # systemctl start の標準エラーを決まった語に直す（先に当たった物。どれにも当たらなければ other）
+    # バスに届かない形を最初に見る（「Failed to connect to bus: Permission denied」を polkit の拒否と読まない：C の軽微 1）
+    ("bus", ("failed to connect to bus", "failed to connect to system scope bus")),
+    ("auth-required", ("interactive authentication required", "authentication is required")),
+    ("access-denied", ("access denied", "permission denied", "not authorized")),
+    ("unit-not-found", ("not found", "no such unit", "could not be found")),
+)
+
+
+def launch_cause(stderr: str) -> str:
+    """役割の unit を頼めなかった理由（決まった語）。標準エラーの中身は返さない。"""
+    s = stderr.lower()
+    if not s.strip():
+        return "no-message"
+    for name, keys in LAUNCH_CAUSES:
+        if any(k in s for k in keys):
+            return name
+    return "other"
+
+
 def pending_ttl(cfg: dict) -> float:
     """判定が渡す起動の理由の期限（秒）：dispatch.interval の PENDING_CYCLES 倍。読めなければ 10 分。"""
     v = str((cfg.get("dispatch") or {}).get("interval") or "")
@@ -891,14 +911,23 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                 write_json(paths.launch(r), {"at": iso(now), "attempts": attempts, "reported": carried}, mode=0o644)
                 write_json(paths.pending(r), {"reason": f"{e['reason_kind']}：{e['reason']}",
                                               "signature": e["signature"], "at": iso(now)}, mode=0o644)
+                cause = None
                 try:   # 時間の上限（戻らない systemctl で判定が止まらない：#70 の 3）
                     p = run(["systemctl", "start", "--no-block", f"arh-role@{r}.service"], capture_output=True,
                             text=True, timeout=60)
+                except subprocess.TimeoutExpired:
+                    p, cause = subprocess.CompletedProcess([], 1, "", ""), "timeout"
                 except (OSError, subprocess.SubprocessError):
-                    p = subprocess.CompletedProcess([], 1, "", "")
+                    p, cause = subprocess.CompletedProcess([], 1, "", ""), "exec-error"
                 # --no-block の終了 0 は「頼んだ」だけ。開始したかは次の判定の答え合わせ（rep["handoff"] の started）
-                rep["launched"].append({"role": r, "requested": p.returncode == 0, "attempt": attempts,
-                                        "via": "systemd"})
+                ent: dict[str, Any] = {"role": r, "requested": p.returncode == 0, "attempt": attempts, "via": "systemd"}
+                if p.returncode != 0:
+                    # 頼めなかった理由を残す（M5 の 4 回目で理由が記録に無く、原因を決められなかった：C の判定）。
+                    # 標準エラーの文字列はそのまま出さず、決まった語に直す（R-OPS-5：報告は GitHub に貼られうる）
+                    # 時間切れ・実行できないときは systemctl が終わっていないので、終了コードは無い（E の軽微 1）
+                    ent["exit"] = None if cause else p.returncode
+                    ent["cause"] = cause or launch_cause(getattr(p, "stderr", "") or "")
+                rep["launched"].append(ent)
             else:
                 rep["launched"].append(role_run(cfg, r, paths, config_dir, f"{e['reason_kind']}：{e['reason']}",
                                                 e["signature"], now=clock, timeout=timeout, run=run))
