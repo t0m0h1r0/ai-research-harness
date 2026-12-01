@@ -16,14 +16,17 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AUTO = os.path.join(ROOT, "tools", "m5", "auto.sh")
 COLLECT = os.path.join(ROOT, "tools", "m5", "collect.sh")
 REAL_TOOLS = ["bash", "sh", "python3", "date", "cat", "tr", "awk", "grep", "sleep", "sync", "mkdir", "touch", "dirname",
-              "cut", "paste", "tail", "sha256sum", "wc", "printf", "rm", "ls", "env", "head"]
+              "cut", "paste", "tail", "sha256sum", "wc", "printf", "rm", "ls", "env", "head", "timeout", "exec"]
 FAKE_PIDS = [4194301, 4194302, 4194303]        # 実在しない pid（偽の kill が使われなくても、本物に当たらない）
 
 SYSTEMCTL = r"""#!/bin/bash
 echo "systemctl $*" >> "$FAKE_DIR/calls"
 case "$1" in
   list-jobs) cat "$FAKE_DIR/jobs" 2>/dev/null ;;
-  show) u=${@: -1}; cat "$FAKE_DIR/unit-$u" 2>/dev/null || echo inactive ;;
+  show) u=${@: -1}
+    if [ -e "$FAKE_DIR/seq-$u" ]; then                       # 1 回目だけ inactive、その後は動作中（1 回の確かめでは見逃す形）
+      if [ -e "$FAKE_DIR/seen-$u" ]; then echo activating; else : > "$FAKE_DIR/seen-$u"; echo inactive; fi
+    else cat "$FAKE_DIR/unit-$u" 2>/dev/null || echo inactive; fi ;;
   reboot)
     [ -e "$FAKE_DIR/reboot-fails" ] && exit 1
     echo "boot-2" > "$FAKE_DIR/boot_id"
@@ -38,6 +41,9 @@ echo "systemd-run $*" >> "$FAKE_DIR/calls"
 n=$(grep -c '^systemd-run ' "$FAKE_DIR/calls")
 for a in "$@"; do case "$a" in StandardOutput=file:*) out=${a#StandardOutput=file:} ;; esac; done
 [ "$n" = "${FAKE_KICK_NOREPORT:-0}" ] && exit 0
+if [ "$n" = "${FAKE_CLAUDE_REOPEN:-0}" ]; then                  # 判定の間に会話が開かれた形
+  mkdir -p "$M5_PROC/4194320"; printf 'claude\0rc\0' > "$M5_PROC/4194320/cmdline"; echo "4194320 (x) S 1 0" > "$M5_PROC/4194320/stat"
+fi
 printf '{"at": "x", "kick": %s}\n' "$n" > "$out"
 exit 0
 """
@@ -225,6 +231,42 @@ class AutoTest(M5AutoBase):
         self._script(self.kill, '#!/bin/bash\necho "kill $*" >> "$FAKE_DIR/calls"\n')
         self.run_auto(M5_LIMIT="20")
         self._assert_stopped_at("stop-claude", "claude-left", killed=True)
+
+    def test_claude_opened_between_kicks_is_stopped_before_next(self):
+        # 各回の前に Claude Code を 0 にする（E の軽微 2：各回の前の stop_claude を外す変異を捕まえる）
+        self.run_auto(FAKE_CLAUDE_REOPEN="2")
+        c = self.calls()
+        k3 = [i for i, x in enumerate(c) if x.startswith("systemd-run ")][2]
+        self.assertTrue([x for x in c[:k3] if x.startswith("kill ") and "4194320" in x])
+        with open(os.path.join(self.auto, "obs.tsv")) as f:
+            obs = dict(l.rstrip("\n").split("\t", 1) for l in f)
+        self.assertEqual(obs["b3.claude_before"], "1")
+        self.assertEqual(obs["b2.claude_before"], "0")
+
+    def test_own_ancestors_are_not_stopped(self):
+        # 自分（と祖先）は Claude Code の形でも止めない（E の軽微 2：祖先を除く行を外す変異を捕まえる）
+        launcher = self._script(os.path.join(self.tmp, "launch.sh"), "#!/bin/bash\n"
+                                'mkdir -p "$M5_PROC/$$"; printf "claude\\0rc\\0" > "$M5_PROC/$$/cmdline"\n'
+                                'echo "$$ (bash) S 1 0" > "$M5_PROC/$$/stat"\n'
+                                'exec bash "$@"\n')
+        p = subprocess.run([os.path.join(self.bin, "bash"), launcher, AUTO, self.work], env=self.env(),
+                           capture_output=True, text=True, timeout=120)
+        self.assertEqual(p.returncode, -9, p.stderr)                       # 最後まで進み、偽の再起動で止まった
+        me = [d for d in os.listdir(self.proc) if d not in ("4194310",)]
+        self.assertEqual(len(me), 1, me)                                   # 自分の印は残る（止めていない）
+        self.assertFalse([x for x in self.calls() if x.startswith("kill ") and me[0] in x.split()])
+
+    def test_units_idle_needs_two_consecutive_checks(self):
+        # 1 回だけ inactive で、その後は動作中：2 回続けての確かめで止まる（E の軽微 2：1 回の確かめにする変異）
+        self._write(os.path.join(self.fake, "seq-arh-role@a.service"), "")
+        self.run_auto()
+        self._assert_stopped_at("kick-1", "units-not-idle", kick=1, killed=True)
+
+    def test_npm_installed_claude_is_stopped(self):
+        # npm の導入（node …/claude-code/cli.js）も止める（E の軽微 4）
+        self.add_proc(4194330, ["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", "rc"])
+        self.run_auto()
+        self.assertNotIn("4194330", os.listdir(self.proc))
 
     def test_kick_without_report_stops_there(self):
         self.run_auto(FAKE_KICK_NOREPORT="3")
