@@ -9,7 +9,7 @@
 # 起動の印は PID 1（この系の systemd）の開始の時刻（/proc/1/stat の 22 番目）。/proc/sys/kernel/random/boot_id と
 # /proc/stat の btime は、LXC のコンテナでは kernel（ホスト）の値で、コンテナの再起動で変わらない（M5 の 4 回目）。
 #
-# 試験のための差し替え（既定は実機の物）：M5_PROC（/proc）、M5_BOOT_ID_FILE（起動の印を読むファイル）、M5_KILL（kill）、M5_POLL（秒）、
+# 試験のための差し替え（既定は実機の物）：M5_JOB_STATE、M5_FAULT（試験だけ）、M5_PROC（/proc）、M5_BOOT_ID_FILE（起動の印を読むファイル）、M5_KILL（kill）、M5_POLL（秒）、
 # M5_LIMIT（各段の見回りの上限の回数）、M5_SECTION_C（区間 C のスクリプト）
 set -uo pipefail
 WORK=${1:?WORK}
@@ -21,6 +21,7 @@ POLL=${M5_POLL:-2}
 LIMIT=${M5_LIMIT:-1800}                         # 見回りの上限（既定 2 秒 × 1800 = 1 時間）。超えたらその段で失敗
 HERE=$(cd "$(dirname "$0")" && pwd)
 SECTION_C=${M5_SECTION_C:-$HERE/section_c.sh}
+JOB_STATE=${M5_JOB_STATE:-/var/lib/arh/basilisk-cupy}          # 役割の状態の根（ジョブの記録）
 ROLES="a b c d e f g"
 
 now() { date -u +%s; }
@@ -120,6 +121,25 @@ units_idle() {
   done
 }
 
+# T-14 のジョブの状態（「状態 生存」）。役割 a の利用者で `arh job status` を流し、JSON をデータとして読む
+job_state() {
+  local ua ha
+  ua=$(id -u arh-a 2>/dev/null) && ha=$(getent passwd arh-a | cut -d: -f6) || return 2
+  runuser -u arh-a -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ha" USER=arh-a LOGNAME=arh-a LANG=C.UTF-8 \
+    XDG_RUNTIME_DIR="/run/user/$ua" python3 -I "$TOOL/arh/job.py" --state "$JOB_STATE" --role a status \
+    | python3 -I -c "
+import json, sys
+try:
+    j = {x.get('id'): x for x in json.load(sys.stdin)['jobs']}.get(sys.argv[1]) or {}   # arh job status は {"jobs": […]}
+except (ValueError, AttributeError, TypeError, KeyError):
+    sys.exit(2)
+w = lambda v: str(v) if str(v) in ('running', 'ended', 'submitted', 'True', 'False', 'None') else 'other'
+print('%s %s' % (w(j.get('status')), w(j.get('alive'))))" "$JR"
+}
+# 試験のための差し替え口：M5_FAULT が今の段の名なら、未定義の変数を読んで想定外の終わり方をする（既定は何もしない）
+fault() { [ "${M5_FAULT:-}" = "$1" ] || return 0; : "$M5_FAULT_UNSET_FOR_TEST"; }
+enter() { CUR=$1; fault "$1"; }
+
 mkdir -p "$AUTO"; touch "$STATE" "$AOBS"
 final && { log "終わっている（何もしない）"; exit 0; }
 # 想定外の終わり方（set -u の未定義・ほかの誤りで fail を通らない）でも、止まった段と理由を残し、束を作る
@@ -148,12 +168,16 @@ on_signal() {
 }
 trap on_exit EXIT
 trap on_signal TERM INT HUP
-. "$AUTO/env" || fail env "env-load"                       # TOOL P L FXB JR と、区間 A の state.env・lib.sh の場所
 
 # ---- check：試験用のホストの印（区間 A1 の最初の検査が書いた物）。違えば何もしない
-CUR=check
+enter check
 [ -s "$AUTO/test-host.ok" ] || { mark check failed "no-test-host-mark"; mark final failed check; exit 1; }
 if command -v nvidia-smi >/dev/null 2>&1; then mark check failed "gpu-present"; mark final failed check; exit 1; fi
+# 区間 A4 が書いた値（TOOL P L FXB JR）を、データとして読む（ファイルをコードとして実行しない：F の判断、
+# 5 回目に区間 A の lib.sh を読み込んで落ちた）。許した鍵と値の形だけ（tools/m5/readvar.py）
+rv() { python3 -I "$HERE/readvar.py" "$1" "$2"; }
+TOOL=$(rv "$AUTO/env" TOOL) && P=$(rv "$AUTO/env" P) && L=$(rv "$AUTO/env" L) && FXB=$(rv "$AUTO/env" FXB) \
+  && JR=$(rv "$AUTO/env" JR) || fail env "env-read"
 BOOT_A=$(cat "$AUTO/test-host.ok")
 REQ=$(awk '$1 == "reboot" && $2 == "requested" {print $4}' "$STATE" | tail -1)
 
@@ -163,7 +187,7 @@ if [ -z "$REQ" ]; then
   is_done check || mark check done
 
   # ---- wait-a：区間 A4 の bash が終わった（印のファイルがあり、その pid がもう無い）
-  CUR=wait-a
+  enter wait-a
   if ! is_done wait-a; then
     n=0
     until [ -s "$AUTO/a4.done" ] && ! [ -e "$PROC/$(cat "$AUTO/a4.done")" ]; do
@@ -173,7 +197,7 @@ if [ -z "$REQ" ]; then
   fi
 
   # ---- stop-claude：このホストの Claude Code を止め、0 を確かめる（会話は自分を止めない。B の要件 3）
-  CUR=stop-claude
+  enter stop-claude
   if ! is_done stop-claude; then
     c=$(stop_claude stop-claude) || exit 1; obs auto.claude_stopped "$c"
     mark stop-claude done "found=$c"
@@ -181,7 +205,7 @@ if [ -z "$REQ" ]; then
 
   # ---- kick-1..6：判定を同期で流し、報告と、役割の unit が全て止まったことを印に次へ（固定の間隔は置かない）
   for i in 1 2 3 4 5 6; do
-    CUR="kick-$i"
+    enter "kick-$i"
     is_done "kick-$i" && continue
     # 途中で止まった判定は流し直さない（2 回流すと区間 B の期待が変わる）
     grep -q "^kick-$i started " "$STATE" && fail "kick-$i" "interrupted-before"
@@ -200,29 +224,28 @@ if [ -z "$REQ" ]; then
   done
 
   # ---- pre-reboot：T-14 のジョブが動いている（T-41 の前提を状態で確かめる）
-  CUR=pre-reboot
+  enter pre-reboot
   if ! is_done pre-reboot; then
-    # 区間 A の state.env・lib.sh は別のシェルの中だけで読む（lib.sh の obs などが、この auto.sh の関数・変数を上書きした：
-    # 5 回目に $OBS が未定義で、印なしで落ちた）
-    j=$(ST=/var/lib/arh/basilisk-cupy RT=/srv/arh/basilisk-cupy; set +u
-        . "$WORK/state.env" && . "$WORK/lib.sh" || exit 3; jpid "$JR") || fail pre-reboot "job-state"
-    obs auto.t14_before_reboot "$(printf '%s' "$j" | cut -d' ' -f1-2)"
-    case "$j" in "running True "*) ;; *) fail pre-reboot "t14-job-not-running" ;; esac
+    # 区間 A の state.env・lib.sh は読まない（コードとして実行しない）。ジョブの状態を、役割 a の利用者で道具に聞く
+    j=$(job_state) || fail pre-reboot "job-state"
+    obs auto.t14_before_reboot "$j"
+    [ "$j" = "running True" ] || fail pre-reboot "t14-job-not-running"
     mark pre-reboot done
   fi
 
   # ---- reboot：要求の時刻と起動の ID を書いてから再起動する
-  CUR=reboot
+  enter reboot
   sync
   mark reboot requested "$(boot_id)"
   obs auto.reboot_requested_utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  fault reboot-call
   systemctl reboot || fail reboot "systemctl-reboot"
   CUR=rebooting                       # ここから停止を待つ（想定外の終わり方の記録から除くのは、この後だけ：PR #104 の C の軽微 1）
   n=0; while :; do n=$((n + 1)); [ "$n" -gt "$LIMIT" ] && fail reboot "not-rebooted"; sleep "$POLL"; done
 fi
 
 # ---- after-boot：起動の ID が変わった・系の起動が終わった・役割 a の利用者の systemd を印に、区間 C を流す
-CUR=after-boot
+enter after-boot
 OLD=$(awk '$1 == "reboot" && $2 == "requested" {print $4}' "$STATE" | tail -1)
 [ "$(boot_id)" != "$OLD" ] || fail after-boot "same-boot-id"
 if ! is_done after-boot; then
@@ -236,6 +259,6 @@ if ! is_done after-boot; then
   obs auto.user_manager_wait "$um"                                # 来なくても区間 C は流す（T-40 で不一致として見える）
   mark after-boot done
 fi
-CUR=section-c
+enter section-c
 run_c
 if is_done section-c; then mark final done; else mark final failed section-c; exit 1; fi

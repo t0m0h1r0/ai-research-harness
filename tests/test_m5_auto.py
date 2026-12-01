@@ -9,6 +9,7 @@ import hashlib
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -56,12 +57,37 @@ for p in "$@"; do
 done
 """
 ID = "#!/bin/bash\necho 4001\n"
+GETENT = "#!/bin/bash\necho \"$2:x:4001:4001::/home/$2:/bin/sh\"\n"
+# 役割 a の利用者で流す `arh job status` の偽物：FAKE_DIR/jobstatus を出す。中身は試験が**本物の arh.job.status()** で
+# 作る（出力の形を道具と同じにする：PR #105 の E の重大。前の偽物は配列で、本物の {"jobs": […]} と違った）
+RUNUSER = r"""#!/bin/bash
+echo "runuser $*" >> "$FAKE_DIR/calls"
+cat "$FAKE_DIR/jobstatus"
+"""
+JR = "arh-job-m5keep-0123456789ab"
 SECTION_C = r"""#!/bin/bash
 echo "section-c $1" >> "$FAKE_DIR/calls"
 echo "C の出力"
 printf 'QUJD' > "$1/evidence.gz.b64"
 exit "${FAKE_C_EXIT:-0}"
 """
+
+
+def real_job_status(tmp, status="running", alive=True):
+    """本物の arh.job.status() の出力（`arh job status` の JSON と同じ形）を作る。alive=True は、この試験のプロセスの
+    pid と開始の時刻を記録に書いて、本物の判定で動いている形にする。"""
+    import json
+    if ROOT not in sys.path:
+        sys.path.insert(0, ROOT)
+    from arh import job as jb
+    st = jb.State(os.path.join(tmp, "jobstate"), "a")
+    os.makedirs(st.jobs, exist_ok=True)
+    rec = {"id": JR, "status": status}
+    if status == "running":
+        rec.update(pid=os.getpid(), proc_start=jb._proc_start(os.getpid()) if alive else "0")
+    with open(st.rec(JR), "w") as f:
+        json.dump(rec, f)
+    return json.dumps({"jobs": jb.status(st)})
 
 
 class M5AutoBase(unittest.TestCase):
@@ -79,14 +105,19 @@ class M5AutoBase(unittest.TestCase):
             p = shutil.which(t)
             if p:
                 os.symlink(p, os.path.join(self.bin, t))
-        for name, body in (("systemctl", SYSTEMCTL), ("systemd-run", SYSTEMD_RUN), ("id", ID)):
+        for name, body in (("systemctl", SYSTEMCTL), ("systemd-run", SYSTEMD_RUN), ("id", ID), ("getent", GETENT),
+                           ("runuser", RUNUSER)):
             self._script(os.path.join(self.bin, name), body)
         self.kill = self._script(os.path.join(self.tmp, "fakekill"), KILL)
         self.section_c = self._script(os.path.join(self.tmp, "section_c.sh"), SECTION_C)
+        self._write(os.path.join(self.fake, "jobstatus"), real_job_status(self.tmp))
         self._write(os.path.join(self.fake, "boot_id"), "boot-1\n")
         self._write(os.path.join(self.auto, "test-host.ok"), "boot-1")
         self._write(os.path.join(self.auto, "a4.done"), "4194399")          # A4 の bash は終わっている（偽の /proc に無い）
-        self._write(os.path.join(self.auto, "env"), "TOOL=/nonexistent P=p L=l FXB=fx JR=job1\n")
+        # 区間 A4 の `declare -p TOOL P L FXB JR` の形（auto.sh はデータとして読む）
+        self._write(os.path.join(self.auto, "env"),
+                    'declare -- TOOL="/nonexistent"\ndeclare -- P="/p/project.toml"\ndeclare -- L="/p/local.toml"\n'
+                    f'declare -- FXB="/p/fixture-b"\ndeclare -- JR="{JR}"\n')
         self._write(os.path.join(self.work, "state.env"), "WA=w\n")
         # 区間 A の lib.sh と同じ形（declare -f の出力：obs・pj・RA・jpid など。obs は $OBS に書く）。auto.sh の関数・変数を
         # 上書きしないことを見る（5 回目は obs が上書きされ、$OBS が未定義で印なしで落ちた）
@@ -117,7 +148,7 @@ class M5AutoBase(unittest.TestCase):
         self._write(os.path.join(d, "stat"), f"{pid} (x) S 1 0")
 
     def env(self, **kw):
-        e = {"PATH": self.bin, "FAKE_DIR": self.fake, "M5_PROC": self.proc, "M5_KILL": self.kill,
+        e = {"PATH": self.bin, "FAKE_DIR": self.fake, "FAKE_JR": JR, "M5_PROC": self.proc, "M5_KILL": self.kill,
              "M5_BOOT_ID_FILE": os.path.join(self.fake, "boot_id"), "M5_POLL": "0", "M5_LIMIT": "5",
              "M5_SECTION_C": self.section_c, "HOME": self.tmp, "LANG": "C.UTF-8"}
         e.update(kw)
@@ -285,10 +316,9 @@ class AutoTest(M5AutoBase):
     def test_unexpected_exit_leaves_stage_and_bundle(self):
         # fail を通らない終わり方（set -u の未定義）でも、止まった段と理由が残り、束ができ、final failed になる
         # （R-OPS-6 の受け入れの条件 (5)。5 回目の形）。取り消せない操作はその後に呼ばない
-        self._write(os.path.join(self.auto, "env"), "P=p L=l FXB=fx JR=job1\n")      # TOOL が無い
-        p = self.run_auto()
+        p = self.run_auto(M5_FAULT="kick-1")                                # kick-1 に入った所で未定義の変数
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("TOOL", p.stderr)
+        self.assertIn("M5_FAULT_UNSET_FOR_TEST", p.stderr)
         st = self.state()
         self.assertEqual(st[-1][:2], ["final", "failed"])
         self.assertIn(["kick-1", "failed", "unexpected-exit=1"], st)
@@ -296,17 +326,11 @@ class AutoTest(M5AutoBase):
         self.assertEqual(self.irreversible()["kick"], [])
         self.assertEqual(self.irreversible()["reboot"], [])
 
-    def _break_obs(self):
-        # 想定外の終わり方の注入：obs を未定義の変数を読む形に差し替える（env は auto.sh の最初に読まれる）
-        with open(os.path.join(self.auto, "env"), "a") as f:
-            f.write('obs() { printf "%s" "$M5_UNDEFINED_FOR_TEST" >/dev/null; }\n')
-
     def test_unexpected_exit_after_boot_is_recorded(self):
         # 起動の後の想定外の終わり方も、段・理由・束が残る（PR #104 の C の重要 1）
         self._write(os.path.join(self.auto, "state"), "check done 1 -\nreboot requested 2 boot-1\n")
         self._write(os.path.join(self.fake, "boot_id"), "boot-2\n")
-        self._break_obs()
-        self.assertNotEqual(self.run_auto().returncode, 0)
+        self.assertNotEqual(self.run_auto(M5_FAULT="after-boot").returncode, 0)
         st = self.state()
         self.assertIn(["after-boot", "failed", "unexpected-exit=1"], st)
         self.assertIn("section-c:done", self.stages())
@@ -316,8 +340,7 @@ class AutoTest(M5AutoBase):
         # 完了した段の後で落ちても、止まった段（今の段）を書く。5 回目の位置（kick-6 の後・pre-reboot）は pre-reboot
         self._write(os.path.join(self.auto, "state"), "check done 1 -\nwait-a done 1 -\nstop-claude done 1 -\n" +
                     "".join(f"kick-{i} started 1 -\nkick-{i} done 1 -\n" for i in range(1, 7)))
-        self._break_obs()
-        self.run_auto()
+        self.run_auto(M5_FAULT="pre-reboot")
         st = self.state()
         self.assertIn(["pre-reboot", "failed", "unexpected-exit=1"], st)
         self.assertNotIn(["kick-6", "failed", "unexpected-exit=1"], st)
@@ -327,8 +350,7 @@ class AutoTest(M5AutoBase):
         # reboot requested を書いた後、systemctl reboot の前に想定外に終わっても記録する（PR #104 の C の軽微 1）
         self._write(os.path.join(self.auto, "state"), "check done 1 -\nwait-a done 1 -\nstop-claude done 1 -\n" +
                     "".join(f"kick-{i} started 1 -\nkick-{i} done 1 -\n" for i in range(1, 7)) + "pre-reboot done 1 -\n")
-        self._break_obs()                                                    # reboot requested の直後の obs で終わる
-        self.run_auto()
+        self.run_auto(M5_FAULT="reboot-call")                               # reboot requested の後、systemctl reboot の前
         st = self.state()
         self.assertIn(["reboot", "failed", "unexpected-exit=1"], st)
         self.assertEqual(self.irreversible()["reboot"], [])
@@ -353,6 +375,27 @@ class AutoTest(M5AutoBase):
         self.assertFalse([c for c in self.calls() if c.startswith("section-c")])
         with open(os.path.join(self.auto, "log")) as f:
             self.assertIn("停止の信号で終わる（段 wait-a", f.read())
+
+    def test_state_files_are_not_executed(self):
+        # 区間 A の state.env・lib.sh と auto/env を、コードとして実行しない（F の判断。値はデータとして読む）
+        canary = os.path.join(self.tmp, "executed")
+        for f in ("state.env", "lib.sh"):
+            with open(os.path.join(self.work, f), "a") as fh:
+                fh.write(f'touch "{canary}"\n')
+        with open(os.path.join(self.auto, "env"), "a") as fh:
+            fh.write(f'touch "{canary}"\n')
+        p = self.run_auto()
+        self.assertEqual(p.returncode, -9, p.stderr)                       # 再起動の要求まで進む
+        self.assertFalse(os.path.exists(canary))
+
+    def test_env_with_unexpected_value_is_refused(self):
+        # 許した形でない値（空白や $ を含む場所、形の違うジョブの ID）は読まない：env の段で止まり、判定を流さない
+        self._write(os.path.join(self.auto, "env"), 'declare -- TOOL="/x $(touch /tmp/no)"\ndeclare -- P="/p"\n'
+                    'declare -- L="/l"\ndeclare -- FXB="/f"\ndeclare -- JR="job1"\n')
+        self.run_auto()
+        st = self.state()
+        self.assertIn(["env", "failed", "env-read"], st)
+        self.assertEqual(self.irreversible()["kick"], [])
 
     def test_section_a_lib_does_not_break_pre_reboot(self):
         # 区間 A の lib.sh を読んでも、pre-reboot の観測は auto.sh の obs に書かれ、再起動まで進む
@@ -384,7 +427,7 @@ class AutoTest(M5AutoBase):
         self._assert_stopped_at("kick-1", "interrupted-before", kick=0, killed=False)
 
     def test_t14_job_not_running_no_reboot(self):
-        self._write(os.path.join(self.fake, "jpid"), "ended interrupted pid=7\n")
+        self._write(os.path.join(self.fake, "jobstatus"), real_job_status(self.tmp, status="running", alive=False))
         self.run_auto()
         self._assert_stopped_at("pre-reboot", "t14-job-not-running", kick=6, killed=True)
 
