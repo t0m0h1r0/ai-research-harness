@@ -265,8 +265,15 @@ class AutoTest(M5AutoBase):
     def test_npm_installed_claude_is_stopped(self):
         # npm の導入（node …/claude-code/cli.js）も止める（E の軽微 4）
         self.add_proc(4194330, ["node", "/usr/lib/node_modules/@anthropic-ai/claude-code/cli.js", "rc"])
+        # ほかの命令が引数でその場所を指すだけなら止めない（E の軽微 1）
+        self.add_proc(4194331, ["python3", "/x/.claude/hooks/y.py"])
+        self.add_proc(4194332, ["tail", "/x/.claude/log"])
+        self.add_proc(4194333, ["vim", "/x/claude-code/notes"])
         self.run_auto()
-        self.assertNotIn("4194330", os.listdir(self.proc))
+        left = os.listdir(self.proc)
+        self.assertNotIn("4194330", left)
+        for p in ("4194331", "4194332", "4194333"):
+            self.assertIn(p, left)
 
     def test_kick_without_report_stops_there(self):
         self.run_auto(FAKE_KICK_NOREPORT="3")
