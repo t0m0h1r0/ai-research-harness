@@ -10,10 +10,13 @@ R=${M3_GUARD_ROOT:-}
 stop() { echo "=== M3 ABORT step=$1（$2。何も作っていない） ==="; exit 1; }
 # (1) GPU：命令か装置のどれか。カーネルのモジュール（/sys/module/nvidia）は見ない：LXC では、GPU のある別の入れ物と
 # 同じカーネルを共有し、試験用のホストでも見えうる（E の PR #119 の注意。試験用のホストで必ず止まる形を避ける）
-if command -v nvidia-smi >/dev/null 2>&1 || ls "$R"/dev/nvidia* >/dev/null 2>&1; then
+# 装置は bash の組み込み（compgen）で見る：外の命令（ls）が無い・壊れている時に「装置なし」と読まない
+if command -v nvidia-smi >/dev/null 2>&1 || compgen -G "$R/dev/nvidia*" >/dev/null; then
   stop host-gpu "GPU がある。研究のホストの見込み"
 fi
-# (2) 研究のリポジトリのクローン（展開の場所 /srv/arh の外。深さ 5 まで、別のファイルの木はたどらない）
+# (2) 研究のリポジトリのクローン（展開の場所 /srv/arh の外。深さ 5 まで、別のファイルの木はたどらない）。
+# find が無ければ確かめられないので止める（黙って通さない：|| true は、探す場所が無い時のため）
+command -v find >/dev/null 2>&1 || stop host-no-find "find が無く、研究のクローンを確かめられない"
 c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 5 -type d -name basilisk-cupy -not -path "$R/srv/arh/*" -print -quit 2>/dev/null || true)   # 無い場所があっても、set -e の下で黙って止まらない
 [ -z "$c" ] || stop host-research-clone "研究のリポジトリのクローンがある。研究のホストの見込み"
 # (3) 試験用のホストの印（用意の時に 1 回だけ置く。毎回の手順では置かない）

@@ -9,7 +9,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 GUARD = os.path.join(ROOT, "tools", "m3", "host_guard.sh")
-REAL = ["bash", "ls", "find"]
+REAL = ["bash", "find"]
 
 
 class HostGuardTest(unittest.TestCase):
@@ -105,6 +105,17 @@ class HostGuardTest(unittest.TestCase):
         i = next(k for k, l in enumerate(paste) if l.startswith('if [ "${1:-}" != --mark-optional ]'))
         self.assertEqual(body(os.path.join(ROOT, "tools", "m3", "host_guard_paste_onetime.txt")), paste[:i] + paste[i + 3:])
         self.assertEqual(paste[i + 1].split()[1:3], ["-f", '"$R/etc/arh-test-host"'])      # 除くのは印の検査そのもの
+
+    def test_missing_find_stops_instead_of_passing(self):
+        # find が無いと、クローンの検査が黙って通る形だった（偽物の環境の確かめで見つけた）。止める
+        os.makedirs(os.path.join(self.root, "root/work/x/basilisk-cupy"))
+        os.unlink(os.path.join(self.bin, "find"))
+        self.assertStops("host-no-find")
+
+    def test_gpu_device_is_seen_without_external_commands(self):
+        # 装置の検査は外の命令に頼らない（PATH に bash と find しか無くても、装置があれば止まる）
+        self.touch("dev/nvidia0")
+        self.assertStops("host-gpu")
 
     def test_guard_is_read_only(self):
         before = sorted(os.walk(self.root))
