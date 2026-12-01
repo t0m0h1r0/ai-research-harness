@@ -88,7 +88,14 @@ class M5AutoBase(unittest.TestCase):
         self._write(os.path.join(self.auto, "a4.done"), "4194399")          # A4 の bash は終わっている（偽の /proc に無い）
         self._write(os.path.join(self.auto, "env"), "TOOL=/nonexistent P=p L=l FXB=fx JR=job1\n")
         self._write(os.path.join(self.work, "state.env"), "WA=w\n")
-        self._write(os.path.join(self.work, "lib.sh"), 'jpid() { cat "$FAKE_DIR/jpid" 2>/dev/null || echo "running True pid=7"; }\n')
+        # 区間 A の lib.sh と同じ形（declare -f の出力：obs・pj・RA・jpid など。obs は $OBS に書く）。auto.sh の関数・変数を
+        # 上書きしないことを見る（5 回目は obs が上書きされ、$OBS が未定義で印なしで落ちた）
+        self._write(os.path.join(self.work, "lib.sh"),
+                    "obs () \n{ \n    printf '%s\\t%s\\n' \"$1\" \"$2\" >> \"$OBS\"\n}\n"
+                    "pj () \n{ \n    python3 -I -c \"import json,sys; d=json.load(sys.stdin); print($1)\"\n}\n"
+                    "RA () \n{ \n    runuser -u arh-a -- env -i HOME=\"$HA\" \"$@\"\n}\n"
+                    "mark () \n{ \n    echo overridden\n}\n"
+                    'jpid () \n{ \n    cat "$FAKE_DIR/jpid" 2>/dev/null || echo "running True pid=7"\n}\n')
         for p in FAKE_PIDS:
             self.add_proc(p, ["claude", "rc"] if p == FAKE_PIDS[0] else ["/x/claude/versions/2.1", "--print"])
         self.add_proc(4194310, ["sshd"])                                     # Claude Code でない物は止めない
@@ -274,6 +281,28 @@ class AutoTest(M5AutoBase):
         self.assertNotIn("4194330", left)
         for p in ("4194331", "4194332", "4194333"):
             self.assertIn(p, left)
+
+    def test_unexpected_exit_leaves_stage_and_bundle(self):
+        # fail を通らない終わり方（set -u の未定義）でも、止まった段と理由が残り、束ができ、final failed になる
+        # （R-OPS-6 の受け入れの条件 (5)。5 回目の形）。取り消せない操作はその後に呼ばない
+        self._write(os.path.join(self.auto, "env"), "P=p L=l FXB=fx JR=job1\n")      # TOOL が無い
+        p = self.run_auto()
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("TOOL", p.stderr)
+        st = self.state()
+        self.assertEqual(st[-1][:2], ["final", "failed"])
+        self.assertIn(["kick-1", "failed", "unexpected-exit=1"], st)
+        self.assertIn("section-c:done", self.stages())
+        self.assertEqual(self.irreversible()["kick"], [])
+        self.assertEqual(self.irreversible()["reboot"], [])
+
+    def test_section_a_lib_does_not_break_pre_reboot(self):
+        # 区間 A の lib.sh を読んでも、pre-reboot の観測は auto.sh の obs に書かれ、再起動まで進む
+        p = self.run_auto()
+        self.assertEqual(p.returncode, -9, p.stderr)
+        self.assertIn("pre-reboot:done", self.stages())
+        with open(os.path.join(self.auto, "obs.tsv")) as f:
+            self.assertIn("auto.t14_before_reboot\trunning True\n", f.read())
 
     def test_kick_without_report_stops_there(self):
         self.run_auto(FAKE_KICK_NOREPORT="3")

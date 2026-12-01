@@ -122,6 +122,21 @@ units_idle() {
 
 mkdir -p "$AUTO"; touch "$STATE" "$AOBS"
 final && { log "終わっている（何もしない）"; exit 0; }
+# 想定外の終わり方（set -u の未定義・ほかの誤りで fail を通らない）でも、止まった段と理由を残し、束を作る
+# （R-OPS-6 の受け入れの条件 (5)。5 回目は kick-6 の後に印なしで落ちた）。再起動の要求の後（停止の信号で終わる）・
+# 試験用のホストの印の検査の前（何もしない）は除く
+on_exit() {
+  local rc=$?
+  trap - EXIT
+  final && return
+  [ "$(tail -1 "$STATE" 2>/dev/null | cut -d' ' -f1-2)" = "reboot requested" ] && return
+  is_done check || grep -q '^check failed ' "$STATE" 2>/dev/null || return
+  set +u
+  mark "$(tail -1 "$STATE" | cut -d' ' -f1)" failed "unexpected-exit=$rc"
+  run_c
+  mark final failed unexpected-exit
+}
+trap on_exit EXIT
 . "$AUTO/env" || fail env "env-load"                       # TOOL P L FXB JR と、区間 A の state.env・lib.sh の場所
 
 # ---- check：試験用のホストの印（区間 A1 の最初の検査が書いた物）。違えば何もしない
@@ -171,9 +186,10 @@ if [ -z "$REQ" ]; then
 
   # ---- pre-reboot：T-14 のジョブが動いている（T-41 の前提を状態で確かめる）
   if ! is_done pre-reboot; then
-    ST=/var/lib/arh/basilisk-cupy; RT=/srv/arh/basilisk-cupy
-    . "$WORK/state.env" && . "$WORK/lib.sh" || fail pre-reboot "lib-load"
-    j=$(jpid "$JR") || fail pre-reboot "job-state"
+    # 区間 A の state.env・lib.sh は別のシェルの中だけで読む（lib.sh の obs などが、この auto.sh の関数・変数を上書きした：
+    # 5 回目に $OBS が未定義で、印なしで落ちた）
+    j=$(ST=/var/lib/arh/basilisk-cupy RT=/srv/arh/basilisk-cupy; set +u
+        . "$WORK/state.env" && . "$WORK/lib.sh" || exit 3; jpid "$JR") || fail pre-reboot "job-state"
     obs auto.t14_before_reboot "$(printf '%s' "$j" | cut -d' ' -f1-2)"
     case "$j" in "running True "*) ;; *) fail pre-reboot "t14-job-not-running" ;; esac
     mark pre-reboot done
