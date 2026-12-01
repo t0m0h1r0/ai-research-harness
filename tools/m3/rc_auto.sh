@@ -5,7 +5,7 @@
 #
 # 段：check → start-rc → control（同じ止め方の systemctl restart で同じセッションが戻るか）→ reboot →（起動の後）
 #     after-boot → settle（15 分の観察）→ cleanup（Remote Control の unit を止めて無効にする）→ final
-# 使い方：rc_auto.sh <WORK>。<WORK>/env（rc_setup.sh が書く。readvar.py の形）から RC_UNIT・AUTO_UNIT を読む。
+# 使い方：rc_auto.sh <WORK> [<回の名>]。<WORK>/env（rc_setup.sh が書く。readvar.py の形）から RC_UNIT・AUTO_UNIT を読む。
 #
 # 読み方（PR #110 の C・E の判定で直した）：
 # - セッションの識別は、unit の**起動の単位（InvocationID）**に絞って読む（止まる側の古いプロセスの行を、新しいサーバの物と
@@ -27,7 +27,10 @@ POLL=${M3_POLL:-2}
 LIMIT=${M3_LIMIT:-300}                         # 待ちの上限（既定 2 秒 × 300 = 10 分）
 SETTLE=${M3_SETTLE:-450}
 CTRL_SETTLE=${M3_CTRL_SETTLE:-150}
-FIX_RC=arh-rc-test.service; FIX_AUTO=arh-m3-auto.service   # env が読めない時の後片付けに使う（rc_setup.sh の名）
+# env が読めない時の後片付けに使う名（rc_setup.sh の名。回の名が渡されれば回ごとの名。F の判断、#107）
+RUN=${2:-}
+if [[ "$RUN" =~ ^r[0-9]{1,3}$ ]]; then FIX_RC=arh-rc-test-$RUN.service; FIX_AUTO=arh-m3-auto-$RUN.service
+else FIX_RC=arh-rc-test.service; FIX_AUTO=arh-m3-auto.service; fi
 HERE=$(cd "$(dirname "$0")" && pwd)
 SID_RE='session_[A-Za-z0-9]{12,}'              # Remote Control の出力の URL の中の識別（準備の操作 1 の出力で確かめる）
 

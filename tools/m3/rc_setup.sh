@@ -2,25 +2,29 @@
 # M3 の確かめ（#107）の開始：試験用のホストの検査、Remote Control の unit と自動の段の unit を置き、自動の段を始める。
 # 人の操作 1（準備）の中で、信頼の受け入れ（専用の作業の場所で対話の `claude remote-control` を一度）の後に、root が流す。
 # 書かれていない命令は足さない。消す命令は無い。
-# 使い方：rc_setup.sh   （固定のコミットの道具の中から流す）
-# 試験のための差し替え：M3_UNIT_DIR（/etc/systemd/system）、M3_WORK（/var/tmp/arh-m3）、M3_RC_DIR（/srv/arh-rc）、
+# 使い方：rc_setup.sh <回の名>（`r` と数字 1〜3 字。例 r2。固定のコミットの道具の中から流す）。unit・作業の場所・Remote Control の
+# 名は回ごと（arh-rc-test-<回>.service、arh-m3-auto-<回>.service、/var/tmp/arh-m3-<回>）。前の回の物は消さない（F の判断、#107）
+# 試験のための差し替え：M3_UNIT_DIR（/etc/systemd/system）、M3_WORK（/var/tmp/arh-m3-<回>）、M3_RC_DIR（/srv/arh-rc）、
 # M3_CLAUDE（claude の絶対のパス。既定は command -v claude）、M5_BOOT_ID_FILE、M3_DEV_DIR（/dev。GPU の装置の検査）、
 # M3_HOST_MARK（/etc/arh-test-host。試験用のホストの印）
 set -euo pipefail
 abort() { printf '=== M3-SETUP ABORT step=%s（何も変えていない、または止めた所まで） ===\n' "$1"; exit 1; }
 HERE=$(cd "$(dirname "$0")" && pwd)
+RUN=${1:-}
+[[ "$RUN" =~ ^r[0-9]{1,3}$ ]] || abort bad-run-name
 UNIT_DIR=${M3_UNIT_DIR:-/etc/systemd/system}
-WORK=${M3_WORK:-/var/tmp/arh-m3}
+WORK=${M3_WORK:-/var/tmp/arh-m3-$RUN}
 RC_DIR=${M3_RC_DIR:-/srv/arh-rc}
-RC_UNIT=arh-rc-test.service
-AUTO_UNIT=arh-m3-auto.service
+RC_UNIT=arh-rc-test-$RUN.service
+AUTO_UNIT=arh-m3-auto-$RUN.service
 
 echo "== 試験用のホストの検査（違えば何もしない）"
 [ "$(id -u)" = 0 ] || abort not-root
 # 試験用のホストの識別は、GPU の有無だけに依らせない（ユーザーの判断 2026-12-01、#107 の 0.6。C の PR #113 の重要 1）：
 # (1) 試験用のホストの印のファイルがある（利用者が試験用のホストにだけ置く。研究のホストには置かない）、(2) GPU の命令も
 # 装置も無い、(3) Remote Control のサーバは 1 つまで（指示を受ける root の会話のサーバを数える。M5 と同じ）、
-# (4) 前の回の場所・unit が無い
+# (4) この回の場所・unit が無い。前の回の unit（Remote Control・自動の段の両方）は、有効でも動作中でもない（名前で区別し、
+# 前の回の物は消さない・読み取りだけ。F の判断、#107）
 MARK=${M3_HOST_MARK:-/etc/arh-test-host}
 [ -f "$MARK" ] && [ ! -L "$MARK" ] || abort no-test-host-mark-file
 ! command -v nvidia-smi >/dev/null 2>&1 || abort gpu-present
@@ -30,8 +34,16 @@ command -v pgrep >/dev/null || abort no-pgrep
 prc=0; RCN=$(pgrep -c -f '(^|/)(claude|claude-code/cli\.js)( .*)? (remote-control|rc)( |$)') || prc=$?
 [ "$prc" -le 1 ] && [ -n "$RCN" ] || abort pgrep-failed
 [ "$RCN" -le 1 ] || abort rc-servers-many
-[ ! -e "$WORK" ] || abort earlier-run                                     # 前の回の場所が残っていない
+[ ! -e "$WORK" ] || abort earlier-run                                     # この回の場所が既にある
 [ ! -e "$UNIT_DIR/$RC_UNIT" ] && [ ! -e "$UNIT_DIR/$AUTO_UNIT" ] || abort units-exist
+for f in "$UNIT_DIR"/arh-rc-test*.service "$UNIT_DIR"/arh-m3-auto*.service; do   # 前の回の unit（0.5 の名を含む）
+  [ -e "$f" ] || continue
+  u=${f##*/}
+  en=$(systemctl is-enabled "$u" 2>/dev/null | head -1 || true)
+  [ "$en" = disabled ] || abort prev-unit-enabled                       # 有効・不明は止める
+  act=$(systemctl is-active "$u" 2>/dev/null | head -1 || true)
+  case "$act" in inactive|failed) ;; *) abort prev-unit-active ;; esac   # 動作中・不明は止める
+done
 [ -d "$RC_DIR" ] || abort no-rc-dir                                       # 準備：専用の作業の場所（人が信頼を受け入れた所）
 for c in script pgrep systemd-analyze journalctl; do command -v "$c" >/dev/null || abort "no-$c"; done
 # 再起動の前の止め方の行を、起動の後に読む：journal が再起動をまたいで残る（保存の場所がある）こと（PR #110 の E の重大 1）
@@ -62,7 +74,7 @@ Type=exec
 User=root
 Environment=HOME=$RH
 WorkingDirectory=$RC_DIR
-ExecStart=/usr/bin/script -q -e -f -c "exec $CL remote-control --name arh-rc-test" /dev/null
+ExecStart=/usr/bin/script -q -e -f -c "exec $CL remote-control --name arh-rc-test-$RUN" /dev/null
 ExecStop=/bin/sh -c 'c=\$\$(pgrep -P \$MAINPID); if [ -z "\$\$c" ]; then echo "ExecStop: no-child"; exit 0; fi; kill -INT \$\$c; n=0; while kill -0 \$\$c 2>/dev/null && [ \$\$n -lt 55 ]; do n=\$\$((n+1)); sleep 1; done; if kill -0 \$\$c 2>/dev/null; then echo "ExecStop: timeout \$\$n"; else echo "ExecStop: sent-exited \$\$n"; fi'
 TimeoutStopSec=60
 Restart=always
@@ -83,7 +95,7 @@ After=$RC_UNIT
 
 [Service]
 Type=exec
-ExecStart=/bin/bash $HERE/rc_auto.sh $WORK
+ExecStart=/bin/bash $HERE/rc_auto.sh $WORK $RUN
 
 [Install]
 WantedBy=multi-user.target

@@ -40,6 +40,16 @@ class ReadVarTest(unittest.TestCase):
         for k in ("A", "TOOL", "JR", "P", "MISSING"):
             self.assertIsNone(rv.read(self.f, k), k)
 
+    def test_m3_unit_names_with_and_without_run(self):
+        # M3 の unit の名（#107）：0.5 の回は名に回が無く、回ごとの名は -r<数字>。ほかの形は読まない
+        for value, ok in (("arh-m3-auto.service", True), ("arh-m3-auto-r2.service", True), ("arh-m3-auto-r123.service", True),
+                          ("arh-m3-auto-x.service", False), ("arh-m3-auto-r1234.service", False), ("ssh.service", False)):
+            self.put(f'declare -- AUTO_UNIT="{value}"\n')
+            self.assertEqual(rv.read(self.f, "AUTO_UNIT") == value, ok, value)
+        for value, ok in (("arh-rc-test.service", True), ("arh-rc-test-r2.service", True), ("sshd.service", False)):
+            self.put(f'declare -- RC_UNIT="{value}"\n')
+            self.assertEqual(rv.read(self.f, "RC_UNIT") == value, ok, value)
+
     def test_unescape_only_bash_double_quote_escapes(self):
         self.assertEqual(rv.unescape(r'a\"b\\c\$d\`e'), 'a"b\\c$d`e')
         self.assertIsNone(rv.unescape(r"a\nb"))                       # それ以外の逃がしは読まない

@@ -21,7 +21,7 @@ ALLOWED = {
     "JR": r"arh-job-[a-z0-9][a-z0-9-]{0,40}-[0-9a-f]{12}",
     "p1": r"[A-Za-z]+ [A-Za-z]+ pid=(?:[0-9]+|other)",
     "RC_UNIT": r"arh-rc-[a-z0-9-]{1,40}\.service",       # M3 の確かめ（tools/m3/rc_auto.sh、#107）
-    "AUTO_UNIT": r"arh-m3-auto\.service",
+    "AUTO_UNIT": r"arh-m3-auto(-r[0-9]{1,3})?\.service",          # 回ごとの名（#107。0.5 の回は名に回が無い）
 }
 LINE_RE = re.compile(r'^declare -[-a-zA-Z]* ([A-Za-z_][A-Za-z0-9_]*)="((?:[^"\\]|\\.)*)"$')
 ESCAPES = {"\\": "\\", '"': '"', "$": "$", "`": "`"}
