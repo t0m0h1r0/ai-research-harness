@@ -1,0 +1,10 @@
+# 用意の文の本文（印を 1 回だけ置く命令の最初。host_guard_paste.txt から印の検査の 3 行を除いた物。docs/test-host.md の 3.5 節 G）
+R=
+stop() { echo "=== M3 ABORT step=$1（$2。何も作っていない） ==="; exit 1; }
+if command -v nvidia-smi >/dev/null 2>&1 || compgen -G "$R/dev/nvidia*" >/dev/null; then
+  stop host-gpu "GPU がある。研究のホストの見込み"
+fi
+command -v find >/dev/null 2>&1 || stop host-no-find "find が無く、研究のクローンを確かめられない"
+c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 5 -type d -name basilisk-cupy -not -path "$R/srv/arh/*" -print -quit 2>/dev/null || true)   # 無い場所があっても、set -e の下で黙って止まらない
+[ -z "$c" ] || stop host-research-clone "研究のリポジトリのクローンがある。研究のホストの見込み"
+echo "=== M3 HOST OK ==="

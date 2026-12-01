@@ -133,6 +133,7 @@
 | D | 試験用の GitHub のトークンの置き方：利用者が、各役割の利用者の `~/.config/arh/github.env`（0600、その利用者の所有）に、端末の履歴に残さない手順（`read -rs T; printf 'GH_TOKEN=%s\n' "$T" \| install -m 600 -o arh-tN -g arh-tN /dev/stdin ~arh-tN/.config/arh/github.env; unset T`）で置く。G はトークンを読まない | 試験用のリポジトリの読み書き |
 | E | V-6 の残り（root でない利用者の `systemctl --user`、メモリ・CPU の上限、`arh job` で子まで止まる） | M3・M4 の前提 |
 | F | `arh doctor`（root と `arh-t1` で）、PR #16 のマージの後は `arh deploy` の入口 | M1 |
+| G | **試験用のホストの印**のファイル `/etc/arh-test-host` を、**用意の時に 1 回だけ**置く（要求仕様 R-SAFE-2）。置く命令の最初で、GPU（命令・装置）と研究のリポジトリのクローン（展開の場所 `/srv/arh` の外）が無いことを確かめ、どちらかがあれば置かずに止まる。毎回の確かめの手順（M3 など）には、印を置く行を入れない | 研究のホストとの取り違えの防ぎ（#107、2026-12-01 の取り違えの記録） |
 
 長期のトークン（`claude setup-token`）は**当面保留**（3.4 節の 1 行目の実機の確認の手順は残す）。
 
