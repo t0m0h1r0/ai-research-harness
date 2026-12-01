@@ -111,10 +111,15 @@ class FakeSys(ad.Sys):
             self.groups[name] = {name}
             self.next_uid += 1
         elif argv[:5] == ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"]:
+            out = ""
             if "polkitd" in argv:
                 self.touch(ad.POLKIT_BIN)
+                out += ("Unpacking polkitd (126-2) ...\nSetting up libpolkit-gobject-1-0:amd64 (126-2) ...\n"
+                        "Setting up polkitd (126-2) ...\n")
             if "dbus" in argv:
                 self.touch(ad.DBUS_BINS[0])
+                out += "Setting up dbus (1.16.2-2) ...\n"
+            return subprocess.CompletedProcess(argv, 0, out, "")
         elif argv[:2] == ["loginctl", "enable-linger"]:
             p = self.path(f"/var/lib/systemd/linger/{argv[2]}")
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -259,7 +264,9 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(apt, [["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y",
                                 "--no-install-recommends", "polkitd"]])
         sched = next(s for s in rep["stages"] if s["stage"] == "scheduling")
-        self.assertTrue(any("polkitd を入れる" in a for a in sched["actions"]))
+        # 入った包みと版（依存を含む）を報告の操作に残す（PR #103 の E の軽微 1）
+        self.assertIn("polkitd を入れる（apt。判定の利用者が役割の unit を始めるのに要る）："
+                      "入った包み libpolkit-gobject-1-0:amd64 126-2、polkitd 126-2", sched["actions"])
         self.sys.calls.clear()
         self.assertTrue(self.admin()["ok"])
         self.assertFalse([c for c in self.sys.calls if "apt-get" in c])          # 冪等

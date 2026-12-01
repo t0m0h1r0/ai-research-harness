@@ -541,9 +541,24 @@ def ensure_polkit(sysx: Sys, dry: bool, plan: Plan) -> None:
     if not os.path.exists(sysx.path(APT_GET)):
         raise AdminError([f"{'・'.join(need)} が無い（判定の利用者が役割の unit を始めるのに要る）。apt でない系なので、"
                           f"先に入れてからデプロイする"])
-    _cmd(sysx, ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends", *need],
-         dry, plan, f"{'・'.join(need)} を入れる（apt。判定の利用者が役割の unit を始めるのに要る）", timeout=APT_TIMEOUT)
-    if not dry and not os.path.exists(sysx.path(POLKIT_BIN)):
+    what = f"{'・'.join(need)} を入れる（apt。判定の利用者が役割の unit を始めるのに要る）"
+    plan.actions.append(what)
+    if dry:
+        return
+    try:
+        p = sysx.call(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "--no-install-recommends",
+                       *need], capture_output=True, text=True, timeout=APT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise AdminError([f"{what}：時間切れ（{int(APT_TIMEOUT)} 秒）"]) from None
+    except OSError:
+        raise AdminError([f"{what}：命令を動かせない"]) from None
+    if p.returncode != 0:
+        raise AdminError([f"{what}：失敗（終了 {p.returncode}）"])
+    # 入った包みと版（依存を含む）を残す（版の固定と、後で原因を調べるため。PR #103 の E の軽微 1）
+    got = re.findall(r"^Setting up ([a-z0-9][a-z0-9.+:-]*) \(([0-9A-Za-z.+~:-]+)\)", p.stdout or "", re.M)
+    # 報告の操作の文に足す（段の報告は ok を数でしか出さないため）
+    plan.actions[-1] = f"{what}：入った包み " + ("、".join(f"{a} {b}" for a, b in got) if got else "（apt の出力から読めない）")
+    if not os.path.exists(sysx.path(POLKIT_BIN)):
         raise AdminError(["polkitd を入れたが、本体が見つからない"])
 
 
