@@ -125,7 +125,7 @@ final && { log "終わっている（何もしない）"; exit 0; }
 # 想定外の終わり方（set -u の未定義・ほかの誤りで fail を通らない）でも、止まった段と理由を残し、束を作る
 # （R-OPS-6 の受け入れの条件 (5)。5 回目は kick-6 の後に印なしで落ちた）。止まった段は、今の段の変数 CUR で書く
 # （最後に書いた行の段ではない：PR #104 の C の重要 2）。除くのは、試験用のホストの印の検査の前（何もしない）と、
-# 再起動を頼んだ後でまだ同じ起動の間（停止を待っている）。停止の信号（TERM・INT・HUP）は別に受け、印を書かずに
+# systemctl reboot が戻った後でまだ同じ起動の間（停止を待っている）。停止の信号（TERM・INT・HUP）は別に受け、印を書かずに
 # 終わる（停止の途中で区間 C を流さない：C の重要 3）
 CUR=start
 on_exit() {
@@ -133,7 +133,7 @@ on_exit() {
   trap - EXIT
   set +u
   final && return
-  if [ "$CUR" = reboot ] && [ "$(awk '$1 == "reboot" && $2 == "requested" {print $4}' "$STATE" | tail -1)" = "$(boot_id)" ]; then
+  if [ "$CUR" = rebooting ] && [ "$(awk '$1 == "reboot" && $2 == "requested" {print $4}' "$STATE" | tail -1)" = "$(boot_id)" ]; then
     return                                                   # 再起動を待っている間（C の重要 1：起動の後は除かない）
   fi
   is_done check || grep -q '^check failed ' "$STATE" 2>/dev/null || return
@@ -217,6 +217,7 @@ if [ -z "$REQ" ]; then
   mark reboot requested "$(boot_id)"
   obs auto.reboot_requested_utc "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   systemctl reboot || fail reboot "systemctl-reboot"
+  CUR=rebooting                       # ここから停止を待つ（想定外の終わり方の記録から除くのは、この後だけ：PR #104 の C の軽微 1）
   n=0; while :; do n=$((n + 1)); [ "$n" -gt "$LIMIT" ] && fail reboot "not-rebooted"; sleep "$POLL"; done
 fi
 

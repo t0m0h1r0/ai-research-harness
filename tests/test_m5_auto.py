@@ -323,6 +323,17 @@ class AutoTest(M5AutoBase):
         self.assertNotIn(["kick-6", "failed", "unexpected-exit=1"], st)
         self.assertEqual(self.irreversible()["reboot"], [])
 
+    def test_unexpected_exit_between_mark_and_reboot_is_recorded(self):
+        # reboot requested を書いた後、systemctl reboot の前に想定外に終わっても記録する（PR #104 の C の軽微 1）
+        self._write(os.path.join(self.auto, "state"), "check done 1 -\nwait-a done 1 -\nstop-claude done 1 -\n" +
+                    "".join(f"kick-{i} started 1 -\nkick-{i} done 1 -\n" for i in range(1, 7)) + "pre-reboot done 1 -\n")
+        self._break_obs()                                                    # reboot requested の直後の obs で終わる
+        self.run_auto()
+        st = self.state()
+        self.assertIn(["reboot", "failed", "unexpected-exit=1"], st)
+        self.assertEqual(self.irreversible()["reboot"], [])
+        self.assertEqual(st[-1][:2], ["final", "failed"])
+
     def test_stop_signal_writes_no_marks(self):
         # 停止の信号（TERM）では印を書かず、区間 C も流さない（PR #104 の C の重要 3）。次に動いたときに続きから
         self.add_proc(4194399, ["bash"])                                   # A4 がまだ動いている：wait-a で待つ
