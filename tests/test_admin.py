@@ -171,6 +171,21 @@ class AdminTests(unittest.TestCase):
     def admin(self, dry=False):
         return ad.run_admin(self.c, dry_run=dry, sysx=self.sys, require_root=False)
 
+    def test_progress_marks_each_stage(self):
+        # 段の進みの印（#54：M5 の強制終了の試験が、段の開始を待ってから止める）。指定が無ければ書かない
+        pf = os.path.join(self.tmp.name, "progress")
+        with mock.patch.dict(os.environ, {"ARH_PROGRESS_FILE": pf}):
+            self.admin()
+        with open(pf) as f:
+            ev = [l.split()[1:] for l in f]
+        names = ["os-users", "ownership", "trust", "units", "scheduling"]
+        self.assertEqual(ev, [x for n in names for x in ([n, "start"], [n, "done"])])
+        os.unlink(pf)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("ARH_PROGRESS_FILE", None)
+            self.admin()
+        self.assertFalse(os.path.exists(pf))
+
     def test_dry_run_plans_and_changes_nothing(self):
         before = {d: os.lstat(os.path.join(d, n)).st_uid for d, _, ns in os.walk(self.root) for n in ns}
         rep = self.admin(dry=True)

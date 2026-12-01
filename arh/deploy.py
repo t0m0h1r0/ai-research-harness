@@ -31,6 +31,7 @@ from typing import Any, Callable
 
 from . import config as _config
 from . import doctor as _doctor
+from . import progress as _progress
 from . import sessionstate as _ss
 
 CREATE, SAME, CONFLICT = "create", "same", "conflict"
@@ -521,6 +522,8 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
 
     # preflight
     checks = None
+    if system and apply:
+        _progress.mark("preflight", "start")
     if run_doctor:
         checks = (doctor_fn or _doctor.run_all)(profile_path, local_path, claude_home=claude_home, network=network)
         bad = [f"{c.name}：{c.detail}" for c in checks if c.result in (_doctor.FAIL, _doctor.UNKNOWN)]
@@ -614,18 +617,21 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
     stage("layout", DONE, f"作った {len(todo)}、同じ {len(items) - len(todo)}")
     if system:
         # 管理者の段：展開が成功したこの実行の中でだけ呼ぶ。timer は、ここでは有効にしない（開始の条件の後）
+        _progress.mark("admin", "start")
         arep = admin_fn(cfg, False, system_root, **{**admin_kw, "enable_timer": False})
         _admin_stage(report, stage, arep, dry=False)
         if not arep.get("ok"):
             raise DeployError("admin", _admin_problems(arep), report)
         # 研究のリポジトリの取得と依存の導入（G-14、#61）：管理者の段（役割の利用者・作業の場所の所有）の後
         locks = os.path.join(under(prefix, cfg["deploy"]["state"]), "locks")
+        _progress.mark("repositories", "start")
         rreps = repos_fn(cfg, system_root, False, locks)
         _repos_stage(report, stage, rreps)
         bad = [r for r in rreps if r["status"] == "failed"]
         if bad:
             raise DeployError(bad[0]["stage"], bad[0]["problems"], report)
         # 動作の確認の (d)(e)(f)：管理者の段（役割の利用者・作業の場所・unit）の後に 1 回だけ（G-8、#57）
+        _progress.mark("verification", "start")
         out = _finish(report, cfg, checks, live=verify_fn(cfg, under(prefix, cfg["deploy"]["config"]),
                                                               os.path.join(under(prefix, cfg["deploy"]["state"]), "locks")))
     else:

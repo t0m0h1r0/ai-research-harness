@@ -641,6 +641,31 @@ class SingleEntryTests(SystemBase):
         self.assertEqual(cm.exception.code, 128 + sg.SIGHUP)
         self.assertIs(sg.getsignal(sg.SIGHUP), guard)                # 元に戻す
 
+    def test_progress_marks_the_single_entry_stages(self):
+        # 段の開始の印（#54）：--apply のときだけ、preflight → admin → repositories → verification の順に書く
+        pf = os.path.join(self.root, "..", "progress")
+        with mock.patch.dict(os.environ, {"ARH_PROGRESS_FILE": pf}):
+            self.run_system(apply=False)
+            self.assertFalse(os.path.exists(pf))                       # dry-run は書かない
+            self.run_system(apply=True)
+        with open(pf) as f:
+            ev = [l.split()[1:] for l in f]
+        self.assertEqual(ev, [["preflight", "start"], ["admin", "start"], ["repositories", "start"],
+                              ["verification", "start"]])
+
+    def test_progress_mark_never_breaks_the_run(self):
+        from arh import progress
+        d = os.path.join(self.root, "..", "pdir")
+        os.makedirs(d, exist_ok=True)
+        with mock.patch.dict(os.environ, {"ARH_PROGRESS_FILE": d}):        # 書けない（ディレクトリ）
+            progress.mark("x", "start")
+        target = os.path.join(self.root, "..", "ptarget")
+        link = os.path.join(self.root, "..", "plink")
+        os.symlink(target, link)
+        with mock.patch.dict(os.environ, {"ARH_PROGRESS_FILE": link}):     # リンクはたどらない
+            progress.mark("x", "start")
+        self.assertFalse(os.path.exists(target))
+
     def test_cli_keeps_ignored_signals_ignored(self):
         # 元が無視（nohup の SIGHUP など）なら置き換えない：端末の切断で展開を止めない（C の軽微 1・E の Minor 2、PR #78）
         import signal as sg
