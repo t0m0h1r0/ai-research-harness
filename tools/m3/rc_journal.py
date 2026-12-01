@@ -72,7 +72,9 @@ def after(unit: str, t0: str, t1: str | None, red) -> int:
     if not order:
         print("（この時刻の範囲の journal は残っていない）")
         return 0
-    print(f"起動の単位の数：{sum(1 for k in order if k != '-')}（識別の無い行の組：{'あり' if '-' in groups else 'なし'}）")
+    # 範囲が再起動の要求からなので、再起動で止まる前の単位も 1 つに数える（C の PR #118 の軽微 1）
+    print(f"起動の単位の数：{sum(1 for k in order if k != '-')}（再起動で止まる前の単位を含む。起動し直しの回数とは読まない。"
+          f"識別の無い行の組：{'あり' if '-' in groups else 'なし'}）")
     for n, key in enumerate(order, 1):
         es = groups[key]
         label = "識別の無い行" if key == "-" else f"起動の単位 {n}"

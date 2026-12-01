@@ -395,6 +395,7 @@ class RcCollectTest(M3Base):
         self.assertIn("Main process exited, code=exited, status=1/FAILURE", out)
         self.assertIn("Scheduled restart job, restart counter is at 1.", out)
         self.assertIn("起動の単位 1", out)
+        self.assertIn("再起動で止まる前の単位を含む", out)                 # 数を起動し直しの回数と読ませない（C の軽微 1）
         self.assertIn("redraw 0", out)
         self.assertIn("redraw 79", out)
         self.assertNotIn("redraw 30", out)                                 # 先頭 20・末尾 40 の間を省く
