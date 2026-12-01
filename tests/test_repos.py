@@ -78,6 +78,7 @@ class FakeRole:
             dest = a[-1]
             os.makedirs(os.path.join(dest, ".git", "hooks"))
             self._w(os.path.join(dest, ".git", "fakeurl"), a[-2])
+            self._w(os.path.join(dest, ".git", "fakehead"), self.t.branch_head)   # 取得した直後は枝の先頭
             if self.t.req_text is not None:
                 self._w(os.path.join(dest, "requirements.lock"), self.t.req_text)
             return done(0)
@@ -86,7 +87,13 @@ class FakeRole:
             if rest == ["config", "--get", "remote.origin.url"]:
                 return self._r(os.path.join(dest, ".git", "fakeurl"))
             if rest == ["rev-parse", "HEAD"]:
-                return done(0, "ab" * 20 + "\n")
+                return self._r(os.path.join(dest, ".git", "fakehead"))
+            if rest[:3] == ["checkout", "--quiet", "--detach"] and len(rest) == 4:
+                if rest[3] not in self.t.commits:
+                    return done(128)                     # git：取得した中に無いコミット（fatal: reference is not a tree）
+                if not self.t.checkout_noop:
+                    self._w(os.path.join(dest, ".git", "fakehead"), rest[3])
+                return done(0)
             if rest == ["status", "--porcelain"]:
                 return done(0, " M work.txt\n" if os.path.exists(os.path.join(dest, "work.txt")) else "")
             if rest == ["config", "--get", "user.email"]:
@@ -152,6 +159,9 @@ class Base(unittest.TestCase):
         self.busy = None
         self.py_ok = True
         self.req_text = "pkg==1.0 --hash=sha256:" + "0" * 64 + "\n"
+        self.branch_head = "ab" * 20                      # 取得した直後の HEAD（default_branch の先頭）
+        self.commits = {"ab" * 20, "cd" * 20}             # 取得した中にあるコミット
+        self.checkout_noop = False                        # checkout が 0 で終わるのに HEAD が動かない形（故障の注入）
         self.runner = FakeRole(self)
 
     def repos(self, dry=False):
@@ -169,7 +179,7 @@ class RepositoriesTests(Base):
         rep = self.repos()
         self.assertEqual(rep["status"], "done", rep["problems"])
         self.assertEqual(self.runner.outside, [])                      # 段の全体を役割の鍵の中で（C の重要 1）
-        self.assertEqual(rep["clones"]["a/research"], {"head": "ab" * 20, "clean": True})   # 確かめる版（E の Major 2）
+        self.assertEqual(rep["clones"]["a/research"], {"head": "ab" * 20, "rev": None, "clean": True})   # 確かめる版（E の Major 2）
         d = self.dest()
         self.assertTrue(os.path.isdir(os.path.join(d, ".git")))
         self.assertEqual(open(os.path.join(d, ".git", "email")).read(), self.cfg["deploy"]["git_author_email"])
@@ -183,6 +193,7 @@ class RepositoriesTests(Base):
         rep = self.repos()                                              # 2 回目：取得も設定もしない
         self.assertEqual((rep["status"], rep["actions"], rep["same"]), ("done", [], len(self.cfg["roles"])))
         self.assertFalse([a for r, a in self.runner.calls if a[:2] == ["git", "clone"] or a[0] == "install"])
+        self.assertFalse([a for r, a in self.runner.calls if "checkout" in a])   # 固定が無ければ取り出さない（#91）
 
     def test_read_only_git_does_not_take_optional_locks(self):
         # 読み取りの git は --no-optional-locks（index を書き直さない。M5 の 3 回目の T-10・T-11、#54）。書く git には付けない
@@ -361,6 +372,169 @@ class ConfigTests(unittest.TestCase):
         d["deploy"]["git_author_email"] = PLAIN_EMAIL
         self.assertTrue(any("noreply の形" in e for e in config.validate(d, public=False)))
 
+
+
+
+class PinnedRevTests(Base):
+    """repositories.<key>.rev（#91）：取得の後に一時の名前の中で固定の版を取り出し、一致してから名前を変える。既にある
+    クローンの版が違えば、変えずに衝突。"""
+    REV = "cd" * 20
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["repositories"]["research"]["rev"] = self.REV
+
+    def test_pinned_clone_checks_out_in_temp_before_rename(self):
+        rep = self.repos()
+        self.assertEqual(rep["status"], "done", rep["problems"])
+        self.assertEqual(rep["clones"]["a/research"], {"head": self.REV, "rev": self.REV, "clean": True})
+        self.assertIn(f"a/research：取得した（版 {self.REV[:12]} に固定）", rep["actions"])
+        co = [a for r, a in self.runner.calls if r == "a" and "checkout" in a]
+        self.assertEqual(len(co), 1)
+        self.assertIn(".research.tmp-", co[0][2])                        # 一時の名前の中で（最終の場所ではない）
+        self.assertEqual(co[0][3:], ["checkout", "--quiet", "--detach", self.REV])
+        self.assertNotIn("--no-optional-locks", co[0])                  # 書く git には付けない
+        self.assertEqual(self.runner.outside, [])
+        self.runner.calls = []
+        rep = self.repos()                                              # 2 回目：同じ版なら「同じ」、取り出さない
+        self.assertEqual((rep["status"], rep["same"]), ("done", len(self.cfg["roles"])))
+        self.assertFalse([a for r, a in self.runner.calls if "checkout" in a])
+
+    def test_rev_not_in_clone_fails_and_keeps_temp(self):
+        self.commits = {"ab" * 20}
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("固定の版（cdcdcdcdcdcd）を取り出せない", rep["problems"][0])
+        self.assertFalse(os.path.exists(self.dest()))                   # 最終の場所に違う版を置かない
+        self.assertTrue([n for n in os.listdir(os.path.dirname(self.dest())) if n.startswith(".research.tmp-")])
+
+    def test_checkout_without_matching_head_fails(self):
+        self.checkout_noop = True                                       # 0 で終わるのに HEAD が動かない
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("一致しない", rep["problems"][0])
+        self.assertFalse(os.path.exists(self.dest()))
+
+    def test_existing_clone_with_other_head_is_conflict_and_unchanged(self):
+        del self.cfg["repositories"]["research"]["rev"]
+        self.repos()                                                    # 固定なしで取得（枝の先頭 ab…）
+        self.cfg["repositories"]["research"]["rev"] = self.REV
+        self.runner.calls = []
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("既にあるクローンの版が固定の版（cdcdcdcdcdcd）と違う", rep["problems"][0])
+        self.assertFalse([a for r, a in self.runner.calls if "checkout" in a or (a[0] == "git" and "config" in a
+                                                                                  and "--get" not in a)])
+        self.assertEqual(open(os.path.join(self.dest(), ".git", "fakehead")).read(), "ab" * 20)   # 変えていない
+
+    def test_existing_clone_with_unreadable_head_is_conflict(self):
+        # 既にあるクローンの版が読めない時も、固定の版と照らせないので止める（E の PR #117 の軽微 2）
+        del self.cfg["repositories"]["research"]["rev"]
+        self.repos()
+        self.cfg["repositories"]["research"]["rev"] = self.REV
+        FakeRole._w(os.path.join(self.dest(), ".git", "fakehead"), "not-a-sha")
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("既にあるクローンの版を読めない", rep["problems"][0])
+
+    def test_dry_run_shows_pin_and_runs_nothing(self):
+        self.runner.calls = []
+        rep = self.repos(dry=True)
+        self.assertIn(f"a/research：取得する（版 {self.REV[:12]} に固定）", rep["actions"])
+        self.assertEqual(self.runner.calls, [])
+
+
+class RevConfigTests(unittest.TestCase):
+    def test_rev_accepts_only_full_lowercase_sha(self):
+        import tomllib
+        with open(PROFILE, "rb") as f:
+            base = tomllib.load(f)
+        ok = "0123456789abcdef" * 2 + "01234567"
+        for value, good in ((ok, True), (ok.upper(), False), (ok[:39], False), (ok + "0", False), ("main", False),
+                            ("v1.0", False), ("HEAD", False), (ok[:12], False), (ok + "\n", False)):   # 末尾の改行（C の軽微 1）
+            d = __import__("copy").deepcopy(base)
+            d["repositories"]["research"]["rev"] = value
+            errs = config.validate(d)
+            self.assertEqual(errs == [], good, (value, errs))
+            if not good:
+                self.assertTrue(any("SHA" in e for e in errs), errs)
+
+    def test_rev_requires_clone(self):
+        # 取得しないリポジトリの固定は、黙って無視せず設定の誤り（E の PR #117 の軽微 3）
+        import tomllib
+        with open(PROFILE, "rb") as f:
+            d = tomllib.load(f)
+        ok = "0123456789abcdef" * 2 + "01234567"
+        key = next(k for k, v in d["repositories"].items() if not v.get("clone"))
+        d["repositories"][key]["rev"] = ok
+        errs = config.validate(d)
+        self.assertTrue(any(f"repositories.{key}.rev" in e and "clone = true" in e for e in errs), errs)
+        d["repositories"][key]["clone"] = True
+        self.assertFalse([e for e in config.validate(d) if f"repositories.{key}.rev" in e])
+
+
+REAL_POPEN = subprocess.Popen
+
+
+class RealGitRole:
+    """本物の git で、ローカルの一時のリポジトリだけを相手にする Runner（網の外の REAL_POPEN。ネットワークに届かない）。"""
+
+    def __init__(self, home):
+        self.env = {"PATH": "/usr/bin:/bin", "HOME": home, "GIT_CONFIG_GLOBAL": os.devnull,
+                    "GIT_CONFIG_NOSYSTEM": "1", "LANG": "C"}
+
+    @contextlib.contextmanager
+    def holding(self, r):
+        yield
+
+    def as_role(self, r, argv, cwd, timeout):
+        if argv[0] not in ("git", "cmp", "install"):
+            raise AssertionError(f"想定外の命令：{argv[0]}")
+        p = REAL_POPEN(argv, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        out, err = p.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(argv, p.returncode, out, err)
+
+
+class RealGitPinTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.runner = RealGitRole(self.tmp.name)
+        self.src = os.path.join(self.tmp.name, "src")
+        g = lambda *a: self.runner.as_role("x", ["git", "-C", self.src, *a], None, 60)
+        os.makedirs(self.src)
+        self.assertEqual(g("init", "-q", "-b", "main").returncode, 0)
+        g("config", "user.name", "t"); g("config", "user.email", NOREPLY_A)
+        revs = []
+        for i in range(2):
+            with open(os.path.join(self.src, "f.txt"), "w") as f:
+                f.write(str(i))
+            g("add", "f.txt"); g("commit", "-q", "-m", f"c{i}")
+            revs.append(g("rev-parse", "HEAD").stdout.strip())
+        self.first, self.second = revs
+        for k in list(self.cfg["repositories"]):
+            self.cfg["repositories"][k]["clone"] = (k == "research")
+        self.cfg["repositories"]["research"]["url"] = self.src           # 試験だけ：ローカルの道（設定の検査の外）
+        self.cfg["roles"] = {"a": self.cfg["roles"]["a"]}
+
+    def test_real_git_pins_older_commit_and_detects_moved_head(self):
+        self.cfg["repositories"]["research"]["rev"] = self.first
+        rep = self.repos()
+        self.assertEqual(rep["status"], "done", rep["problems"])
+        self.assertEqual(rep["clones"]["a/research"]["head"], self.first)  # 枝の先頭（second）ではなく固定の版
+        self.assertEqual(self.repos()["same"], 1)                       # 2 回目は同じ
+        self.runner.as_role("a", ["git", "-C", self.dest(), "checkout", "-q", self.second], None, 60)
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("固定の版", rep["problems"][0])
+        out = self.runner.as_role("a", ["git", "-C", self.dest(), "rev-parse", "HEAD"], None, 60).stdout.strip()
+        self.assertEqual(out, self.second)                              # 変えていない
+
+    def test_real_git_unknown_rev_fails(self):
+        self.cfg["repositories"]["research"]["rev"] = "0" * 40
+        rep = self.repos()
+        self.assertEqual(rep["status"], "failed")
+        self.assertIn("取り出せない", rep["problems"][0])
+        self.assertFalse(os.path.exists(self.dest()))
 
 if __name__ == "__main__":
     unittest.main()

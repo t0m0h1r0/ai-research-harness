@@ -156,6 +156,8 @@ SCHEMA = {
         "url": F(str, True, _str(re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+(\.git)?$"), "https の GitHub の URL")),
         "default_branch": F(str, True),
         "clone": F(bool, False),                       # 役割の作業の場所に取得するか
+        # 取得の後に固定する版（コミットの SHA 40 字だけ。枝・タグ・短い SHA は受けない。#91）。無ければ default_branch の先頭
+        "rev": F(str, False, _str(re.compile(r"^[0-9a-f]{40}\Z"), "コミットの SHA（小文字の 16 進 40 字）")),   # \Z：末尾の改行を受けない（C の PR #117 の軽微 1）
     }),
     "deploy": (True, {
         "root": F(str, True),
@@ -287,6 +289,9 @@ def validate(d: dict, public: bool = True) -> list[str]:
     repos = d["repositories"]
     if d["project"]["rules_repo"] not in repos:
         errors.append("project.rules_repo: repositories に無い")
+    for k, v in repos.items():                         # 取得しないリポジトリに固定を書くと、黙って無視される（E の PR #117 の軽微 3）
+        if isinstance(v, dict) and v.get("rev") is not None and not v.get("clone"):
+            errors.append(f"repositories.{k}.rev: clone = true の時だけ書ける（取得しないリポジトリは固定できない）")
     wds = [role["workdir"] for role in d["roles"].values()]
     if len(set(wds)) != len(wds):
         errors.append("roles.*.workdir: 役割どうしで同じ作業の場所を指している（役割ごとに分ける）")

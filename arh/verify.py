@@ -304,12 +304,12 @@ def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dic
         return None, "研究のリポジトリのクローン・実行の環境の解釈系が無い", None
     # 確かめた版を結果に付ける（E の判定 PR #75 の Major 2）。版・作業の木の状態が分からない、または
     # 未コミットの変更があれば、再現できない確認なので合格に数えない（E の判定 50a95d5 の Minor 1）
-    head, clean = None, None
+    head, full, clean = None, None, None
     try:
         h = runner.as_role(r, ["git", *GIT_RO, "-C", clone, "rev-parse", "HEAD"], None, 60)
         out = (h.stdout or "").strip()
-        if h.returncode == 0 and re.match(r"^[0-9a-f]{40}$", out):
-            head = out[:12]
+        if h.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", out):
+            head, full = out[:12], out
         clean = _clean(runner, r, clone)
     except (RoleBusy, RoleLockMissing, OSError, subprocess.TimeoutExpired):
         pass
@@ -318,6 +318,9 @@ def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dic
         doubt = "版・作業の木の状態が分からない"
     elif not clean:                                   # 合格に数えない（F の判断、PR #80）
         doubt = "未コミットの変更がある"
+    elif (cfg["repositories"].get(repo) or {}).get("rev") not in (None, full):
+        # 固定の版（repositories.<key>.rev）と、確かめた版が違う：固定した版で確かめていない（C・E の PR #117 の軽微 2）
+        doubt = f"確かめた版が固定の版（{cfg['repositories'][repo]['rev'][:12]}）と違う"
     else:
         doubt = None
     argv = [py if a == "python" else a for a in sec["argv"]]
