@@ -82,6 +82,7 @@ class M3Base(unittest.TestCase):
         self.bin = os.path.join(self.tmp, "bin")
         self.work = os.path.join(self.tmp, "arh-m3")
         self.dev = os.path.join(self.tmp, "dev")               # GPU の装置の検査の場所（このホストの /dev に依らない）
+        self.mark = os.path.join(self.tmp, "arh-test-host")     # 試験用のホストの印のファイル（利用者が置く）
         for d in (self.fake, self.bin, self.work, self.dev):
             os.makedirs(d)
         for t in REAL:
@@ -92,6 +93,7 @@ class M3Base(unittest.TestCase):
                            ("getent", GETENT), ("sleep", SLEEP.replace("REALSLEEP", shutil.which("sleep")))):
             self._script(os.path.join(self.bin, name), body)
         self._write(os.path.join(self.fake, "boot_id"), "boot-1\n")
+        self._write(self.mark, "")
         self._write(os.path.join(self.fake, "sids-start"), S1)
         self._write(os.path.join(self.work, "test-host.ok"), "boot-1")
         self._write(os.path.join(self.work, "env"), f'declare -- RC_UNIT="{UNIT}"\ndeclare -- AUTO_UNIT="{AUTO_UNIT}"\n')
@@ -109,7 +111,7 @@ class M3Base(unittest.TestCase):
 
     def env(self, **kw):
         e = {"PATH": self.bin, "FAKE_DIR": self.fake, "M5_BOOT_ID_FILE": os.path.join(self.fake, "boot_id"),
-             "M3_DEV_DIR": self.dev, "M3_POLL": "0", "M3_LIMIT": "3", "M3_SETTLE": "2", "M3_CTRL_SETTLE": "2", "M3_BOOT_EPOCH": "9000000000", "HOME": self.tmp,
+             "M3_DEV_DIR": self.dev, "M3_HOST_MARK": self.mark, "M3_POLL": "0", "M3_LIMIT": "3", "M3_SETTLE": "2", "M3_CTRL_SETTLE": "2", "M3_BOOT_EPOCH": "9000000000", "HOME": self.tmp,
              "LANG": "C.UTF-8"}
         e.update(kw)
         return e
@@ -275,15 +277,17 @@ class RcAutoTest(M3Base):
 
     def test_check_failures_only_clean_up(self):
         # 2 回目の判定 C・E の軽微：check の失敗でも、rc_setup.sh が有効にした unit を無効にする（ほかは何もしない）
-        for case in ("no-mark", "gpu", "gpu-device"):
+        for case in ("no-mark", "gpu", "gpu-device", "no-mark-file"):
             with self.subTest(case=case):
                 self.setUp()
                 if case == "no-mark":
                     os.unlink(os.path.join(self.work, "test-host.ok"))
                 elif case == "gpu":
                     self._script(os.path.join(self.bin, "nvidia-smi"), "#!/bin/bash\nexit 0\n")
-                else:
+                elif case == "gpu-device":
                     self._write(os.path.join(self.dev, "nvidia0"), "")    # 命令が無くても装置があれば試験用でない
+                else:
+                    os.unlink(self.mark)                                  # 印のファイルが無いホスト（研究のホスト）
                 self.assertEqual(self.run_auto().returncode, 1)
                 self.assertEqual(self.calls(), [f"systemctl disable --now {UNIT}", f"systemctl disable {AUTO_UNIT}",
                                                 f"systemctl is-enabled {UNIT}", f"systemctl show -p ActiveState --value {UNIT}",
@@ -366,8 +370,9 @@ class RcSetupTest(M3Base):
         self._script(os.path.join(self.bin, "systemd-analyze"), '#!/bin/bash\necho "systemd-analyze $*" >> "$FAKE_DIR/calls"\n')
         # 偽の pgrep：動いている Remote Control のサーバの数（FAKE_DIR/rc-count、既定 0）。このホストの本物のプロセスに依らない
         self._script(os.path.join(self.bin, "pgrep"),
-                     '#!/bin/bash\necho "pgrep $*" >> "$FAKE_DIR/calls"\nn=$(cat "$FAKE_DIR/rc-count" 2>/dev/null || echo 0)\n'
-                     'echo "$n"; [ "$n" -gt 0 ]\n')
+                     '#!/bin/bash\necho "pgrep $*" >> "$FAKE_DIR/calls"\n'
+                     '[ -f "$FAKE_DIR/pgrep-exit" ] && exit "$(cat "$FAKE_DIR/pgrep-exit")"\n'
+                     'n=$(cat "$FAKE_DIR/rc-count" 2>/dev/null || echo 0)\necho "$n"; [ "$n" -gt 0 ]\n')
         self.units = os.path.join(self.tmp, "units")
         self.rcdir = os.path.join(self.tmp, "rc")
         self.jdir = os.path.join(self.tmp, "journal-dir")
@@ -384,6 +389,7 @@ class RcSetupTest(M3Base):
         return subprocess.run([os.path.join(self.bin, "bash"), SETUP], env=e, capture_output=True, text=True, timeout=60)
 
     def test_setup_writes_units_and_starts_auto(self):
+        self.fk("rc-count", "1")              # 試験用のホストの形：指示を受ける root の会話が Remote Control のサーバ（C の重要 1）
         p = self.run_setup()
         self.assertIn("=== M3-SETUP END ===", p.stdout, p.stdout + p.stderr)
         with open(os.path.join(self.units, UNIT)) as f:
@@ -450,10 +456,21 @@ class RcSetupTest(M3Base):
         self._write(os.path.join(self.dev, "nvidia0"), "")                  # 命令が無くても、装置があれば止める
         self.assertIn("ABORT step=gpu-device", self.run_setup().stdout)
         os.unlink(os.path.join(self.dev, "nvidia0"))
-        self.fk("rc-count", "2")                                             # 研究のホスト：ほかのサーバが動いている
-        self.assertIn("ABORT step=rc-server-running", self.run_setup().stdout)
+        self.fk("rc-count", "2")                                             # サーバが 2 つ以上（指示の会話のほかにもある）
+        self.assertIn("ABORT step=rc-servers-many", self.run_setup().stdout)
         self.assertTrue([c for c in self.calls() if c.startswith("pgrep -c -f ") and "remote-control" in c])
-        self.fk("rc-count", "0")
+        self.fk("rc-count", "1")                                             # 指示を受ける会話のサーバだけ：止めない（C の重要 1）
+        os.unlink(self.mark)
+        self.assertIn("ABORT step=no-test-host-mark-file", self.run_setup().stdout)   # 印のファイルが無い（研究のホスト）
+        self._write(os.path.join(self.tmp, "elsewhere"), "")
+        os.symlink(os.path.join(self.tmp, "elsewhere"), self.mark)                    # 在る物へのリンク
+        self.assertIn("ABORT step=no-test-host-mark-file", self.run_setup().stdout)   # リンクは印と読まない
+        os.unlink(self.mark)
+        self._write(self.mark, "")
+        for code in ("2", "3"):                                              # pgrep の誤り（何も出さない）を 0 個と読まない
+            self.fk("pgrep-exit", code)
+            self.assertIn("ABORT step=pgrep-failed", self.run_setup().stdout)
+        os.unlink(os.path.join(self.fake, "pgrep-exit"))
         self.assertIn("ABORT step=journal-not-persistent",
                       self.run_setup(M3_JOURNAL_DIR=os.path.join(self.tmp, "none")).stdout)
         shutil.rmtree(self.w2, True)                              # 上の止まりは作業の場所を作る前
