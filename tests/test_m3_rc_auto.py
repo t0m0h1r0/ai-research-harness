@@ -23,16 +23,18 @@ AUTO_UNIT = "arh-m3-auto.service"
 RUN = "r2"                                     # 回ごとの名（rc_setup.sh の引数。F の判断、#107）
 RUN_UNIT = f"arh-rc-test-{RUN}.service"
 RUN_AUTO = f"arh-m3-auto-{RUN}.service"
-S1 = "session_" + "A" * 24
-S2 = "session_" + "B" * 24
-S3 = "session_" + "C" * 24
+S1 = "env_" + "A" * 24                          # 環境の識別（CLI 2.1.332 の形。#107 の段 2）
+S2 = "env_" + "B" * 24
+S3 = "env_" + "C" * 24
 
 SYSTEMCTL = r"""#!/bin/bash
 echo "systemctl $*" >> "$FAKE_DIR/calls"
 J="$FAKE_DIR/journal"
 inv() { cat "$FAKE_DIR/inv" 2>/dev/null; }
 newinv() { n=$(( $(cat "$FAKE_DIR/invn" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$FAKE_DIR/invn"; echo "inv$n" > "$FAKE_DIR/inv"; }
-say() { for s in "$@"; do echo "$(date +%s) $(inv) Remote Control: https://claude.ai/code/$s" >> "$J"; done; }
+say() { for s in "$@"; do { echo "$(date +%s) $(inv) ·✔︎· Connected · arh-rc"
+  echo "$(date +%s) $(inv)     Capacity: 0/32 · New sessions will be created in the current directory"
+  echo "$(date +%s) $(inv) Continue coding in the Claude mobile app or https://claude.ai/code?environment=$s"; } >> "$J"; done; }
 stopline() { w=$(cat "$FAKE_DIR/stop-$1" 2>/dev/null || echo "sent-exited 2"); [ "$w" = none ] || echo "$(date +%s) $(inv) ExecStop: $w" >> "$J"; }
 case "$1" in
   start) newinv; [ -e "$FAKE_DIR/no-session" ] || say $(cat "$FAKE_DIR/sids-start") ;;
@@ -41,7 +43,7 @@ case "$1" in
            newinv; say $(cat "$FAKE_DIR/sids-restart" 2>/dev/null || cat "$FAKE_DIR/sids-start") ;;
   reboot) stopline reboot; echo boot-2 > "$FAKE_DIR/boot_id"; newinv
           for s in $(cat "$FAKE_DIR/sids-boot" 2>/dev/null || cat "$FAKE_DIR/sids-restart" 2>/dev/null || cat "$FAKE_DIR/sids-start"); do
-            echo "9000000001 $(inv) Remote Control: https://claude.ai/code/$s" >> "$J"; done
+            echo "9000000001 $(inv) Continue coding in the Claude mobile app or https://claude.ai/code?environment=$s" >> "$J"; done
           kill -KILL "$PPID" ;;
   disable) [ "$2" = --now ] && echo inactive > "$FAKE_DIR/active"; echo disabled > "$FAKE_DIR/enabled" ;;
   is-enabled) e=$(cat "$FAKE_DIR/en-$2" 2>/dev/null || cat "$FAKE_DIR/enabled" 2>/dev/null || echo enabled); echo "$e"; [ "$e" = enabled ] || exit 1 ;;   # 本物と同じ終了
@@ -88,7 +90,7 @@ HOSTNAME = "#!/bin/bash\necho testbox\n"
 SLEEP = r"""#!/bin/bash
 L="$FAKE_DIR/late"
 if [ -f "$L" ] && [ "$(cut -d' ' -f1 "$L")" = "$(cat "$FAKE_DIR/inv" 2>/dev/null)" ]; then
-  echo "$(date +%s) $(cut -d' ' -f1 "$L") Remote Control: https://claude.ai/code/$(cut -d' ' -f2 "$L")" >> "$FAKE_DIR/journal"; rm -f "$L"
+  echo "$(date +%s) $(cut -d' ' -f1 "$L") Continue coding in the Claude mobile app or https://claude.ai/code?environment=$(cut -d' ' -f2 "$L")" >> "$FAKE_DIR/journal"; rm -f "$L"
 fi
 exec REALSLEEP "$@"
 """
@@ -196,7 +198,7 @@ class RcAutoTest(M3Base):
         self.assertIn(f"systemctl disable {AUTO_UNIT}", self.calls())
         self.assertNotIn(f"systemctl disable --now {AUTO_UNIT}", self.calls())   # 自分を止めない
         with open(os.path.join(self.work, "obs.tsv")) as f:
-            self.assertNotIn("session_", f.read())                          # 識別は結果に出さない
+            self.assertNotIn("env_", f.read())                              # 識別は結果に出さない
         n = len(self.calls())
         self.assertEqual(self.run_auto().returncode, 0)                    # 終わっていれば何もしない
         self.assertEqual(len(self.calls()), n)
@@ -290,6 +292,37 @@ class RcAutoTest(M3Base):
         self.assertNotIn("systemctl reboot", self.calls())
         self.assertIn(f"systemctl disable --now {UNIT}", self.calls())    # 失敗の道でも残さない
         self.assertEqual(self.stages()[-2:], ["cleanup done", "final failed"])
+
+    def test_old_session_url_form_is_not_counted(self):
+        # 識別は環境の形（env_…）だけを数える。前の版の CLI のセッションの URL（session_…）だけの出力は、識別なしと読む
+        # （#107 の段 2：今の CLI 2.1.332 は起動の時に環境の URL だけを出す。F の判断）
+        self.fk("sids-start", "session_" + "D" * 24)
+        self.assertEqual(self.run_auto().returncode, 1)
+        self.assertIn(["start-rc", "failed", "no-session"], self.state())
+
+    def test_env_word_outside_the_url_is_not_counted(self):
+        # URL の外の env_ で始まる語（設定の名など）は識別と数えない（C の PR #124 の軽微 1）
+        self.both()
+        n0 = self.obs()["m3.boot_sessions"]
+        self.setUp()
+        with open(os.path.join(self.bin, "systemctl")) as f:
+            body = f.read()
+        body = body.replace('say() { for s in "$@"; do {', 'say() { for s in "$@"; do { echo "$(date +%s) $(inv) loaded env_configuration_value_long"\n')
+        self._script(os.path.join(self.bin, "systemctl"), body)
+        self.both()
+        self.assertEqual(self.obs()["m3.boot_sessions"], n0)
+        self.assertEqual(self.obs()["m3.boot_same"], "all")
+
+    def test_current_cli_screen_lines_are_read(self):
+        # 偽の systemctl は、起動の単位ごとに今の CLI の画面の形の行（接続の表示・容量・環境の URL。#107 の段 2 の写しを
+        # 識別を伏せて写した形）を出す。環境の識別だけが数えられ、容量の「0/32」などは識別と読まない
+        self.both()
+        o = self.obs()
+        self.assertEqual((o["m3.start_sessions"], o["m3.boot_same"]), ("1", "all"))
+        with open(os.path.join(self.fake, "journal")) as f:
+            j = f.read()
+        self.assertIn("Capacity: 0/32", j)
+        self.assertIn("Connected", j)
 
     def test_rc_not_active_before_reboot_stops(self):
         self.fk("active", "failed\n")
