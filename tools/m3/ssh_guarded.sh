@@ -28,6 +28,9 @@ printf '%s\n' "$BODY" | bash -n 2>/dev/null || abort body-syntax
 # 本文を読んで食べない）。最後に `=== M3 SSH BODY END rc=<終了> ===` を出す（これが無い出力は、途中で止まった）
 B64=$(printf '%s\n' "$BODY" | base64 -w0) || abort encode
 { echo 'm3_main() {'; grep -v '^#' "$G"; echo 'echo "=== M3 SSH GUARD PASSED ==="'
-  echo "bash -c \"\$(printf '%s' '$B64' | base64 -d)\" </dev/null; rc=\$?"
+  # 向こうで base64 が無い・解けない・空なら、流さずに止める（E の PR #123 の重大：本文を流さずに rc=0 と出さない）
+  echo 'command -v base64 >/dev/null 2>&1 || { echo "=== M3-SSH ABORT step=no-base64 ==="; exit 1; }'
+  echo "m3_body=\$(printf '%s' '$B64' | base64 -d) && [ -n \"\$m3_body\" ] || { echo \"=== M3-SSH ABORT step=decode ===\"; exit 1; }"
+  echo 'bash -c "$m3_body" </dev/null; rc=$?'
   echo 'echo "=== M3 SSH BODY END rc=$rc ==="'; echo 'return "$rc"'; echo '}'; echo 'm3_main </dev/null'; } |
   ssh -F "$CONF" -T "$HOST" 'bash -s'

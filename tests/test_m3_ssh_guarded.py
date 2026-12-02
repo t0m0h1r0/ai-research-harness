@@ -53,16 +53,19 @@ class SshGuardedTest(unittest.TestCase):
         with open(os.path.join(self.fake, "args")) as f:
             self.assertEqual(f.read().splitlines(), ["-F", self.conf, "-T", "arh-m3-test", "bash -s"])
         lines = self.sent().splitlines()
-        self.assertEqual(lines[:-5], ["m3_main() {"] + self.body_of(PASTE) + ['echo "=== M3 SSH GUARD PASSED ==="'])
+        self.assertEqual(lines[:-7], ["m3_main() {"] + self.body_of(PASTE) + ['echo "=== M3 SSH GUARD PASSED ==="'])
         self.assertEqual(lines[-4:], ['echo "=== M3 SSH BODY END rc=$rc ==="', 'return "$rc"', "}", "m3_main </dev/null"])
-        run = lines[-5]                                                  # 本文は base64 の引数（構造の行に本文の文字が出ない）
-        b64 = run.split("'%s' '", 1)[1].split("'", 1)[0]
-        self.assertEqual(run, f"bash -c \"$(printf '%s' '{b64}' | base64 -d)\" </dev/null; rc=$?")
+        self.assertEqual(lines[-7], 'command -v base64 >/dev/null 2>&1 || { echo "=== M3-SSH ABORT step=no-base64 ==="; exit 1; }')
+        dec = lines[-6]                                                  # 本文は base64 の引数（構造の行に本文の文字が出ない）
+        b64 = dec.split("'%s' '", 1)[1].split("'", 1)[0]
+        self.assertEqual(dec, f"m3_body=$(printf '%s' '{b64}' | base64 -d) && [ -n \"$m3_body\" ] || "
+                              '{ echo "=== M3-SSH ABORT step=decode ==="; exit 1; }')
+        self.assertEqual(lines[-5], 'bash -c "$m3_body" </dev/null; rc=$?')
         self.assertEqual(base64.b64decode(b64).decode(), "echo BODY-RAN\n")
 
     def test_mark_optional_uses_one_time_guard(self):
         self.wrap("--mark-optional")
-        self.assertEqual(self.sent().splitlines()[1:-6], self.body_of(ONETIME))
+        self.assertEqual(self.sent().splitlines()[1:-8], self.body_of(ONETIME))
 
     def test_refuses_without_config_commands_or_with_unknown_argument(self):
         for args, kw, step in (([], {"conf": os.path.join(self.tmp, "none")}, "no-conf"), ([], {"body": ""}, "no-commands"),
@@ -78,7 +81,28 @@ class SshGuardedTest(unittest.TestCase):
             f.write("1")
         self.assertEqual(self.wrap().returncode, 1)
 
-    def remote(self, text, state):
+    def test_remote_without_base64_stops_instead_of_reporting_success(self):
+        # E の PR #123 の重大：向こうに base64 が無いと、本文を流さずに rc=0 と出していた
+        self.wrap()
+        bin2 = os.path.join(self.tmp, "bin-nob64")
+        os.makedirs(bin2)
+        for t in ("bash", "find", "printf"):
+            os.symlink(shutil.which(t), os.path.join(bin2, t))
+        p = self.remote(self.sent(), "testhost", path=bin2)
+        self.assertEqual(p.returncode, 1, p.stdout + p.stderr)
+        self.assertIn("=== M3-SSH ABORT step=no-base64 ===", p.stdout)
+        self.assertNotIn("BODY-RAN", p.stdout)
+        self.assertNotIn("BODY END", p.stdout)
+
+    def test_undecodable_body_stops(self):
+        self.wrap()
+        text = self.sent().replace("printf '%s' '", "printf '%s' '!!!", 1)
+        p = self.remote(text, "testhost")
+        self.assertEqual(p.returncode, 1)
+        self.assertIn("=== M3-SSH ABORT step=decode ===", p.stdout)
+        self.assertNotIn("BODY END", p.stdout)
+
+    def remote(self, text, state, path=None):
         """送られた本文を、向こう側の代わりに偽の根で流す（R= だけを偽の根に替える）"""
         root = os.path.join(self.tmp, "root-" + state)
         for d in ("dev", "etc", "root", "home", "srv", "opt", "run/systemd"):
@@ -97,7 +121,7 @@ class SshGuardedTest(unittest.TestCase):
         lines = text.splitlines()
         self.assertEqual(lines.count("R="), 1)
         text = "\n".join(f"R={root}" if l == "R=" else l for l in lines) + "\n"
-        return subprocess.run([os.path.join(self.bin, "bash"), "-s"], input=text, env={"PATH": self.bin, "LANG": "C.UTF-8"},
+        return subprocess.run([os.path.join(self.bin, "bash"), "-s"], input=text, env={"PATH": path or self.bin, "LANG": "C.UTF-8"},
                               capture_output=True, text=True, timeout=60)
 
     def test_remote_side_runs_commands_only_after_guard_passes(self):
