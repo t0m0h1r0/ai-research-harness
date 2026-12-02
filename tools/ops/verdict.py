@@ -107,6 +107,17 @@ def required(files: list[str] | None, extra: tuple[str, ...] = ()) -> list[str]:
     return [x for x in ("C", "E", "C|E") if x in slots]
 
 
+def changed_paths(entries: list[dict]) -> list[str]:
+    """PR の変えたファイルの場所。改名・移動は、元の場所（previous_filename）も数える（E の #144 の重要 1：守る場所の
+    ファイルを別の場所へ移して、要る監修を外せないように）。"""
+    out = []
+    for e in entries:
+        out.append(e["filename"])
+        if e.get("previous_filename"):
+            out.append(e["previous_filename"])
+    return out
+
+
 def extra_from(pr: dict, env: dict | None = None) -> tuple[str, ...]:
     """足す担当：needs: のラベル、本文の「要る監修：」、環境の変数 ARH_VERDICT_REVIEWERS。どれも減らせない。"""
     out = [l["name"].split(":", 1)[1].upper() for l in pr.get("labels", []) if l.get("name", "").startswith("needs:")]
@@ -137,11 +148,14 @@ def judge(pr: dict, comments: list[dict], *, files: list[str] | None = None, min
     lines.append("要る監修：" + "・".join("C か E（どちらか 1 人）" if x == "C|E" else x for x in slots))
     for slot in slots:
         if slot == "C|E":
+            # どちらかの OK で足りる。ただし、もう一方の最新の判定が OK でない（要修正・読めない・古い head）なら通さない
+            # （E の #144 の重要 2）。判定のコメントが無い担当は数えない
             res = [(w, *verdict(comments, REVIEWERS[w], head, min_len)) for w in ("C", "E")]
-            good = any(g for _, g, _ in res)
+            spoke = [(w, g, why) for w, g, why in res if not why.startswith("判定のコメント")]
+            good = any(g for _, g, _ in res) and all(g for _, g, _ in spoke)
             ok = ok and good
             lines.append("C か E：" + ("・".join(f"{w} {why}" for w, g, why in res if g) if good
-                                       else "どちらの OK も無い（" + "／".join(f"{w}：{why}" for w, _, why in res) + "）"))
+                                       else "通さない（" + "／".join(f"{w}：{why}" for w, _, why in res) + "）"))
             continue
         good, why = verdict(comments, REVIEWERS[slot], head, min_len)
         ok = ok and good
@@ -190,7 +204,7 @@ def ci(env: dict, http=None) -> int:
         print(f"PR {n}：閉じている：何もしない")
         return 0
     comments = _all(http, f"{api}/repos/{repo}/issues/{n}/comments?per_page=100", token)
-    files = [f["filename"] for f in _all(http, f"{api}/repos/{repo}/pulls/{n}/files?per_page=100", token)]
+    files = changed_paths(_all(http, f"{api}/repos/{repo}/pulls/{n}/files?per_page=100", token))
     ok, lines = judge(pr, comments, files=files, min_len=40, need_base_main=False, env=env)
     sha = pr["head"]["sha"]
     for l in lines:

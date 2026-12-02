@@ -40,7 +40,7 @@ class FakeGitHub:
                 return self.comments[:self.page], {"Link": f'<{API}/repos/o/r/issues/7/comments?per_page=100&page=2>; rel="next"'}
             return (self.comments[self.page:] if self.page else self.comments), {}
         if "/pulls/7/files" in url:
-            fs = [{"filename": f} for f in self.files]
+            fs = [dict(f) if isinstance(f, dict) else {"filename": f} for f in self.files]
             if self.files_page and "page=2" not in url:          # 変更のファイルの一覧も 2 ページに分ける（E の #140 の試験の穴）
                 return fs[:self.files_page], {"Link": f'<{API}/repos/o/r/pulls/7/files?per_page=100&page=2>; rel="next"'}
             return (fs[self.files_page:] if self.files_page else fs), {}
@@ -67,6 +67,13 @@ class CiTests(unittest.TestCase):
         gh2 = FakeGitHub(FULL_OK[:1], files=files[:100], files_page=50)       # C の場所だけなら C だけで通る
         self.run_ci({"pull_request": {"number": 7}}, gh2)
         self.assertEqual(self.check(gh2)[0], "success")
+
+    def test_rename_out_of_a_protected_place_in_ci(self):
+        gh = FakeGitHub(FULL_OK[:1], files=({"filename": "design/x.yml", "previous_filename": ".github/workflows/v.yml"},))
+        self.run_ci({"pull_request": {"number": 7}}, gh)
+        concl, summary = self.check(gh)
+        self.assertEqual(concl, "failure")
+        self.assertIn("E：判定のコメント", summary)
 
     def test_env_can_only_add(self):
         gh = FakeGitHub(FULL_OK[:1], files=("basilisk_cupy/x.py",))
@@ -194,6 +201,22 @@ class RequiredTests(unittest.TestCase):
                 ok, lines = vd.judge(pr, oks, files=["docs/operations.md"], min_len=40)
                 self.assertEqual(ok, want, lines)
                 self.assertIn("要る監修：C か E（どちらか 1 人）", lines)
+
+    def test_either_slot_refuses_when_the_other_says_fix(self):
+        # E の #144 の重要 2：「C か E」の枠は、もう一方の最新の判定が要修正なら通さない
+        pr = {"state": "open", "head": {"sha": HEAD}, "base": {"ref": "main"}, "labels": []}
+        fix = c("E", f"head `{HEAD}`：**判定：要修正**", "2026-12-02T12:00:00Z")
+        ok, lines = vd.judge(pr, [FULL_OK[0], fix], files=["docs/operations.md"], min_len=40)
+        self.assertFalse(ok, lines)
+        old = c("E", "head `" + "9" * 40 + "`：判定：OK", "2026-12-02T12:00:00Z")     # 古い head への OK も通さない
+        self.assertFalse(vd.judge(pr, [FULL_OK[0], old], files=["docs/operations.md"], min_len=40)[0])
+        self.assertTrue(vd.judge(pr, [FULL_OK[0]], files=["docs/operations.md"], min_len=40)[0])   # 判定の無い担当は数えない
+
+    def test_renamed_files_count_the_old_place(self):
+        # E の #144 の重要 1：.github/ のファイルを design/ へ移しても、E が要る
+        entries = [{"filename": "design/x.yml", "previous_filename": ".github/workflows/verdict.yml", "status": "renamed"}]
+        self.assertEqual(vd.changed_paths(entries), ["design/x.yml", ".github/workflows/verdict.yml"])
+        self.assertEqual(vd.required(vd.changed_paths(entries)), ["C", "E"])
 
     def test_missing_e_on_protected_change_fails(self):
         pr = {"state": "open", "head": {"sha": HEAD}, "base": {"ref": "main"}, "labels": []}
