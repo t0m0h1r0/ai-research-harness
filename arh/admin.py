@@ -603,9 +603,16 @@ def stop_timer(sysx: Sys) -> dict[str, Any]:
     return {"ok": ok, "state": state, "active": active, "detail": detail}
 
 
+def token_file(cfg: dict, user: str) -> str:
+    """GitHub のトークンの置き場所（#128）：root の所有・0600 の <config>/secrets/github-<利用者>.env（人が置く）。
+    利用者が書けない場所にする（利用者のホームだと、リンクの差し替えで systemd に別の役割のトークンを読ませられる：C）。"""
+    return os.path.join(cfg["deploy"]["config"], "secrets", f"github-{user}.env")
+
+
 def dropin_text(cfg: dict, r: str) -> str:
     wd = os.path.join(cfg["deploy"]["root"], cfg["roles"][r]["workdir"])
-    return f"# arh：役割 {r} の作業の場所（デプロイの管理者の段が置く）\n[Service]\nWorkingDirectory={wd}\n"
+    return (f"# arh：役割 {r} の作業の場所と GitHub のトークン（デプロイの管理者の段が置く。トークンは systemd が読む：#128）\n"
+            f"[Service]\nWorkingDirectory={wd}\nEnvironmentFile=-{token_file(cfg, f'arh-{r}')}\n")
 
 
 def _put(sysx: Sys, real: str, text: str, dry: bool, plan: Plan) -> bool:

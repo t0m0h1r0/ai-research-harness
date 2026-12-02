@@ -6,6 +6,9 @@ Description=arh: dispatch (one judgment)
 [Service]
 Type=oneshot
 User=arh-orch
-ExecStart=@PYTHON@ -I @TOOL@/bin/arh dispatch --profile @PROFILE@ --local @LOCAL@ --state @STATE@ --config-dir @CONFIG@ --launcher systemd@EXTRA@
+# GitHub の読み取りだけのトークン（#128）：root の所有・0600 の <config>/secrets/github-arh-orch.env を systemd が読む
+# （判定の道具は中身を読まない）。無ければ --require-github-token で、全ての役割を「不明」にして起こさない
+EnvironmentFile=-@CONFIG@/secrets/github-arh-orch.env
+ExecStart=@PYTHON@ -I @TOOL@/bin/arh dispatch --profile @PROFILE@ --local @LOCAL@ --state @STATE@ --config-dir @CONFIG@ --launcher systemd --require-github-token@EXTRA@
 TimeoutStartSec=10min
 NoNewPrivileges=yes
