@@ -657,7 +657,7 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
                 start["status"] = DONE
                 start["detail"] = "判定の timer を有効にした（enabled・active）。以後の判定は timer が起こす"
                 out["research_started"] = True
-                out["decision"] = "研究を開始した（判定の timer が有効）"
+                out["decision"] = "研究を開始した（動作の確認が全て PASS の上で、判定の timer を有効にした）"
             else:
                 start["status"] = FAILED_S
                 start["detail"] = (f"有効にした後の timer の状態が enabled・active でない"
