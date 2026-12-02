@@ -14,7 +14,8 @@
     （「OK ではない」「OK ただし…」、1 行目に `判定：` が無い）は「読めない」で、OK でない（安全な側に止まる）。
   - **1 行目に**今の head のコミットの短いハッシュ（7 字以上、head の頭からの一致）がある。
   書式（F の #137 7348018349）：C・E は 1 行目に `判定：OK` か `判定：要修正` と head の 7 字を書く。
-  研究のリポジトリの tools/ops/merge_check.py（#501）と同じ規則（コードは写さない。規則を同じにする）。
+  研究のリポジトリの tools/ops/merge_check.py（#501）と同じ規則。読みの実装は tools/ops/verdict.py（CI と共通）。
+  編集された判定のコメントは、読めない＝OK でない（新しいコメントで取り直す）。
   レビューを頼んだ後の push は、OK の取り直しが要る。
 既定は読み取りだけ（gh api の読み）。確かめた head の完全な SHA を出す。`--merge` の時だけ、全てを満たせば、
 確かめた完全な SHA を取り直さずに `gh pr merge --match-head-commit` に渡す（確かめの後の push は GitHub が拒む）。
@@ -23,69 +24,14 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
 
-REVIEWERS = {"C": "【C", "E": "【E"}
-TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}        # 公開のリポジトリ：誰でも【C…と書けるので、書き手を限る（E の重要 2）
-JUDGE = re.compile(r"判定[：:][\s*]*(.*)")                 # 1 行目の最初の「判定：」の直後
-HEX = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{7,40}(?![0-9a-fA-F])")
-OK_RE = re.compile(r"^OK(?:\*\*)?\s*(?:$|[（(。])")       # 研究側 #501（8a0f943）と同じ：「、」「*」「`」・語は読めない
-NG_RE = re.compile(r"^(要修正|不成立|NG|差し戻し|保留|取り下げ)")
-
-
-def first_line(body: str) -> str:
-    return (body or "").lstrip().split("\n", 1)[0]
-
-
-def word(body: str) -> str | None:
-    """ok・ng・unread（読めない＝OK でない）・None（判定のコメントでない：「判定」の語もハッシュも無い）。"""
-    body = body or ""
-    if "判定" not in body and not HEX.search(body):
-        return None
-    m = JUDGE.search(first_line(body))
-    if not m:
-        return "unread"
-    if OK_RE.match(m.group(1)):
-        return "ok"
-    return "ng" if NG_RE.match(m.group(1)) else "unread"
-
-
-def verdict(comments: list[dict], prefix: str, head: str) -> tuple[bool, str]:
-    """その書き手の、時刻で最新の判定のコメントが ok で、1 行目で今の head を名指すか（引き継ぎの連絡は選ばない）。"""
-    mine = [c for c in comments if (c.get("body") or "").lstrip().startswith(prefix)
-            and c.get("author_association") in TRUSTED and word(c.get("body") or "") is not None]
-    if not mine:
-        return False, "判定のコメント（持ち主・協力者の書いた物）が無い"
-    last = max(mine, key=lambda c: c.get("created_at", ""))
-    w = word(last["body"])
-    if w != "ok":
-        return False, f"最新の判定が OK でない（{'読めない' if w == 'unread' else 'NG'}）"
-    names = HEX.findall(first_line(last["body"]).lower())
-    if not any(head.lower().startswith(n) for n in names):
-        return False, f"最新の OK の 1 行目が今の head（{head[:7]}）を名指していない"
-    return True, f"最新の OK が今の head（{head[:7]}）を名指す"
-
-
-def judge(pr: dict, comments: list[dict]) -> tuple[bool, list[str]]:
-    lines, ok = [], True
-    if pr.get("state") != "open":
-        ok = False
-        lines.append(f"PR が開いていない（{pr.get('state')}）")
-    if (pr.get("base") or {}).get("ref") != "main":
-        ok = False
-        lines.append("base が main でない")
-    needs = [l["name"] for l in pr.get("labels", []) if l.get("name", "").startswith("needs:")]
-    if needs:
-        ok = False
-        lines.append("needs のラベルが残る：" + "、".join(needs))
-    head = (pr.get("head") or {}).get("sha") or ""
-    for who, prefix in REVIEWERS.items():
-        good, why = verdict(comments, prefix, head)
-        ok = ok and good
-        lines.append(f"{who}：{why}")
-    return ok, lines
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from verdict import HEX, JUDGE, NG_RE, OK_RE, REVIEWERS, TRUSTED, first_line, judge, verdict, word  # noqa: E402,F401
+# 読みの規則は verdict.py の 1 つの実装（CI と同じ。B その 34 の 4：2 つの実装を作らない）
 
 
 def _gh(path: str) -> object:

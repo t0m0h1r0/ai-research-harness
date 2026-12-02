@@ -1,0 +1,16 @@
+# PR ごとの試験（B の basilisk #145 その 34 の 4 の 1）。数分で終わる単体の試験だけ。PR のコードで走る（読み取りだけ）。
+name: tests
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - name: unittest
+        run: python3 -m unittest discover -s tests -q
