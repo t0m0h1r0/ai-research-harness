@@ -24,7 +24,10 @@ def redactor(names: list[str]):
     names = sorted({x for x in names if len(x) >= 3}, key=len, reverse=True)
 
     def red(line: str) -> str:
-        s = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", line.rstrip("\n"))
+        # 端末の OSC の並び（リンクの OSC 8 など。ESC ] … BEL か ESC \\ で終わる）を先に除く（E の #107 の r3 の軽微 3：
+        # `]8;;` が写しに残った）。続けて CSI の並び
+        s = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", line.rstrip("\n"))
+        s = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", s)
         s = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", s)
         s = re.sub(r"https?://\S+", "<URL>", s)
         s = re.sub(r"\b(session|env|cse|trig)_[A-Za-z0-9]{6,}", r"<\1-ID>", s)
