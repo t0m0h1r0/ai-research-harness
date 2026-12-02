@@ -115,6 +115,47 @@ class Env(unittest.TestCase):
             return json.load(f)
 
 
+class AnomalyRewakeTests(Env):
+    """同じラベルの不整合で、f を判定のたびに起こし直さない（#128 S3。記録の anomaly_signature を判定が書かなかった）。"""
+    BAD = staticmethod(lambda n=7: it(n))          # 担当・状態のラベルが無い＝構造の不整合
+
+    def f_launches(self, *rounds):
+        out = []
+        for k, items in enumerate(rounds):
+            rep = self.run_dispatch(reads(*items), now=NOW + 3600 * (k + 1))
+            out.append([x["role"] for x in rep["launched"]].count("f"))
+        return out
+
+    def test_same_anomaly_wakes_f_once(self):
+        self.assertEqual(self.f_launches([self.BAD()], [self.BAD()], [self.BAD()]), [1, 0, 0])
+        self.assertRegex(self.record("f")["anomaly_signature"], r"^[0-9a-f]{16}$")
+
+    def test_new_anomaly_wakes_f_again(self):
+        self.assertEqual(self.f_launches([self.BAD()], [self.BAD()], [self.BAD(), self.BAD(8)]), [1, 0, 1])
+
+    def test_failed_run_does_not_mark_anomaly_handled(self):
+        os.environ["FAKE_MODE"] = "fail"
+        self.f_launches([self.BAD()])
+        self.assertIsNone(self.record("f")["anomaly_signature"])     # 失敗：扱った印にしない
+        self.assertEqual(self.record("f")["last_run"]["end_reason"], "failed")
+
+    def test_systemd_pending_carries_anomaly_and_record_start_takes_it(self):
+        # 試験用のホストの道（systemd の unit）：判定が pending に要約を書き、開始の段（record_start）が記録に写す
+        rep = dp.dispatch(self.c, self.paths, "/cfg", reads(self.BAD()), NOW, launcher="systemd", no_lease=True,
+                          run=systemctl({}), proc_root=self.fake_proc)
+        self.assertEqual([x["role"] for x in rep["launched"]], ["f"])
+        with open(self.paths.pending("f")) as fh:
+            sig = json.load(fh)["anomaly_signature"]
+        self.assertRegex(sig, r"^[0-9a-f]{16}$")
+        dp.record_start(self.paths, "f", "inv", NOW + 1)
+        self.assertEqual(self.record("f")["anomaly_signature"], sig)
+
+    def test_other_reason_first_does_not_mark(self):
+        # f に仕事（owner:f）があり、理由が queue-changed の時は、不整合を扱った印にしない（起動の文に載らない）
+        self.f_launches([it(3, "owner:f", "status:ready"), self.BAD()])
+        self.assertIsNone(self.record("f")["anomaly_signature"])
+
+
 class DispatchTests(Env):
     def test_only_roles_with_work_are_launched(self):
         rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready")))

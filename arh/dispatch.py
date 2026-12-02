@@ -28,6 +28,7 @@ import datetime as _dt
 import fcntl
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -623,6 +624,7 @@ def record_start(paths: Paths, r: str, invocation: str, now: float,
     if kind != "ok":
         raise RecordError("前回の実行の記録が無い・読めない（不明。初期の記録はデプロイが書く）")
     reason, sig, stale = "manual", "", False
+    anom = rec.get("anomaly_signature")     # 判定が anomaly で起こした時だけ、pending の要約に替える（下）
     try:   # 管理者の権限で、判定の利用者の場所の物を読む：リンクをたどらず、通常のファイルの小さい JSON だけ
         fd = os.open(paths.pending(r), os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         try:
@@ -637,6 +639,9 @@ def record_start(paths: Paths, r: str, invocation: str, now: float,
             # PR #51 の Minor 3）。古い要約は、今のキューと違えば「変化あり」に倒れて 1 回多く起こすだけ（安全側）。
             # 期限（判定の周期の 2 回分）より古い・時刻の無い・未来の依頼は、理由の文だけを使わず、その旨を記録に残す（#26）
             sig = str(d.get("signature", ""))[:64]
+            a = d.get("anomaly_signature")
+            if isinstance(a, str) and re.fullmatch(r"[0-9a-f]{16,64}", a):
+                anom = a   # この起動で扱う不整合の要約（#128 S3：書かないと、同じ不整合で判定のたびに起こし直す）
             if at is not None and now - ttl <= at <= now + 60:
                 reason = str(d.get("reason", reason))[:1000]
             else:
@@ -662,7 +667,7 @@ def record_start(paths: Paths, r: str, invocation: str, now: float,
     before = {k: v for k, v in rec.items() if k != "before"}   # 本体が鍵を取れなかったとき（75）に戻す
     new = {"status": "running", "started_at": iso(now), "reason": reason, "signature": sig,
            "invocation": invocation, "last_run": prev or None, "pending_stale": stale,
-           "anomaly_signature": rec.get("anomaly_signature"), "before": before}
+           "anomaly_signature": anom, "before": before}
     write_json(paths.role_record(r), new, mode=0o644)
     return new
 
@@ -739,9 +744,12 @@ def record_end(cfg: dict, paths: Paths, r: str, invocation: str, lines: list[str
     last = {"ended_at": end_now, "end_reason": end, "signature": rec.get("signature", ""),
             "consecutive_failures": failures, "consecutive_rate_limits": limits, "jobs_done_since": [],
             "resets_at": iso(resets) if resets else None}
+    # 不整合を扱った印は、正常に終わった時だけ残す（失敗・保留なら前の値に戻し、次の判定がまた anomaly で起こす）
+    before = rec.get("before") if isinstance(rec.get("before"), dict) else {}
+    anom = rec.get("anomaly_signature") if end == "completed" else before.get("anomaly_signature")
     write_json(paths.role_record(r), {"status": "ended", "started_at": rec.get("started_at", ""),
                                       "reason": rec.get("reason", ""), "last_run": last,
-                                      "anomaly_signature": rec.get("anomaly_signature")}, mode=0o644)
+                                      "anomaly_signature": anom}, mode=0o644)
     if chk["session_id"] and not problems:
         write_session(paths, r, chk["session_id"], owner)
     return {"role": r, "started": True, "end_reason": end, "problems": problems,
@@ -792,9 +800,16 @@ def role_body(cfg: dict, r: str, paths: Paths, config_dir: str, stderr_path: str
                 err.close()
 
 
+def handled_anomaly(e: dict) -> str | None:
+    """判定の項目のうち、この起動で扱う不整合の要約。起こした理由が anomaly の時だけ（役割への起動の文に、その理由が
+    載る時だけ。ほかの理由が先なら、不整合は伝わらないので扱った印にしない）。"""
+    a = e.get("anomaly_signature")
+    return a if e.get("reason_kind") == "anomaly" and isinstance(a, str) else None
+
+
 def role_run(cfg: dict, r: str, paths: Paths, config_dir: str, reason: str, signature: str,
              now: Callable[[], float] = time.time, timeout: float | None = None,
-             run: Callable[..., Any] = subprocess.run) -> dict[str, Any]:
+             run: Callable[..., Any] = subprocess.run, anomaly_signature: str | None = None) -> dict[str, Any]:
     """その場の起動（inline。試験と単一のホストの確認用）：開始の記録・本体・終わりの記録を順に行う。
     役割の排他が取れなければ何もしない（二重の起動の拒否）。"""
     if not os.path.isfile(paths.lock(f"role-{r}")):
@@ -803,7 +818,8 @@ def role_run(cfg: dict, r: str, paths: Paths, config_dir: str, reason: str, sign
         if not got:
             return {"role": r, "started": False, "reason": "同じ役割が既に起動中（二重の起動を拒否）"}
         t0 = now()
-        write_json(paths.pending(r), {"reason": reason, "signature": signature, "at": iso(t0)}, mode=0o644)
+        write_json(paths.pending(r), {"reason": reason, "signature": signature, "at": iso(t0),
+                                      "anomaly_signature": anomaly_signature}, mode=0o644)
         invocation = os.urandom(16).hex()
         try:
             record_start(paths, r, invocation, t0, pending_ttl(cfg))
@@ -967,7 +983,8 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                 carried = h["reported"] if h and not h["started"] else None
                 write_json(paths.launch(r), {"at": iso(now), "attempts": attempts, "reported": carried}, mode=0o644)
                 write_json(paths.pending(r), {"reason": f"{e['reason_kind']}：{e['reason']}",
-                                              "signature": e["signature"], "at": iso(now)}, mode=0o644)
+                                              "signature": e["signature"], "at": iso(now),
+                                              "anomaly_signature": handled_anomaly(e)}, mode=0o644)
                 cause = None
                 try:   # 時間の上限（戻らない systemctl で判定が止まらない：#70 の 3）
                     p = run(["systemctl", "start", "--no-block", f"arh-role@{r}.service"], capture_output=True,
@@ -987,5 +1004,6 @@ def dispatch(cfg: dict, paths: Paths, config_dir: str, reads: dict, now: float, 
                 rep["launched"].append(ent)
             else:
                 rep["launched"].append(role_run(cfg, r, paths, config_dir, f"{e['reason_kind']}：{e['reason']}",
-                                                e["signature"], now=clock, timeout=timeout, run=run))
+                                                e["signature"], now=clock, timeout=timeout, run=run,
+                                                anomaly_signature=handled_anomaly(e)))
     return rep
