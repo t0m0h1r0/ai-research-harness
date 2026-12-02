@@ -119,7 +119,7 @@ class GhViewTests(unittest.TestCase):
         self.assertFalse(os.path.exists(self.seen))
 
 
-class QueueStatusTests(unittest.TestCase):
+class QSBase(unittest.TestCase):
     NOW = 1764680400.0          # 2025-12-02T13:00:00Z の頃の固定の時刻
 
     def item(self, n, labels, pr=False, updated="2025-12-02T12:00:00Z"):
@@ -128,7 +128,7 @@ class QueueStatusTests(unittest.TestCase):
             it["pull_request"] = {}
         return it
 
-    def run_qs(self, items, prs=None, comments=None):
+    def run_qs(self, items, prs=None, comments=None, argv=()):
         prs, comments = prs or {}, comments or {}
 
         def api(path):
@@ -138,12 +138,15 @@ class QueueStatusTests(unittest.TestCase):
             return prs[n] if "/pulls/" in path else comments.get(n, [])
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            qs.main(["--repo", "o/r"], api=api, now=self.NOW)
+            qs.main(["--repo", "o/r", *argv], api=api, now=self.NOW)
         return out.getvalue().splitlines()
 
     def pr(self, base="main"):
         return {"state": "open", "head": {"sha": HEAD}, "base": {"ref": base}, "labels": []}
 
+
+
+class QueueStatusTests(QSBase):
     def test_merge_ready_and_stale_needs_labels(self):
         ok = [com(1, f"【C 監修】`{HEAD}`：判定：OK", "2025-12-02T11:00:00Z"),
               com(2, f"【E 品質保証】`{HEAD}`：判定：OK", "2025-12-02T11:01:00Z")]
@@ -154,6 +157,8 @@ class QueueStatusTests(unittest.TestCase):
         self.assertIn("ラベル：needs:e が残るが E は OK", lines[0])
         self.assertNotIn("マージ可", lines[0])
         self.assertIn("マージ可", lines[1])
+        self.assertIn("F 待ち（119 分）", lines[1])        # C・E の OK がそろった 11:01 から 13:00 まで
+        self.assertNotIn("F 待ち", lines[0])
 
     def test_label_shape_and_stale(self):
         items = [self.item(7, ["status:review"], pr=False, updated="2025-12-01T20:00:00Z"),
@@ -175,6 +180,56 @@ class QueueStatusTests(unittest.TestCase):
         ok = [com(1, f"【C 監修】`{HEAD}`：判定：OK"), com(2, f"【E 品質保証】`{HEAD}`：判定：OK")]
         lines = self.run_qs([self.item(3, ["owner:f"], pr=True)], {3: self.pr(base="other")}, {3: ok})
         self.assertIn("C・E は OK だがマージ可でない", lines[0])
+
+
+class StageTests(QSBase):
+    """試験用のホストの段（Issue の上の本文と、C・E の判定、F の承認）のそろい。"""
+    BODY = "【G 基盤開発】**#128 S9 の本文**。\n```bash\necho x\n```\n"
+
+    def stage(self, extra):
+        import hashlib
+        h16 = hashlib.sha256((self.BODY + "\n").encode()).hexdigest()[:16]     # gh api --jq .body の数え方
+        old = com(10, "【G 基盤開発】**#128 S8 の本文**。\n```bash\necho old\n```", "2025-12-02T09:00:00Z")
+        body = com(20, self.BODY, "2025-12-02T11:00:00Z")
+        return [old, body] + [x(h16) for x in extra]
+
+    def lines_for(self, extra, argv=("--stages", "128")):
+        return self.run_qs([self.item(128, ["owner:g"])], comments={128: self.stage(extra)}, argv=argv)
+
+    C_OK = staticmethod(lambda h: com(21, "【C 監修】S9 の本文（G 20）：**判定：OK**", "2025-12-02T11:30:00Z"))
+    E_OK = staticmethod(lambda h: com(22, f"【E 品質保証】S9 の本文（`{h}`）：判定：OK", "2025-12-02T12:00:00Z"))
+
+    def test_both_ok_without_approval_shows_wait(self):
+        lines = self.lines_for([self.C_OK, self.E_OK])
+        self.assertIn("段の本文 20：C・E は OK、F の承認が無い（60 分）", lines[0])
+
+    def test_approval_naming_the_body_clears(self):
+        f = lambda h: com(23, f"【F 研究執行】**承認します：S9 の本文**（G 20、`{h}`）", "2025-12-02T12:10:00Z")
+        self.assertNotIn("段の本文", self.lines_for([self.C_OK, self.E_OK, f])[0])
+
+    def test_approval_of_an_older_body_does_not_count(self):
+        f = lambda h: com(23, "【F 研究執行】**承認します：S8 の本文**（G 10）", "2025-12-02T12:10:00Z")
+        self.assertIn("F の承認が無い", self.lines_for([self.C_OK, self.E_OK, f])[0])
+
+    def test_one_missing_or_ng_is_waiting(self):
+        self.assertIn("段の本文 20：判定待ち（E）", self.lines_for([self.C_OK])[0])
+        ng = lambda h: com(24, f"【E 品質保証】S9 の本文（`{h}`）：判定：要修正", "2025-12-02T12:30:00Z")
+        self.assertIn("判定待ち（E）", self.lines_for([self.C_OK, self.E_OK, ng])[0])
+
+    def test_ok_naming_another_body_or_short_hash_is_not_counted(self):
+        e_old = lambda h: com(22, "【E 品質保証】S8 の本文（G 10）：判定：OK", "2025-12-02T12:00:00Z")
+        e_short = lambda h: com(22, f"【E 品質保証】S9 の本文（`{h[:8]}`）：判定：OK", "2025-12-02T12:00:00Z")
+        for e in (e_old, e_short):
+            self.assertIn("判定待ち（E）", self.lines_for([self.C_OK, e])[0])
+
+    def test_edited_ok_and_untrusted_are_not_counted(self):
+        ed = lambda h: com(22, f"【E 品質保証】（`{h}`）：判定：OK", "2025-12-02T12:00:00Z", updated="2025-12-02T12:05:00Z")
+        ut = lambda h: com(22, f"【E 品質保証】（`{h}`）：判定：OK", "2025-12-02T12:00:00Z", assoc="NONE")
+        for e in (ed, ut):
+            self.assertIn("判定待ち（E）", self.lines_for([self.C_OK, e])[0])
+
+    def test_not_a_stage_issue_is_not_read(self):
+        self.assertNotIn("段の本文", self.lines_for([self.C_OK, self.E_OK], argv=())[0])   # o/r の既定は無し
 
 
 if __name__ == "__main__":
