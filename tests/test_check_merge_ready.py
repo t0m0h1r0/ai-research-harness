@@ -15,12 +15,12 @@ def pr(labels=(), state="open", base="main", head=HEAD):
     return {"state": state, "base": {"ref": base}, "head": {"sha": head}, "labels": [{"name": n} for n in labels]}
 
 
-def c(who, body, t):
-    return {"body": f"【{who} 品質保証】{body}", "created_at": t}
+def c(who, body, t, assoc="OWNER"):
+    return {"body": f"【{who} 品質保証】{body}", "created_at": t, "author_association": assoc}
 
 
-GOOD = [c("C", "`635dcff` の確認：**判定：OK**", "2026-12-02T10:00:00Z"),
-        c("E", "PR の再確認（635dcff）：**OK**", "2026-12-02T10:01:00Z")]
+GOOD = [c("C", "harness #136 head `635dcff`：**判定：OK**（重要 0）", "2026-12-02T10:00:00Z"),
+        c("E", "PR の再確認（635dcff）：判定：OK", "2026-12-02T10:01:00Z")]
 
 
 class CheckMergeReadyTests(unittest.TestCase):
@@ -29,19 +29,24 @@ class CheckMergeReadyTests(unittest.TestCase):
         self.assertTrue(ok, lines)
 
     def test_full_hash_also_names_the_head(self):
-        ok, _ = cmr.judge(pr(), [c("C", f"{HEAD}：OK", "t1"), c("E", f"{HEAD[:12]}：OK", "t2")])
+        ok, _ = cmr.judge(pr(), [c("C", f"{HEAD}：判定：OK", "t1"), c("E", f"{HEAD[:12]} 判定：**OK**", "t2")])
         self.assertTrue(ok)
 
     def test_old_head_is_refused(self):
-        ok, lines = cmr.judge(pr(), [c("C", "`6e7e234`：OK", "t1"), GOOD[1]])
+        ok, lines = cmr.judge(pr(), [c("C", "`6e7e234`：判定：OK", "t1"), GOOD[1]])
         self.assertFalse(ok)
         self.assertIn("C：最新の OK が今の head（635dcff）を名指していない", lines)
 
-    def test_latest_comment_decides(self):
-        later_fix = c("E", "（635dcff）：**要修正**", "2026-12-02T11:00:00Z")
+    def test_latest_verdict_decides(self):
+        later_fix = c("E", "（635dcff）：**判定：要修正**", "2026-12-02T11:00:00Z")
         ok, lines = cmr.judge(pr(), [later_fix] + GOOD)                  # 並びの順でなく時刻で最新を選ぶ
         self.assertFalse(ok)
-        self.assertIn("E：最新のコメントが OK でない", lines)
+        self.assertIn("E：最新の判定が OK でない", lines)
+
+    def test_ok_after_new_push_needs_retake(self):
+        # 新しい push の後：前の head への OK は、今の head の OK にならない
+        ok, _ = cmr.judge(pr(head="9f00aa1" + "c" * 33), GOOD)
+        self.assertFalse(ok)
 
     def test_needs_label_base_state_and_missing_reviewer_are_refused(self):
         for p, cm in ((pr(labels=["needs:e"]), GOOD), (pr(base="other"), GOOD), (pr(state="closed"), GOOD),
@@ -50,8 +55,50 @@ class CheckMergeReadyTests(unittest.TestCase):
                 self.assertFalse(cmr.judge(p, cm)[0])
 
     def test_short_fragment_does_not_count(self):
-        ok, _ = cmr.judge(pr(), [c("C", "635dcf：OK", "t1"), GOOD[1]])     # 6 字は名指しに数えない
+        ok, _ = cmr.judge(pr(), [c("C", "635dcf：判定：OK", "t1"), GOOD[1]])     # 6 字は名指しに数えない
         self.assertFalse(ok)
+
+    def test_c_examples_from_review(self):
+        # C の #137 7347985845 の表：1・2 行目は拒み、3・4 行目は表のとおり
+        t = "2026-12-02T12:00:00Z"
+        rows = [("harness #137 head `635dcff` の確認\n\n**判定：要修正**（重要 1）。ほかは OK です。", False),
+                ("head `635dcff`：まだ OK ではありません（再確認中）", None),          # 判定でない：前の OK も無ければ拒む
+                ("head `635dcff`（候補 (ii) は不成立の確認）：**判定：OK**", True),
+                ("head `635dcff`：**判定：要修正**", False)]
+        for body, want in rows:
+            with self.subTest(body=body):
+                ok, lines = cmr.judge(pr(), [c("C", body, t), GOOD[1]])
+                self.assertEqual(ok, bool(want), (body, lines))
+
+    def test_not_ok_words_after_verdict_are_refused(self):
+        for body in ("635dcff 判定：保留", "635dcff 判定：不成立", "635dcff 判定：NG", "635dcff 判定：差し戻し",
+                     "635dcff 判定：OK ではない", "635dcff 判定：**OK**ではありません", "635dcff 判定：OK になる前",
+                     "635dcff 判定：OKです", "635dcff 判定：取り下げ（前の 判定：OK は撤回）", "判定：要修正\n635dcff 判定：OK"):
+            with self.subTest(body=body):
+                self.assertFalse(cmr.judge(pr(), [c("C", body, "2026-12-02T12:00:00Z")] + GOOD)[0])
+
+    def test_head_on_another_line_does_not_count(self):
+        ok, _ = cmr.judge(pr(), [c("C", "**判定：OK**\n\nhead は 635dcff", "t1"), GOOD[1]])
+        self.assertFalse(ok)
+
+    def test_ok_word_without_verdict_marker_does_not_count(self):
+        for body in ("635dcff：**OK**", "635dcff の経過：試験は OK だった", "635dcff は OK（ほか無し）"):
+            with self.subTest(body=body):
+                self.assertFalse(cmr.judge(pr(), [c("C", body, "t1"), GOOD[1]])[0])
+
+    def test_progress_comment_after_ok_does_not_hide_it(self):
+        ok, lines = cmr.judge(pr(), GOOD + [c("C", "635dcff の追いの確かめを始めた（OK になったら書く）", "2026-12-02T13:00:00Z")])
+        self.assertTrue(ok, lines)
+
+    def test_only_owner_member_collaborator_count(self):
+        # E の重要 2：公開のリポジトリでは誰でも【C…と書ける。書き手の立場を見る
+        for a in ("NONE", "CONTRIBUTOR", "FIRST_TIME_CONTRIBUTOR", None):
+            with self.subTest(assoc=a):
+                self.assertFalse(cmr.judge(pr(), [c("C", "635dcff：**判定：OK**", "t1", assoc=a), GOOD[1]])[0])
+        late = c("E", "635dcff：判定：要修正", "2026-12-02T14:00:00Z", assoc="NONE")   # 部外者の要修正も数えない
+        self.assertTrue(cmr.judge(pr(), GOOD + [late])[0])
+        for a in ("MEMBER", "COLLABORATOR"):
+            self.assertTrue(cmr.judge(pr(), [c("C", "635dcff：**判定：OK**", "t1", assoc=a), GOOD[1]])[0])
 
 
 if __name__ == "__main__":
