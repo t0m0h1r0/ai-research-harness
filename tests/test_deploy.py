@@ -329,7 +329,10 @@ class SingleEntryTests(Base):
         self.assertEqual([x["stage"] for x in rep["stages"]],
                          ["preflight", "dependencies", "os-users", "repositories", "layout", "auth",
                           "scheduling", "verification", "start"])
-        self.assertEqual(rep["not_implemented"], ["dependencies", "os-users", "repositories", "scheduling", "start"])
+        # 開始の段は条件の結果なので「未実装」に数えない（#128）。条件を満たさないので開始しない（SKIPPED）
+        self.assertEqual(rep["not_implemented"], ["dependencies", "os-users", "repositories", "scheduling"])
+        start = {x["stage"]: x for x in rep["stages"]}["start"]
+        self.assertEqual(start["status"], "skipped")
         self.assertEqual({x["stage"]: x["status"] for x in rep["stages"]}["layout"], "done")
         self.assertFalse(rep["research_started"])
         self.assertFalse(rep["ready_to_start"])

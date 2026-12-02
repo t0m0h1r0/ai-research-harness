@@ -636,16 +636,34 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
                                                               os.path.join(under(prefix, cfg["deploy"]["state"]), "locks")))
     else:
         out = _finish(report, cfg, checks, live_why="--prefix の展開では流さない（--system の 1 つの入口で流す）")
+        st = next(x for x in out["stages"] if x["stage"] == "start")
+        st["status"], st["detail"] = SKIPPED, "--prefix の展開では研究を開始しない"
     if system and enable_timer:
         # 開始の条件（R-DEP-6）：動作の確認が全て PASS で、未実装の段が無いときだけ、timer を有効にする
         if out["ready_to_start"]:
+            start = next(x for x in out["stages"] if x["stage"] == "start")
             arep = admin_fn(cfg, False, system_root, **{**admin_kw, "enable_timer": True})
             out["timer_enabled"] = bool(arep.get("ok"))
             if not arep.get("ok"):
+                start["status"], start["detail"] = FAILED_S, "判定の timer を有効にする管理者の段が失敗した"
                 raise DeployError("admin", _admin_problems(arep), report)
             # 状態は、有効にした呼び出しの後の物を使う（1 回目の報告の disabled を出さない。C の判定 PR #63 の重要 2）
             sch = next((st for st in arep.get("stages", []) if st["stage"] == "scheduling"), None)
             out["timer_state"] = sch.get("timer") if sch else None
+            out["timer_active"] = sch.get("timer_active") if sch else None
+            # 開始の段（#128）：有効にした後に読み直した状態が enabled・active のときだけ開始とする。違えば開始の段の
+            # 失敗として上げる（包み〔_deploy_guarded〕が、失敗の道で timer を止めて報告に入れる：R-DEP-6 の安全の側）
+            if out["timer_state"] == "enabled" and out["timer_active"] == "active":
+                start["status"] = DONE
+                start["detail"] = "判定の timer を有効にした（enabled・active）。以後の判定は timer が起こす"
+                out["research_started"] = True
+                out["decision"] = "研究を開始した（動作の確認が全て PASS の上で、判定の timer を有効にした）"
+            else:
+                start["status"] = FAILED_S
+                start["detail"] = (f"有効にした後の timer の状態が enabled・active でない"
+                                   f"（{out['timer_state']}・{out['timer_active']}）")
+                out["timer_enabled"] = False
+                raise DeployError("start", [start["detail"]], report)
         else:
             out["timer_enabled"] = False
             out["timer_refused"] = "動作の確認が全て PASS でない、または未実装の段がある（R-DEP-6）：timer を有効にしない"
@@ -817,12 +835,23 @@ def _finish(report: dict, cfg: dict, checks: list | None, dry_run: bool = False,
     vs["status"] = DONE if all_pass else FAILED_S
     vs["detail"] = "全て PASS" if all_pass else "PASS でない項目：" + "、".join(
         f"{x['item']}={x['result']}" for x in v if x["result"] != PASS_V)
-    start = next(x for x in report["stages"] if x["stage"] == "start")
-    start["detail"] = "未実装（--prefix の試験では研究を開始しない）"
-    report["not_implemented"] = [x["stage"] for x in report["stages"] if x["status"] == NOT_IMPL]
-    report["research_started"] = False
-    report["decision"] = ("検証が全て PASS（ただし開始の段は未実装）" if all_pass and not dry_run
-                          else "研究を開始しない（R-DEP-6：動作の確認が全て PASS でない）")
-    report["partial"] = [x["stage"] for x in report["stages"] if x["status"] == PARTIAL]
+    # 開始の段（研究の開始・再開。#128）：開始の条件（R-DEP-6）を、開始の段より前の全ての段で見る。開始の段そのものは
+    # 条件の結果なので数えない。ここでは「開始しない」まで決め、開始（timer の有効化と読み直し）は deploy が行う
+    before = [x for x in report["stages"] if x["stage"] != "start"]
+    report["not_implemented"] = [x["stage"] for x in before if x["status"] == NOT_IMPL]
+    report["partial"] = [x["stage"] for x in before if x["status"] == PARTIAL]
     report["ready_to_start"] = all_pass and not dry_run and not report["not_implemented"] and not report["partial"]
+    report["research_started"] = False
+    start = next(x for x in report["stages"] if x["stage"] == "start")
+    if dry_run:
+        start["status"], start["detail"] = SKIPPED, "dry-run では開始しない"
+    elif report["ready_to_start"]:
+        start["status"], start["detail"] = SKIPPED, "開始の条件を満たす。--enable-timer の明示が無ければ開始しない（U-T）"
+    else:
+        why = "動作の確認が全て PASS でない" if not all_pass else \
+            "未実装・一部だけの段がある（" + "、".join(report["not_implemented"] + report["partial"]) + "）"
+        start["status"], start["detail"] = SKIPPED, f"開始しない（R-DEP-6：{why}）"
+    report["decision"] = ("開始の条件を満たす（動作の確認が全て PASS、未実装の段なし）" if report["ready_to_start"]
+                          else "研究を開始しない（R-DEP-6：" + ("動作の確認が全て PASS でない" if not all_pass else
+                                                                "未実装・一部だけの段がある") + "）")
     return report
