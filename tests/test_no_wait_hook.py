@@ -158,12 +158,12 @@ class DecideTests(unittest.TestCase):
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_key_names_are_logged_without_values(self):
-        for i in range(nw.KEYLOG_MAX + 3):
+        path = os.path.join(self.tmp.name, "keys-s_9.json")
+        for i in range(8):
             nw.decide({"tool_name": "Bash", "tool_input": {"command": "echo secret-value-x", "timeout_ms": 5},
                        "session_id": "s/9"}, now=1.0 + i, state_dir=self.tmp.name)
-        path = os.path.join(self.tmp.name, "keys-s_9.json")
+            self.assertEqual(len(json.load(open(path))), min(i + 1, 5))         # 最初の 5 回だけ。6 回目からは書かない（E の #146）
         rows = json.load(open(path))
-        self.assertEqual(len(rows), nw.KEYLOG_MAX)                              # 最初の数回だけ
         self.assertEqual(rows[0], {"tool_name": "Bash", "keys": ["command", "timeout_ms"]})
         self.assertNotIn("secret-value-x", open(path).read())                 # 値は書かない
 
