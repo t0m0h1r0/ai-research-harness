@@ -1,0 +1,17 @@
+# 回収の文の、r2 の痕跡の読み取りの本文（#107 の 0.8 の更新。C の重要 2・E の観点 2）。読み取りだけ：stat・git の
+# rev-parse と status（--no-optional-locks：索引を書き直さない）・systemctl の is-enabled と is-active・uptime -s。時刻は UTC。識別・ホスト名・利用者名は出さない
+# （出すのは場所の名・公開の版の値・時刻・状態の語・数だけ）。tests/test_m3_trace_paste.py が、偽の環境でこの本文を流す。
+R=
+export TZ=UTC
+echo "=== M3 R2-TRACE BEGIN ==="
+for p in "$R/opt/arh-m3-tool-r2" "$R/var/tmp/arh-m3-r2" "$R/etc/systemd/system/arh-rc-test-r2.service" "$R/etc/systemd/system/arh-m3-auto-r2.service"; do
+  stat -c "r2 ${p#"$R"} birth=%w mtime=%y" "$p" 2>/dev/null || echo "r2 ${p#"$R"} absent"
+done
+h=$(git -C "$R/opt/arh-m3-tool-r2" rev-parse HEAD 2>/dev/null) || h=-
+n=-; if [ "$h" != - ]; then st=$(git --no-optional-locks -C "$R/opt/arh-m3-tool-r2" status --porcelain 2>/dev/null) && n=$(printf '%s' "$st" | grep -c . || true); fi
+echo "r2 tool head=$h changes=$n"
+for u in arh-rc-test-r2.service arh-m3-auto-r2.service; do
+  echo "r2 unit $u enabled=$(systemctl is-enabled "$u" 2>/dev/null || true) active=$(systemctl is-active "$u" 2>/dev/null || true)"
+done
+echo "boot since=$(uptime -s 2>/dev/null || echo -)"
+echo "=== M3 R2-TRACE END ==="

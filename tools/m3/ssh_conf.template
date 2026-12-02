@@ -1,0 +1,21 @@
+# 試験用のホストへの SSH の接続の設定のひな形（#107）。G が研究のホストの ~/.ssh/arh-m3-g.conf に写し、ADDRESS を
+# 利用者から B・F を通して受けた試験用のホストの宛先に替える（宛先は GitHub・記録に書かない）。ssh_guarded.sh が -F で使う。
+# 利用者の ~/.ssh/config は読まない・変えない。鍵は、この用途だけの物（arh-m3-g_ed25519）。
+# 既知のホストの鍵は、公開鍵を置く文が出した向こうのホストの公開鍵を、G が `arh-m3-test <型> <鍵>` の 1 行で
+# arh-m3-g.known_hosts に書いて固定する（C の PR #123 の軽微 2。最初の接続でも確かめずに受け入れない）。
+Host arh-m3-test
+  HostName ADDRESS
+  User root
+  IdentityFile ~/.ssh/arh-m3-g_ed25519
+  IdentitiesOnly yes
+  UserKnownHostsFile ~/.ssh/arh-m3-g.known_hosts
+  HostKeyAlias arh-m3-test
+  StrictHostKeyChecking yes
+  BatchMode yes
+  ForwardAgent no
+  ForwardX11 no
+  ClearAllForwardings yes
+  ControlMaster no
+  ConnectTimeout 15
+  ServerAliveInterval 15
+  ServerAliveCountMax 4

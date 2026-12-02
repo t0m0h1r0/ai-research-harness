@@ -1,0 +1,22 @@
+# 準備 2 の貼る文の、道具の取得と rc_setup.sh の本文（#107 の 0.8 の更新。ホストの検査の行の後に、この行のとおりに置く）。
+# 再実行できる形（C の 0.8 の重要 1）：道具の場所が既にあれば、固定の版で変更が無い時だけ取得を飛ばす（違えば tool-differs）。
+# 取得は一時の名（<道具の場所>.part-<PID>）で行い、版を確かめてから道具の場所へ移す（取得の途中で止まっても、道具の場所は残らない）。
+# 消す命令は無い（一時の名の物は残るが、次の実行は別の名を使う）。tests/test_m3_fetch_paste.py が、偽の環境でこの本文を流す。
+T=/opt/arh-m3-tool-r3
+S=c36b1c76901e759cbbbfc52e9e84efe131fc9669
+U=https://github.com/t0m0h1r0/ai-research-harness.git
+if [ -e "$T" ]; then
+  [ "$(git -C "$T" rev-parse HEAD 2>/dev/null || true)" = "$S" ] || { echo "=== M3 ABORT step=tool-differs ==="; exit 1; }
+  st=$(git -C "$T" status --porcelain) || { echo "=== M3 ABORT step=tool-differs ==="; exit 1; }
+  [ -z "$st" ] || { echo "=== M3 ABORT step=tool-differs ==="; exit 1; }
+  echo "== 道具は取得済み（固定の版、変更なし）。取得を飛ばす"
+else
+  P="$T.part-$$"
+  git clone -q "$U" "$P" || { echo "=== M3 ABORT step=clone ==="; exit 1; }
+  git -C "$P" checkout -q "$S" || { echo "=== M3 ABORT step=checkout ==="; exit 1; }
+  [ "$(git -C "$P" rev-parse HEAD)" = "$S" ] || { echo "=== M3 ABORT step=sha ==="; exit 1; }
+  mv -T "$P" "$T" || { echo "=== M3 ABORT step=place ==="; exit 1; }
+fi
+# 端末に残った試験の差し替えの変数を外して流す（E の PR #113 の軽微 2）
+env -u M3_DEV_DIR -u M3_HOST_MARK -u M3_UNIT_DIR -u M3_WORK -u M3_RC_DIR -u M3_CLAUDE -u M3_JOURNAL_DIR -u M5_BOOT_ID_FILE \
+  bash "$T/tools/m3/rc_setup.sh" r3

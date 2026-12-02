@@ -1,5 +1,5 @@
 #!/bin/bash
-# 試験用のホストでだけ流す操作の、最初の検査（要求仕様 R-SAFE-2、#107）。研究のホストでないことを、種類の違う 3 つの条件で
+# 試験用のホストでだけ流す操作の、最初の検査（要求仕様 R-SAFE-2、#107）。研究のホストでないことを、種類の違う 4 つの条件で
 # 確かめ、どれか 1 つでも研究のホストの側なら、何も作らずに止まる（終了 1）。通れば `=== M3 HOST OK ===`（終了 0）。
 # 読み取りだけ（書き込み・作成・削除なし）。M3 の確かめの文は、道具を取得する前に、この本文と同じ行を貼る命令の最初に置く。
 # --mark-optional：印の検査を外す（試験用のホストの用意の時に、印を 1 回だけ置く命令の最初で使う：docs/test-host.md の 3.5 節 G）
@@ -14,6 +14,19 @@ stop() { echo "=== M3 ABORT step=$1（$2。何も作っていない） ==="; exi
 if command -v nvidia-smi >/dev/null 2>&1 || compgen -G "$R/dev/nvidia*" >/dev/null; then
   stop host-gpu "GPU がある。研究のホストの見込み"
 fi
+# (4) 正の条件：試験用の LXC（入れ物の中）であること、ハイパーバイザ（Proxmox のホスト）でないこと。その場で作れない性質
+#     （E の PR #123 の重大 1：印を外した検査は、GPU もクローンも無い別のホストを通した）。外の命令に頼らず見る：
+#     systemd が入れ物の中で書く /run/systemd/container か、PID 1 の環境の container=。研究のホストが同じ種類の入れ物でも、
+#     (1)(2) で止まる
+if [ -e "$R/etc/pve" ] || command -v pveversion >/dev/null 2>&1; then
+  stop host-hypervisor "Proxmox のホストの印がある"
+fi
+ct=no
+[ -s "$R/run/systemd/container" ] && ct=yes
+if [ "$ct" = no ] && [ -r "$R/proc/1/environ" ]; then
+  while IFS= read -r -d '' e; do case "$e" in container=?*) ct=yes ;; esac; done < "$R/proc/1/environ"
+fi
+[ "$ct" = yes ] || stop host-not-container "入れ物（LXC）の中でない"
 # (2) 研究のリポジトリの git のクローン：名が basilisk-cupy で、その中に .git（ディレクトリか、worktree のファイル）がある物。
 #     展開の場所 /srv/arh の外。クローンの根は深さ 5 まで（.git は 6）、別のファイルの木はたどらない。
 #     名だけでは数えない：基盤の道具のクローンの profiles/basilisk-cupy や、展開の設定・状態の /etc/arh/basilisk-cupy・
