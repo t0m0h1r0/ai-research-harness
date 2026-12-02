@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""前面の待ち・見張りを拒む PreToolUse の hook（Bash）。ユーザーの判断その 40 の 2（basilisk #145 の B 7352344405）。
+
+止める形（前面で流す時だけ。`run_in_background` の時は何もしない）：
+  1. 長い `sleep`（SLEEP_MAX 秒より長い、または長さが読めない）。
+  2. 見張りの繰り返し：`while`・`until`、または `sleep` を含む `for` の繰り返しで、中に状態の確かめ（PROBE）がある物。
+     通信の待ち直し（NET の命令の失敗で、回数の決まった `for` の中で短く待つ）は止めない。
+  3. 追いかけ・見張りの命令：`watch`、`tail -f`、`gh run watch`、`gh pr checks --watch`、`inotifywait`、`timeout … tail -f`。
+  4. **置き換えの防ぎ**：同じ会話で、状態の確かめ（PROBE）だけの命令を、WINDOW 秒の間に REPEAT 回より多く前面で流す。
+     （`sleep` の代わりに、確かめの連打で待つ形。記録は会話ごとの小さいファイル）
+止めない物：プログラムの中の待ち（スクリプトの中の sleep は見えない・見ない）、短い sleep、背後での実行、
+回数の決まった通信の待ち直し。止めた時は、代わりの正しい道を理由に書く。
+入力が読めない時は、何もしない（止めない。この hook は安全の境界ではなく、誤った待ち方を減らす物）。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import time
+
+SLEEP_MAX = 30          # 秒。通信の待ち直しの短い待ち（数秒〜数十秒）は通す
+REPEAT = 3              # 同じ会話で、確かめだけの命令をこれより多く
+WINDOW = 600            # 秒の間に流すと止める
+STATE_DIR = os.environ.get("ARH_NOWAIT_STATE", "/var/tmp/arh-nowait")
+
+PROBE = re.compile(r"(\b(pgrep|pidof|ps\b|systemctl\s+(is-active|is-enabled|status|show)|kill\s+-0|"
+                   r"gh\s+(run\s+(view|list)|pr\s+(view|checks|status)|api\b)|squeue|nvidia-smi|"
+                   r"test\s+-[efsd]|stat\b|ls\b|cat\b|tail\b|head\b|wc\b|grep\b|curl\b)|\[\[?\s+-[efsd]\s)")
+BOUNDED_FOR = re.compile(r"(^|[;&|(\s])for\s+\w+\s+in\s+(\d+\s+){1,8}\d+\s*;")   # for i in 1 2 3 4;（回数の決まった繰り返し）
+NET = re.compile(r"\b(git\s+(push|fetch|pull|clone|ls-remote)|curl|wget|pip3?\s+install|npm\s+(install|ci)|"
+                 r"apt(-get)?\s+(install|update)|gh\s+(pr\s+create|repo\s+clone))\b")    # gh api は確かめにも使うので数えない
+FOLLOW = re.compile(r"(^|[;&|(]\s*|\btimeout\s+\S+\s+)(watch\s|tail\s+(-\S*f|--follow)|gh\s+run\s+watch\b|"
+                    r"gh\s+pr\s+checks\b[^;&|]*--watch|inotifywait\b|journalctl\b[^;&|]*\s-f\b)")
+SLEEP = re.compile(r"(?:^|[;&|(\s])sleep\s+([^\s;&|)]+)")
+LOOP = re.compile(r"(^|[;&|(\s])(while|until)\s")
+FOR_LOOP = re.compile(r"(^|[;&|(\s])for\s")
+
+ALT = ("代わりに：長く掛かる命令は run_in_background で流し、終わりの知らせで結果を読む（待たない・見張らない）。"
+       "通信の待ち直しは、回数を決めた短い待ち（for i in 1 2 3 4; do <命令> && break; sleep $((2**i)); done）か、"
+       "道具の中の待ち直しで。待つ間は、次の独立の仕事をする。")
+
+
+def _seconds(tok: str) -> float | None:
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)([smhd]?)", tok)
+    if not m:
+        return None
+    return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
+
+
+def judge(cmd: str) -> str | None:
+    """止める理由（無ければ None）。cmd は 1 回の Bash の命令の文字列。"""
+    if FOLLOW.search(cmd):
+        return "追いかけ・見張りの命令（watch・tail -f・gh run watch など）を前面で流している"
+    sleeps = [_seconds(t) for t in SLEEP.findall(cmd)]
+    looping = bool(LOOP.search(cmd)) or (bool(FOR_LOOP.search(cmd)) and bool(sleeps))
+    if looping and sleeps and PROBE.search(cmd) and not NET.search(cmd):
+        return "状態の確かめを繰り返す見張り（while・until・for と sleep）を前面で流している"
+    if LOOP.search(cmd) and re.search(r"\b(while|until)\s+(true|:|\[\s*1\s*\])", cmd) and not NET.search(cmd):
+        return "終わりの無い繰り返し（while true など）を前面で流している"
+    if BOUNDED_FOR.search(cmd) and NET.search(cmd) and not LOOP.search(cmd):
+        toks = SLEEP.findall(cmd)      # 回数の決まった通信の待ち直し：数の待ちは SLEEP_MAX まで、式（$((2**i))）だけ長さを問わない
+        if all((_seconds(t) or 0) <= SLEEP_MAX if _seconds(t) is not None else t.startswith("$((") for t in toks):
+            return None
+    if any(s is None or s > SLEEP_MAX for s in sleeps):
+        return f"{SLEEP_MAX} 秒より長い（または長さの読めない）sleep を前面で流している"
+    return None
+
+
+def _is_probe_only(cmd: str) -> bool:
+    """状態の確かめだけの短い命令か（連打の数え方の対象）。書き込み・実行の命令を含めば数えない。"""
+    if not PROBE.search(cmd) or NET.search(cmd) and not re.search(r"\bgh\s+(run|pr)\s", cmd):
+        return False
+    return not re.search(r"(>|\b(rm|mv|cp|git\s+(commit|push|merge)|python3?|bash\s+\S+\.sh|make|pytest)\b)", cmd)
+
+
+def repeated(session: str, cmd: str, now: float, state_dir: str = STATE_DIR) -> str | None:
+    """同じ会話で、同じ確かめだけの命令を WINDOW 秒の間に REPEAT 回より多く流したか（置き換えの防ぎ）。"""
+    if not session or not _is_probe_only(cmd):
+        return None
+    key = re.sub(r"\s+", " ", cmd.strip())[:300]
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", session)[:80]
+    path = os.path.join(state_dir, safe + ".json")
+    try:
+        with open(path) as f:
+            hist = [h for h in json.load(f) if now - h[0] <= WINDOW]
+    except (OSError, ValueError):
+        hist = []
+    hist.append([now, key])
+    try:
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(hist[-50:], f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+    n = sum(1 for _, k in hist if k == key)
+    if n > REPEAT:
+        return f"同じ状態の確かめを {WINDOW // 60} 分の間に {n} 回、前面で流している（sleep の代わりの連打の見張り）"
+    return None
+
+
+def decide(payload: dict, now: float | None = None, state_dir: str = STATE_DIR) -> dict | None:
+    """hook の出力（JSON）か None（何もしない）。"""
+    if payload.get("tool_name") != "Bash":
+        return None
+    ti = payload.get("tool_input") or {}
+    cmd = ti.get("command")
+    if not isinstance(cmd, str) or ti.get("run_in_background") is True:
+        return None
+    why = judge(cmd) or repeated(str(payload.get("session_id") or ""), cmd, now or time.time(), state_dir)
+    if not why:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                   "permissionDecisionReason": f"止めた（前面の待ち・見張り）：{why}。{ALT}"}}
+
+
+def main() -> int:
+    try:
+        payload = json.load(sys.stdin)
+    except (ValueError, OSError):
+        return 0
+    out = decide(payload)
+    if out:
+        print(json.dumps(out, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
