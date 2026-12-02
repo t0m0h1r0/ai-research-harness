@@ -351,7 +351,8 @@ class SingleEntryTests(SystemBase):
 
     def test_start_stage_fails_and_timer_is_stopped_when_not_active(self):
         for kw in ({"active_after_enable": "inactive"}, {"active_after_enable": None},
-                   {"enabled_after_enable": "disabled"}):
+                   {"enabled_after_enable": "disabled"}, {"enabled_after_enable": "unknown"},
+                   {"enabled_after_enable": "masked"}, {"enabled_after_enable": "static"}):   # E の PR #131 の軽微 1
             with self.subTest(**kw):
                 fs = FakeStop()
                 with self._ready(), self.assertRaises(dp.DeployError) as cm:
