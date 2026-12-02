@@ -22,7 +22,8 @@ class SessionStartHookTests(unittest.TestCase):
                 self.assertEqual(h["hookEventName"], "SessionStart")
                 t = h["additionalContext"]
                 for want in ("docs/operations.md", "2 節の先頭の表", "MEMORY.md", "labels=owner:", "Issue・PR",
-                             "SHA-256", "ghview.py", "6.1a", "7 節"):
+                             "SHA-256", "ghview.py", "6.1a", "7 節", "gh issue list は PR を出さない", "needs:<役割>",
+                             "会話の中だけで言われた指示・約束は残っていない"):
                     self.assertIn(want, t)
                 self.assertLess(len(t), 2000)               # 上限 10,000 字・要約の 2,000 字の内に収める
 
