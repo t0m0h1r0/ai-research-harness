@@ -444,6 +444,9 @@ def _slugs(cfg: dict, keys) -> list[str]:
     return sorted(set(out))
 
 
+RATE_ARGV = ["gh", "api", "rate_limit", "--jq", ".resources.core.limit"]
+
+
 def check_auth(cfg: dict, config_dir: str, runner: Runner, paths: Paths,
                run_user: Callable[..., Any] | None = None) -> tuple[str, str]:
     """(b)：役割・判定の利用者ごとに、その利用者の認証で 1 回ずつ確かめる（#128 の案 A）。
@@ -472,6 +475,17 @@ def check_auth(cfg: dict, config_dir: str, runner: Runner, paths: Paths,
             return False
         if p.returncode != 0:
             bad.append(f"{user}：GitHub（読み取りの終了 {p.returncode}）")
+            return False
+        # 認証されていたことを確かめる（公開のリポジトリは認証なしでも読めるので、読み取りの成功だけでは空の PASS：
+        # E の PR #134 の重要 2）。認証ありの API の上限（core.limit）は 60 より大きい。値は数だけを読む
+        try:
+            q = (runner.as_role_token(r, RATE_ARGV, None, 60, tok) if r is not None else run_user(user, RATE_ARGV, tok))
+        except (RoleBusy, RoleLockMissing, OSError, subprocess.TimeoutExpired):
+            bad.append(f"{user}：GitHub（認証の確かめを動かせない）")
+            return False
+        lim = (q.stdout or "").strip()
+        if q.returncode != 0 or not lim.isdigit() or int(lim) <= 60:
+            bad.append(f"{user}：GitHub（認証されていない：API の上限が認証なしの形）")
             return False
         return True
     for slug in _slugs(cfg, qkeys):

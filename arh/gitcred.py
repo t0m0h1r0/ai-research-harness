@@ -22,6 +22,8 @@ def answer(action: str, text: str, env: dict) -> str:
     for line in text.splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
+            if k in kv:                  # 同じ鍵が 2 回来たら答えない（どちらを信じるかを決めない：E の軽微）
+                return ""
             kv[k] = v
     allowed = set()
     for p in (env.get("ARH_GIT_CRED_PATHS") or "").split():

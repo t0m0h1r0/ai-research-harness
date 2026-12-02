@@ -48,6 +48,14 @@ class GitCredentialTests(unittest.TestCase):
             "newline token": ("protocol=https\nhost=github.com\npath=o/r\n", "get",
                               {"GH_TOKEN": "a\nb", "ARH_GIT_CRED_PATHS": "o/r"}),
             "no list": ("protocol=https\nhost=github.com\npath=o/r\n", "get", {"GH_TOKEN": MARK}),
+            # 完全一致を固定する（E の PR #134 の重要 1）：パスの前方一致・延長、ホストの接尾辞・前方一致
+            "path longer": ("protocol=https\nhost=github.com\npath=o/r2\n", "get", None),
+            "path shorter": ("protocol=https\nhost=github.com\npath=o/\n", "get", None),
+            "path deeper": ("protocol=https\nhost=github.com\npath=o/r/x\n", "get", None),
+            "host suffix": ("protocol=https\nhost=notgithub.com\npath=o/r\n", "get", None),
+            "host prefix": ("protocol=https\nhost=github.com.evil.example\npath=o/r\n", "get", None),
+            "host case": ("protocol=https\nhost=GitHub.com\npath=o/r\n", "get", None),
+            "dup key": ("protocol=https\nhost=example.com\nhost=github.com\npath=o/r\n", "get", None),
         }
         for name, (text, action, env) in cases.items():
             with self.subTest(case=name):
@@ -131,12 +139,12 @@ class PrivateCloneTests(trepos.Base):
 class AuthRunner:
     """(b) の偽物：GitHub の読み取りと claude auth status の結果を返す。"""
 
-    def __init__(self, gh_rc=0, claude='{"loggedIn": true}'):
-        self.gh_rc, self.claude, self.calls, self.popen = gh_rc, claude, [], None
+    def __init__(self, gh_rc=0, claude='{"loggedIn": true}', limit="5000"):
+        self.gh_rc, self.claude, self.limit, self.calls, self.popen = gh_rc, claude, limit, [], None
 
     def as_role_token(self, r, argv, cwd, timeout, token_path, extra_env=None):
         self.calls.append(("token", r, list(argv), token_path))
-        return done(self.gh_rc)
+        return done(0, self.limit + "\n") if "rate_limit" in argv else done(self.gh_rc)
 
     def as_role(self, r, argv, cwd, timeout):
         self.calls.append(("role", r, list(argv)))
@@ -165,7 +173,7 @@ class CheckAuthTests(unittest.TestCase):
 
     def run_user(self, user, argv, tok):
         self.user_calls.append((user, list(argv), tok))
-        return done(0)
+        return done(0, "5000\n") if "rate_limit" in argv else done(0)
 
     def test_pass_when_every_user_reads_with_own_token(self):
         for u in ("arh-orch", "arh-a", "arh-f"):
@@ -173,7 +181,7 @@ class CheckAuthTests(unittest.TestCase):
         rn = AuthRunner()
         res, detail = vf.check_auth(self.cfg, self.conf, rn, vf.Paths(), run_user=self.run_user)
         self.assertEqual(res, vf.PASS, detail)
-        self.assertEqual([c[0] for c in self.user_calls], ["arh-orch"])          # 判定の利用者で Issue の読み取り
+        self.assertEqual([c[0] for c in self.user_calls], ["arh-orch", "arh-orch"])   # 判定：読み取りと認証の確かめ
         self.assertTrue(self.user_calls[0][1][2].endswith("/issues?per_page=1"))
         toks = {c[1]: c[3] for c in rn.calls if c[0] == "token"}
         self.assertEqual(toks, {r: os.path.join(self.conf, "secrets", f"github-arh-{r}.env") for r in ("a", "f")})
@@ -188,6 +196,16 @@ class CheckAuthTests(unittest.TestCase):
             self.assertIn(want, detail)
         self.assertNotIn(MARK, detail)
         self.assertNotIn(self.conf, detail)
+
+    def test_unauthenticated_read_of_public_repo_is_fail(self):
+        # 公開のリポジトリは認証なしでも読める：API の上限が認証なしの形（60）なら FAIL（空の PASS にしない：E の重要 2）
+        for u in ("arh-orch", "arh-a", "arh-f"):
+            self.put(u)
+        res, detail = vf.check_auth(self.cfg, self.conf, AuthRunner(limit="60"), vf.Paths(), run_user=self.run_user)
+        self.assertEqual(res, vf.FAIL)
+        self.assertIn("arh-a：GitHub（認証されていない", detail)
+        res, _ = vf.check_auth(self.cfg, self.conf, AuthRunner(limit=""), vf.Paths(), run_user=self.run_user)
+        self.assertEqual(res, vf.FAIL)
 
     def test_read_failure_is_fail(self):
         for u in ("arh-orch", "arh-a", "arh-f"):
