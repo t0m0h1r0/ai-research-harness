@@ -513,7 +513,11 @@ def separation_probes(cfg: dict, config_dir: str, runner: Runner) -> list[str]:
     roles = sorted(cfg["roles"])
     tool = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     checks: list[tuple[str, list[str], str]] = []
+    must: list[tuple[str, list[str], str]] = []      # 対照：自分の作業の場所は読めて書ける（C：常に失敗する runner で通らない）
     for r in roles:
+        own = _repos.workdir(cfg, r)
+        must.append((r, ["test", "-r", own], f"arh-{r} が自分の作業の場所を読めない（探りが働いていない見込み）"))
+        must.append((r, ["test", "-w", own], f"arh-{r} が自分の作業の場所に書けない（探りが働いていない見込み）"))
         for o in roles:
             if o != r:
                 wd = _repos.workdir(cfg, o)
@@ -525,14 +529,29 @@ def separation_probes(cfg: dict, config_dir: str, runner: Runner) -> list[str]:
         checks.append((r, ["test", "-w", config_dir], f"arh-{r} が設定の場所に書ける"))
         checks.append((r, ["test", "-w", tool], f"arh-{r} が道具の場所に書ける"))
     bad = []
-    for r, argv, what in checks:
+
+    def probe(r: str, argv: list[str]):
         try:
-            p = runner.as_role(r, argv, None, 30)
+            return runner.as_role(r, argv, None, 30).returncode
         except (RoleBusy, RoleLockMissing, OSError, subprocess.TimeoutExpired):
+            return None
+    for r, argv, what in must:
+        rc = probe(r, argv)
+        if rc is None:
             bad.append(f"arh-{r}：探りを動かせない")
-            continue
-        if p.returncode == 0:                    # test が真＝できてしまう
+        elif rc != 0:
             bad.append(what)
+    for r, argv, what in checks:
+        if not os.path.lexists(argv[2]):         # 探る対象が無いと「できない」は何も示さない：root の側で実在を確かめる（C）
+            bad.append(f"探る対象が無い（{what.split(' が ', 1)[1]}）")
+            continue
+        rc = probe(r, argv)
+        if rc is None:
+            bad.append(f"arh-{r}：探りを動かせない")
+        elif rc == 0:                            # test が真＝できてしまう
+            bad.append(what)
+        elif rc != 1:                            # test の偽は 1 だけ。ほか（127 など）は探りが働いていない
+            bad.append(f"arh-{r}：探りの終了 {rc}（働いていない見込み）")
     return bad
 
 

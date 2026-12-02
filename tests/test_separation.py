@@ -71,11 +71,17 @@ class SeparationResultTests(unittest.TestCase):
 
 
 class ProbeRunner:
-    def __init__(self, allow=()):
-        self.allow, self.calls = list(allow), []
+    """自分の作業の場所は読めて書ける（0）、ほかは allow に当たる時だけ 0、それ以外は 1。fixed なら常にその値。"""
+
+    def __init__(self, allow=(), fixed=None, own=True):
+        self.allow, self.fixed, self.own, self.calls = list(allow), fixed, own, []
 
     def as_role(self, r, argv, cwd, timeout):
         self.calls.append((r, list(argv)))
+        if self.fixed is not None:
+            return subprocess.CompletedProcess(argv, self.fixed, "", "")
+        if self.own and argv[2].endswith(f"/{r}"):
+            return subprocess.CompletedProcess(argv, 0, "", "")
         hit = any(a in " ".join(argv) and argv[1] == f for f, a in self.allow) and r == "a"
         return subprocess.CompletedProcess(argv, 0 if hit else 1, "", "")
 
@@ -83,6 +89,9 @@ class ProbeRunner:
 class ProbeTests(unittest.TestCase):
     def setUp(self):
         self.cfg = config.load(PROFILE)
+        p = mock.patch("os.path.lexists", lambda path: True)      # 探る対象は実在する形（実在の確かめは別の試験）
+        p.start()
+        self.addCleanup(p.stop)
 
     def test_clean_when_every_probe_is_denied(self):
         rn = ProbeRunner()
@@ -94,11 +103,34 @@ class ProbeTests(unittest.TestCase):
 
     def test_reports_what_a_role_can_do_but_should_not(self):
         wd_f = "/srv/arh/resume-test/f"
-        rn = ProbeRunner(allow=[("-r", wd_f), ("-r", "github-arh-orch.env"), ("-w", "/etc/arh/resume-test")])
+        rn = ProbeRunner(allow=[("-r", wd_f), ("-r", "github-arh-orch.env"), ("-r", "github-arh-a.env"),
+                                ("-w", "/etc/arh/resume-test")])
         bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", rn)
         self.assertIn("arh-a が arh-f の作業の場所を読める", bad)
         self.assertIn("arh-a が arh-orch のトークンのファイルを読める", bad)
         self.assertIn("arh-a が設定の場所に書ける", bad)
+        self.assertIn("arh-a が arh-a のトークンのファイルを読める", bad)     # 自分のトークンも読めない形（E の軽微）
+
+
+class ProbeControlTests(unittest.TestCase):
+    """C の要修正：常に失敗する runner・対象が無い探りで PASS にしない。"""
+
+    def setUp(self):
+        self.cfg = config.load(PROFILE)
+
+    def test_runner_that_always_fails_is_not_clean(self):
+        with mock.patch("os.path.lexists", lambda path: True):
+            for code in (1, 127):
+                with self.subTest(code=code):
+                    bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", ProbeRunner(fixed=code))
+                    self.assertIn("arh-a が自分の作業の場所を読めない（探りが働いていない見込み）", bad)
+            bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", ProbeRunner(fixed=127, own=False))
+            self.assertTrue(any("探りの終了 127" in b for b in bad))
+
+    def test_missing_target_is_reported(self):
+        with mock.patch("os.path.lexists", lambda path: not path.endswith("github-arh-orch.env")):
+            bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", ProbeRunner())
+        self.assertIn("探る対象が無い（arh-orch のトークンのファイルを読める）", bad)
 
 
 if __name__ == "__main__":
