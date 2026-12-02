@@ -393,7 +393,7 @@ def verify_items(cfg: dict, checks: list | None, live: dict | None = None,
     by = {c.name: c for c in checks} if checks is not None else None
     for key, title in VERIFY_ITEMS:
         res, detail = NOT_RUN_V, "未実装"
-        if key in ("d-models", "e-research-tests", "f-reproduction"):
+        if key in ("c-separation", "d-models", "e-research-tests", "f-reproduction"):
             res, detail = (live[key] if live is not None and key in live else (NOT_RUN_V, live_why))
         if key == "a-versions":
             if by is None:
@@ -414,6 +414,62 @@ def verify_items(cfg: dict, checks: list | None, live: dict | None = None,
             res, detail = (live[key] if live is not None and key in live else (NOT_RUN_V, live_why))
         out.append({"item": key, "title": title, "result": res, "detail": detail})
     return out
+
+
+def _role_home(user: str) -> str | None:
+    import pwd
+    try:
+        return pwd.getpwnam(user).pw_dir
+    except KeyError:
+        return None
+
+
+def separation_result(arep: dict, cfg: dict, home_fn=None, probes: list | None = None) -> tuple[str, str]:
+    """(c) 権限の分離（#128）：管理者の段の dry-run の報告で、os-users（利用者がいる・uid 0 でない・管理者の群にいない）と
+    ownership（状態・作業の場所・記憶の場所などが設計の所有・権限）の 2 段が、問題 0・必要な操作 0 なら設計どおり。
+    加えて、役割の ~/.claude があれば、リンクでなく、その役割の利用者の所有（記憶の場所を共有しない）。"""
+    home_fn = home_fn or _role_home
+    by = {st.get("stage"): st for st in arep.get("stages", [])}
+    bad = []
+    for k in ("os-users", "ownership"):
+        st = by.get(k)
+        if st is None or st.get("status") == "failed":
+            bad.append(f"{k}：確かめられない（" + "；".join((st or {}).get("problems") or ["段が無い"]) + "）")
+        elif st.get("problems") or st.get("actions"):
+            bad.append(f"{k}：設計と違う（問題 {len(st.get('problems') or [])}、要る操作 {len(st.get('actions') or [])}）")
+    import pwd
+    for r in sorted(cfg["roles"]):
+        user = f"arh-{r}"
+        h = home_fn(user)
+        if not h:
+            bad.append(f"{user}：ホームが無い")
+            continue
+        p = os.path.join(h, ".claude")
+        try:
+            st_ = os.lstat(p)
+        except FileNotFoundError:
+            continue
+        try:
+            uid = pwd.getpwnam(user).pw_uid
+        except KeyError:
+            uid = None
+        if stat.S_ISLNK(st_.st_mode) or not stat.S_ISDIR(st_.st_mode) or st_.st_uid != uid or st_.st_mode & 0o077:
+            bad.append(f"{user}：記憶の場所（~/.claude）がリンク・ディレクトリでない・本人の所有でない・0700 でない")
+            continue
+        cred = os.path.join(p, ".credentials.json")       # ログインの実体（あれば）：本人の所有・0600。中身は読まない（C）
+        try:
+            sc = os.lstat(cred)
+            if stat.S_ISLNK(sc.st_mode) or not stat.S_ISREG(sc.st_mode) or sc.st_uid != uid or stat.S_IMODE(sc.st_mode) != 0o600:
+                bad.append(f"{user}：ログインのファイルがリンク・本人の所有でない・0600 でない")
+        except FileNotFoundError:
+            pass
+    if probes is None:
+        bad.append("役割の権限での探りを流していない")
+    else:
+        bad += probes                                      # 役割の利用者の権限での読み書きの探り（C：自己照合にしない）
+    if bad:
+        return FAIL_V, "；".join(bad)
+    return PASS_V, f"利用者と所有が設計どおり（役割 {len(cfg['roles'])} つ、記憶の場所は役割ごと）"
 
 
 def _mkdirs(p: str) -> None:
@@ -477,6 +533,7 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
            system: bool = False, apply: bool = False, system_root: str = "/",
            homes_fn: Callable[[], list[str]] | None = None,
            admin_fn: Callable[..., dict] | None = None, admin_kw: dict | None = None,
+           home_fn: Callable[[str], str | None] | None = None,
            enable_timer: bool = False, report_box: dict | None = None,
            verify_fn: Callable[..., dict] | None = None,
            repos_fn: Callable[..., list] | None = None) -> dict[str, Any]:
@@ -622,8 +679,12 @@ def _deploy_once(profile_path: str, local_path: str | None, prefix: str | None, 
             raise DeployError(bad[0]["stage"], bad[0]["problems"], report)
         # 動作の確認の (d)(e)(f)：管理者の段（役割の利用者・作業の場所・unit）の後に 1 回だけ（G-8、#57）
         _progress.mark("verification", "start")
-        out = _finish(report, cfg, checks, live=verify_fn(cfg, under(prefix, cfg["deploy"]["config"]),
-                                                              os.path.join(under(prefix, cfg["deploy"]["state"]), "locks")))
+        live = dict(verify_fn(cfg, under(prefix, cfg["deploy"]["config"]),
+                              os.path.join(under(prefix, cfg["deploy"]["state"]), "locks")))
+        # (c) 権限の分離（#128）：管理者の段を当てた後に、同じ段を書かない形（dry-run）で流し直し、利用者と所有が設計どおりか
+        live["c-separation"] = separation_result(admin_fn(cfg, True, system_root, **{**admin_kw, "enable_timer": False}),
+                                                 cfg, home_fn, probes=live.pop("c-probes", None))
+        out = _finish(report, cfg, checks, live=live)
     else:
         out = _finish(report, cfg, checks, live_why="--prefix の展開では流さない（--system の 1 つの入口で流す）")
         st = next(x for x in out["stages"] if x["stage"] == "start")
