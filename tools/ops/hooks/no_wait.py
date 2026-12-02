@@ -8,7 +8,8 @@
   3. 追いかけ・見張りの命令：`watch`、`tail -f`、`gh run watch`、`gh pr checks --watch`、`inotifywait`、`timeout … tail -f`。
   4. **置き換えの防ぎ**：同じ会話で、状態の確かめ（PROBE）だけの命令を、WINDOW 秒の間に REPEAT 回より多く前面で流す。
      （`sleep` の代わりに、確かめの連打で待つ形。記録は会話ごとの小さいファイル）
-止めない物：プログラムの中の待ち（スクリプトの中の sleep は見えない・見ない）、短い sleep、背後での実行、
+止めない物：Monitor の呼び出し（背後で動き、知らせで読む正しい待ち方）、プログラムの中の待ち（スクリプトの中の sleep は
+見えない・見ない）、短い sleep、背後での実行、
 回数の決まった通信の待ち直し。止めた時は、代わりの正しい道を理由に書く。
 入力が読めない時は、何もしない（止めない。この hook は安全の境界ではなく、誤った待ち方を減らす物）。
 """
@@ -169,9 +170,48 @@ def repeated(session: str, cmd: str, now: float, state_dir: str = STATE_DIR) -> 
     return None
 
 
+MONITOR_KEYS = ("timeout_ms", "ws")      # Monitor の入力にだけある鍵（Bash の入力は timeout・run_in_background）
+KEYLOG_MAX = 5                             # 会話ごとに、最初の何回の入力の鍵の名を書き留めるか（値は書かない）
+
+
+def is_monitor(payload: dict) -> bool:
+    """Monitor の呼び出しか（E の harness #65 7355242347：Monitor の until の待ちを止めていた。Monitor の命令は
+    tool_name が Bash の形でこの hook に届く〔G が再現〕）。Monitor は背後で動き、出力の行を知らせで読む作りで、
+    条件を待つ正しい道（基盤の案内）なので、止めない。"""
+    ti = payload.get("tool_input") or {}
+    return payload.get("tool_name") == "Monitor" or any(k in ti for k in MONITOR_KEYS)
+
+
+def log_keys(payload: dict, state_dir: str = STATE_DIR) -> None:
+    """入力の形の記録：会話ごとに最初の KEYLOG_MAX 回だけ、tool_name と tool_input の鍵の名（値は書かない）。
+    Monitor と Bash の区別の鍵を、実際の入力で確かめるため（E の直し案の (1)）。書けなくても判定は変えない。"""
+    session = str(payload.get("session_id") or "")
+    if not session:
+        return
+    safe = re.sub(r"[^A-Za-z0-9_-]", "_", session)[:80]
+    path = os.path.join(state_dir, "keys-" + safe + ".json")
+    try:
+        with open(path) as f:
+            rows = json.load(f)
+    except (OSError, ValueError):
+        rows = []
+    if len(rows) >= KEYLOG_MAX:
+        return
+    rows.append({"tool_name": str(payload.get("tool_name")), "keys": sorted((payload.get("tool_input") or {}).keys())})
+    try:
+        os.makedirs(state_dir, mode=0o700, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(rows, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
 def decide(payload: dict, now: float | None = None, state_dir: str = STATE_DIR) -> dict | None:
     """hook の出力（JSON）か None（何もしない）。"""
-    if payload.get("tool_name") != "Bash":
+    log_keys(payload, state_dir)
+    if payload.get("tool_name") not in ("Bash", "Monitor") or is_monitor(payload):
         return None
     ti = payload.get("tool_input") or {}
     cmd = ti.get("command")
