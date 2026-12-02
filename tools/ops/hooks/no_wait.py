@@ -34,7 +34,7 @@ NET = re.compile(r"\b(git\s+(push|fetch|pull|clone|ls-remote)|curl|wget|pip3?\s+
                  r"apt(-get)?\s+(install|update)|gh\s+(pr\s+create|repo\s+clone))\b")    # gh api は確かめにも使うので数えない
 FOLLOW = re.compile(r"(^|[;&|(]\s*|\btimeout\s+\S+\s+)(watch\s|tail\s+(-\S*f|--follow)|gh\s+run\s+watch\b|"
                     r"gh\s+pr\s+checks\b[^;&|]*--watch|inotifywait\b|journalctl\b[^;&|]*\s-f\b)")
-SLEEP = re.compile(r"(?:^|[;&|(\s])sleep\s+([^\s;&|)]+)")
+SLEEP = re.compile(r"(?:^|[;&|(`\s])sleep\s+([^\s;&|)`]+)")
 LOOP = re.compile(r"(^|[;&|(\s])(while|until)\s")
 FOR_LOOP = re.compile(r"(^|[;&|(\s])for\s")
 
@@ -51,6 +51,7 @@ def _seconds(tok: str) -> float | None:
 
 
 HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+WHILE_READ = re.compile(r"\bwhile\s+(IFS=\S*\s+)?read\b")             # 流れの処理（見張りでない）
 FOR_ITEMS = re.compile(r"(?:^|[;&|(\s])for\s+\w+\s+in\s+([^;]*);")
 
 
@@ -69,7 +70,10 @@ def strip_text(cmd: str) -> str:
             end = m.group(2)
     s = "\n".join(out)
     s = re.sub(r"'[^']*'", "''", s)                              # 単一の引用符の中（中で展開されない）
-    s = re.sub(r'"(?:[^"\\]|\\.)*"', '""', s)                 # 二重の引用符の中
+    # 二重の引用符の中：文は除くが、中の命令の置き換え $( … ) と ` … ` は残す（実行される。E の #142 の 2 回目：
+    # until [ "$(grep …)" ]; do sleep の見張りを見逃した）
+    s = re.sub(r'"(?:[^"\\]|\\.)*"',
+               lambda m: '"' + " ".join(re.findall(r"\$\([^()]*\)|`[^`]*`", m.group(0))) + '"', s)
     return s
 
 
@@ -88,9 +92,13 @@ def judge(cmd: str) -> str | None:
     if FOLLOW.search(cmd):
         return "追いかけ・見張りの命令（watch・tail -f・gh run watch など）を前面で流している"
     sleeps = [_seconds(t) for t in SLEEP.findall(cmd)]
-    looping = bool(LOOP.search(cmd)) or (bool(FOR_LOOP.search(cmd)) and bool(sleeps) and not _short_literal_for(cmd, sleeps))
+    looping = (bool(LOOP.search(cmd)) and not WHILE_READ.search(cmd)) or \
+        (bool(FOR_LOOP.search(cmd)) and bool(sleeps) and not _short_literal_for(cmd, sleeps))
     if looping and sleeps and PROBE.search(cmd) and not NET.search(cmd):
         return "状態の確かめを繰り返す見張り（while・until・for と sleep）を前面で流している"
+    if LOOP.search(cmd) and sleeps and not WHILE_READ.search(cmd) and \
+            not NET.search(cmd):            # 通信の待ち直しの長い待ちは、下の sleep の上限で止まる
+        return "while・until と sleep の繰り返し（見張り）を前面で流している"
     if LOOP.search(cmd) and re.search(r"\b(while|until)\s+(true|:|\[\s*1\s*\])", cmd) and not NET.search(cmd):
         return "終わりの無い繰り返し（while true など）を前面で流している"
     if BOUNDED_FOR.search(cmd) and NET.search(cmd) and not LOOP.search(cmd):

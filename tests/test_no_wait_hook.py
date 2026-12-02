@@ -42,6 +42,17 @@ DENY = {
     "ls の見張り": "until ls /tmp/done; do sleep 5; done",
     "grep の見張り": "while ! grep -q finished run.log; do sleep 5; done",
     "cat の見張り": "until [ \"$(cat state)\" = done ]; do cat state; sleep 3; done",
+    # E の #142 の 2 回目：引用符の中の命令の置き換えと、確かめの語の無い while・until の見張り
+    "引用符の中の $(grep) の until": 'until [ "$(grep -c done run.log)" -gt 0 ]; do sleep 5; done',
+    "引用符の中の ` ` の while": 'while [ "`jobs -p`" ]; do sleep 2; done',
+    "確かめの語の無い until": "until [ $n -ge 10 ]; do n=$((n+1)); sleep 3; done",
+    "通信の until でも長い待ち": "until git fetch origin; do sleep 120; done",
+    "引用符の中の $( ) の長い待ち": 'x="$(sleep 120)"',
+    "引用符の中の ` ` の長い待ち": 'x="`sleep 120`"',
+    "引用符の中の $( ) の追いかけ": 'line="$(tail -f run.log)"',
+    "for と ls の見張り": "for i in $(seq 1 20); do ls /tmp/done && break; sleep 5; done",
+    "for と grep の見張り": "for i in $(seq 1 20); do grep -q ok run.log && break; sleep 5; done",
+    "for と cat の見張り": "for i in $(seq 1 20); do cat state; sleep 5; done",
 }
 ALLOW = {
     "短い sleep": "sleep 2",
@@ -63,6 +74,9 @@ ALLOW = {
     "待ち直し（式の待ち・fetch）": "for i in 1 2 3; do git fetch origin && break; sleep $((2**i)); done",
     "kill と短い待ちと 1 回の確かめ": "kill 1234; sleep 2; ps -p 1234 || echo gone",
     "語の並びの短い確かめ": "for u in arh-a arh-f; do systemctl is-active x@$u; sleep 1; done",
+    "while read の流れ処理と短い待ち": "gh api x --jq '.[]' | while read n; do gh api y/$n >/dev/null; sleep 1; done",
+    "通信の until と短い待ち": "until git push origin b; do sleep 5; done",
+    "引用符の中の文の $( ) は残しても待ちでない": 'echo "today: $(date)"',
 }
 
 
