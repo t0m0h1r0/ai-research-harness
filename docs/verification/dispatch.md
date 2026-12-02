@@ -28,7 +28,7 @@
 
 ## 1 役割の 1 回の起動（unit）
 - `ExecStartPre=+ … role-record start <r>`：保留がある・記録が無い・壊れていれば**起動しない**（終了 1）。判定の理由を取り込み、記録を `running`（開始の時刻・理由・要約・**unit の起動の ID**）にする。前回が `running` のままなら、中断として失敗の回数を足す。
-- `ExecStart= … role-run <r>`（役割の権限）：役割の排他が取れなければ何もしない（終了 75）。`claude -p <定型の指示> --model <完全な ID> --effort … --settings <config>/roles/<r>/settings.json --permission-mode dontAsk --output-format stream-json --verbose --strict-mcp-config [--resume <前回の会話の ID>]`。代替のモデルは渡さない。
+- `ExecStart= … role-run <r>`（役割の権限）：役割の排他が取れなければ何もしない（終了 75）。`claude -p <定型の指示> --model <完全な ID> --effort … --settings <config>/roles/<r>/settings.json --permission-mode dontAsk --output-format stream-json --verbose --strict-mcp-config [--disable-slash-commands：設定 dispatch.disable_slash_commands が真の時] [--resume <前回の会話の ID>]`。代替のモデルは渡さない。
 - `ExecStopPost=+ … role-record end <r> --owner <役割の利用者>`：**本体の出力のファイル `out/stream.jsonl` を読み**、systemd が渡す終わり方（`SERVICE_RESULT`・`EXIT_CODE`・`EXIT_STATUS`）と合わせて記録を書く。`ExecStartPre` が毎回このファイルを空にする（前回の出力と混ぜない）。**journal は使わない**：試験用のホストで、`ExecStopPost` の時点で行が届いていない・`LogRateLimitIntervalSec=0` でも抑制で欠けることを確かめた（#23 の段 8）。
   - 保留にする（失敗にして、運用者が確かめるまで起こさない）：**設定と違うモデル**（初期化の記録・各応答・`modelUsage` のどれか）、**正常に終わったのに実際のモデルを読めない**、**出力が不完全**（初期化の行が無い、または時間切れでないのに結果の行が無い。**終わり方が失敗でも保留**：#23 の段 8 で、出力が欠けた起動を保留にせず、設定と違うモデルを見逃した）、**起動の経路を増やす道具の残り**（名前は未確認 V-10）、**出力のファイルを読めない**。
   - **この起動の開始の記録が無い**（記録が `running` でない・起動の ID が違う・記録が無い）場合は、**何も書かない**：`ExecStartPre` が拒んで本体は動いていない（systemd は開始の失敗の後も `ExecStopPost` を動かす。役割の利用者は記録を書けない）。保留・失敗の回数を変えず、記録が無ければ作らない。

@@ -174,6 +174,9 @@ SCHEMA = {
         "retry_backoff": F(str, False, _str(DURATION, "期間")),   # 再試行の最初の間隔（倍々。既定 10min）
         "resume_after": F(str, False, _str(DURATION, "期間")),    # 未完了の再開の間隔（既定 2h）
         "doing_stale": F(str, False, _str(DURATION, "期間")),     # 長い status:doing の注意のしきい値（既定 48h）
+        # 役割の起動に --disable-slash-commands を付ける（既定は偽）。Skill の deny は init の skills・slash_commands の
+        # 一覧から消さず、残ると判定が保留にする（#128 S2i）。真にすると、役割は全てのスキル・コマンドを使えない
+        "disable_slash_commands": F(bool, False),
     }),
     "resources": (True, {
         "cpu_cores_max": F(int, True),

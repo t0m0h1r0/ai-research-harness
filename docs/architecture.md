@@ -10,7 +10,7 @@
 3. **役割 = OS の利用者。** 作業の場所、自動の記憶と会話の履歴（`~/.claude`）、実行の環境、認証情報の読み取りを、OS の権限で分ける（R-SEC-1〜3）。成り立つかは #20 で確かめる（認証の方式は利用者の判断）。
 4. **起動は「判定（安い・モデルなし）→ 実行（高い）」の 2 段。** 判定は `arh queue`（#11）、実行は役割ごとに 1 本の systemd のユニット。
 5. **モデルは起動のたびに明示して、応答で確かめる**（V-2 の欄で照合。R-ORC-6〜8）。代替のモデルは渡さない。
-6. **起動の経路を 1 つにする**（要求仕様 6.1 節）。判定のプログラムと運用者の手の操作だけを残し、同じ排他を通す。クラウドの定期の実行・セッション自身の予約・セッション間の連絡は使わない。**止める指定**：役割の起動に `--strict-mcp-config`（接続の道具の MCP のサーバを、指定した物だけにする＝セッションの一覧・連絡・定期の起動の道具を持つ MCP を渡さない）、役割の設定の `permissions.deny` に、予約・定期の起動の道具（例：`CronCreate`、`ScheduleWakeup`、`RemoteTrigger`）と、その Skill（`/loop`・`/schedule`）を入れる。**確かめ方**：起動の初期化の記録（`tools`・`mcp_servers`・`skills` の一覧。V-2）に、これらが残っていないことを毎回検査し、残っていれば起動の結果を失敗として、その役割の自動の起動を止めて報告する。道具の名前と、deny が Skill に効くかは**未確認**（V-10）。
+6. **起動の経路を 1 つにする**（要求仕様 6.1 節）。判定のプログラムと運用者の手の操作だけを残し、同じ排他を通す。クラウドの定期の実行・セッション自身の予約・セッション間の連絡は使わない。**止める指定**：役割の起動に `--strict-mcp-config`（接続の道具の MCP のサーバを、指定した物だけにする＝セッションの一覧・連絡・定期の起動の道具を持つ MCP を渡さない）、プロファイルの `dispatch.disable_slash_commands` が真なら `--disable-slash-commands`（全てのスキル・コマンドを外す。既定は偽で、試験用の resume-test だけ真。deny は Skill の呼び出しを拒むが、初期化の一覧からは消さない：#128 S2i）、役割の設定の `permissions.deny` に、予約・定期の起動の道具（例：`CronCreate`、`ScheduleWakeup`、`RemoteTrigger`）と、その Skill（`/loop`・`/schedule`）を入れる。**確かめ方**：起動の初期化の記録（`tools`・`mcp_servers`・`skills` の一覧。V-2）に、これらが残っていないことを毎回検査し、残っていれば起動の結果を失敗として、その役割の自動の起動を止めて報告する。道具の名前と、deny が Skill に効くかは**未確認**（V-10）。
 7. **公開の前の関門**：全ての役割のクローンに、漏えいの検査の pre-push のフック（道具の絶対の場所を `python3 -I` で起動。R-SEC-7・7a）を置く。
 
 ## 2. 全体の構成
@@ -63,7 +63,7 @@ GitHub：研究のリポジトリ（Issue・PR・ラベル = キュー）
 本体（`arh role-run`）は役割の鍵を**1 秒まで待って**取ってから claude を動かす（判定が確かめるために一瞬取るのと衝突しないため。取れなければ 75。`flock -n` に当たる形を待ちつきにした：C の判定 PR #39）。
 ```
 flock -w 1 <state>/locks/role-<r> \
-  claude -p "<定型の起動の指示>" --resume <前回の会話の ID> --strict-mcp-config \
+  claude -p "<定型の起動の指示>" --resume <前回の会話の ID> --strict-mcp-config [--disable-slash-commands] \
     --model <完全な ID> --effort <設定> \
     --settings <config>/roles/<r>/settings.json --permission-mode dontAsk \
     --output-format stream-json --verbose
@@ -150,7 +150,7 @@ flock -w 1 <state>/locks/role-<r> \
 | V-7 | 長期のトークンでの非対話の起動 | 文書で確認（`CLAUDE_CODE_OAUTH_TOKEN`。Remote Control は不可）。実機は未実施（トークンの発行は利用者の操作） |
 | V-8 | フックでのモデルの呼び出しの抑止 | 未実施（判定をモデルの前に置くので不要の見込み） |
 | V-9 | 信頼の確認の事前の記録 | 未確認 |
-| V-10 | 起動の経路を止める指定（`--strict-mcp-config`、予約の道具・Skill の deny）が効き、初期化の記録で確かめられるか | 未確認（試験用のホスト） |
+| V-10 | 起動の経路を止める指定（`--strict-mcp-config`、予約の道具・Skill の deny）が効き、初期化の記録で確かめられるか | 一部確認（#128 S2i、試験用のホスト）：予約の道具は deny で `tools` から消え、MCP は 0 件。Skill の deny は `skills`・`slash_commands` の一覧から `loop`・`schedule` を消さない。`--disable-slash-commands` で両方の欄が 0 件・`Skill` の道具も消えることは、隔離した手元（CLI 2.1.332）でだけ確認。試験用のホストでは未確認 |
 | V-11 | polkit の規則で、`arh-orch` が起動できる unit を `arh-role@*.service` に限れるか | 未確認（試験用のホスト） |
 
 ## 11. 段階

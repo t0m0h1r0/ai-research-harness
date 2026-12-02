@@ -37,6 +37,7 @@
 - `gpu`：その役割が GPU のジョブを投入してよいか（GPU の排他の対象になる）。A（実験）、C・E（独立の再現・ビット一致・性能の確認）が true。
 - `workdir`：単一の名前（英小文字・数字・`_`・`-`）。役割どうしで重ならない（作業の場所の分離。R-SEC-2）。
 - `dispatch.retry_max`・`retry_backoff`・`resume_after`・`doing_stale`：キューの判定の再試行の上限と最初の間隔（倍々）、未完了の再開の間隔、長い `status:doing` の注意のしきい値（`docs/verification/queue-judge.md`）。
+- `dispatch.disable_slash_commands`（真偽、既定は偽）：真なら、役割の起動（判定の本体と検証 (d)）に `--disable-slash-commands` を付け、全てのスキル・コマンドを外す。Skill の deny は初期化の `skills`・`slash_commands` の一覧から消さず、残ると判定が保留にするため（#128 S2i）。試験用の resume-test だけ真。
 - `write`：書いてよい場所（研究のリポジトリの中のパス）。最終の境界は OS の利用者の権限（M4）。
 
 ## 二重の管理（R-CFG-6）
