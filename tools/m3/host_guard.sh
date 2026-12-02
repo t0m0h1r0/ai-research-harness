@@ -19,6 +19,7 @@ fi
 #     名だけでは数えない：基盤の道具のクローンの profiles/basilisk-cupy や、展開の設定・状態の /etc/arh/basilisk-cupy・
 #     /var/lib/arh/basilisk-cupy は、試験用のホストにもある（0.7 の用意が試験用のホストで止まった。#107、2026-12-02）。
 #     -exec などの外の命令に頼らず、find の 1 回の呼び出しで見る
+#     (2) は名が basilisk-cupy のクローンだけを見る補助（ほかの名・包みのディレクトリの下は見ない）。研究のホストの判断の主は (1)
 # find が無ければ確かめられないので止める（黙って通さない：|| true は、探す場所が無い時のため）
 command -v find >/dev/null 2>&1 || stop host-no-find "find が無く、研究のクローンを確かめられない"
 c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 6 -name .git -path "*/basilisk-cupy/.git" -not -path "$R/srv/arh/*" -print -quit 2>/dev/null || true)   # 無い場所があっても、set -e の下で黙って止まらない
