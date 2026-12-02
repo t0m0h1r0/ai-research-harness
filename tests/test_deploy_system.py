@@ -254,7 +254,7 @@ class SingleEntryTests(SystemBase):
         fa = FakeAdmin()
         kw = {"python": "/usr/bin/python3", "runtime_max": "2h", "no_lease": True, "disable_timer": False}
         rep = self.run_system(apply=True, admin_fn=fa, admin_kw=kw)
-        self.assertEqual(len(fa.calls), 1)
+        self.assertEqual([c["dry_run"] for c in fa.calls], [False, True])   # 当てる 1 回と、(c) の書かない確かめ（#128）
         c = fa.calls[0]
         self.assertEqual((c["dry_run"], c["root"], c["enable_timer"]), (False, self.root, False))
         self.assertEqual({k: c[k] for k in kw}, kw)
@@ -310,7 +310,7 @@ class SingleEntryTests(SystemBase):
     def test_enable_timer_only_when_ready(self):
         fa = FakeAdmin()
         rep = self.run_system(apply=True, admin_fn=fa, enable_timer=True)
-        self.assertEqual([c["enable_timer"] for c in fa.calls], [False])    # 確認が PASS でない：有効にしない
+        self.assertEqual([(c["dry_run"], c["enable_timer"]) for c in fa.calls], [(False, False), (True, False)])  # 有効にしない
         self.assertFalse(rep["timer_enabled"])
         self.assertIn("R-DEP-6", rep["timer_refused"])
         real_finish = dp._finish
@@ -322,12 +322,13 @@ class SingleEntryTests(SystemBase):
         fa = FakeAdmin()
         with mock.patch.object(dp, "_finish", ready):
             rep = self.run_system(apply=True, admin_fn=fa, enable_timer=True)
-        self.assertEqual([c["enable_timer"] for c in fa.calls], [False, True])   # 確認の後に、明示のときだけ
+        self.assertEqual([(c["dry_run"], c["enable_timer"]) for c in fa.calls],
+                         [(False, False), (True, False), (False, True)])   # 確認の後に、明示のときだけ（中は (c) の dry-run）
         self.assertTrue(rep["timer_enabled"])
         fa = FakeAdmin()
         with mock.patch.object(dp, "_finish", ready):
             self.run_system(apply=True, admin_fn=fa)                          # 明示が無ければ有効にしない
-        self.assertEqual([c["enable_timer"] for c in fa.calls], [False])
+        self.assertEqual([c["enable_timer"] for c in fa.calls], [False, False])
 
     def _ready(self):
         real_finish = dp._finish
@@ -426,7 +427,7 @@ class SingleEntryTests(SystemBase):
         rep = self.run_system(apply=True, admin_fn=lambda *a, **k: (order.append("admin"), fa(*a, **k))[1],
                               repos_fn=lambda *a: (order.append("repos"), fr(*a))[1],
                               verify_fn=lambda *a: (order.append("def"), fd(*a))[1])
-        self.assertEqual(order, ["admin", "repos", "def"])
+        self.assertEqual(order, ["admin", "repos", "def", "admin"])
         self.assertEqual(fr.calls, [(False, os.path.join(self.root, "var/lib/arh/basilisk-cupy/locks"))])
         st = {x["stage"]: x["status"] for x in rep["stages"]}
         self.assertEqual((st["repositories"], st["dependencies"]), ("done", "done"))
@@ -482,7 +483,7 @@ class SingleEntryTests(SystemBase):
         rep = self.run_system(apply=True, admin_fn=lambda *a, **k: (order.append("admin"), fa(*a, **k))[1],
                               verify_fn=lambda *a: (order.append("def"), fd(*a))[1])
         self.assertEqual(fd.locks, os.path.join(self.root, "var/lib/arh/basilisk-cupy/locks"))   # 役割の鍵の場所
-        self.assertEqual(order, ["admin", "def"])                          # 管理者の段の後に 1 回
+        self.assertEqual(order, ["admin", "def", "admin"])                 # 管理者の段の後に 1 回、(c) の書かない確かめ（#128）
         self.assertEqual(fd.calls, [os.path.join(self.root, "etc/arh/basilisk-cupy")])   # 展開した設定の場所
         v = {x["item"]: x["result"] for x in rep["verification"]}
         self.assertEqual([v[k] for k in ("d-models", "e-research-tests", "f-reproduction")], ["PASS"] * 3)
@@ -845,7 +846,7 @@ class SingleEntryTests(SystemBase):
                 seen.append(got)                                       # 展開の間、判定は鍵を取れない
             return FakeAdmin()(*a, **k)
         self.run_system(apply=True, admin_fn=admin)
-        self.assertEqual(seen, [False])
+        self.assertEqual(seen, [False, False])                             # 当てる時と (c) の書かない確かめの時（#128）
         with dpm.try_lock(lock) as got:
             self.assertTrue(got)                                       # 終わったら離す
         with self.assertRaises(dp.DeployError):                         # 失敗の経路でも離す
