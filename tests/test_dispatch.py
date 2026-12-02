@@ -72,6 +72,9 @@ def make_locks(paths, roles):
         open(paths.lock(name), "a").close()
 
 
+from tests_helpers_token import fake_token_file  # noqa: E402
+
+
 class Env(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -1185,7 +1188,8 @@ class RecordTests(Env):
         def body():          # unit の本体の代わり：StandardOutput=append: のファイルに出力を書く
             with open(self.paths.stream("a"), "a") as f:
                 f.write("\n".join(lines) + "\n")
-        with mock.patch.dict(os.environ, env), \
+        tok = fake_token_file(self.tmp.name)       # GitHub のトークンのファイル（#128）：一時の場所の正しい形
+        with mock.patch.dict(os.environ, env), mock.patch("arh.admin.token_file", lambda cfg, u: tok), \
                 mock.patch("sys.stdout", new_callable=__import__("io").StringIO) as out:
             self.assertEqual(m.main(["role-record", "start", "a", *args]), 0)
             self.assertEqual(self.record("a")["status"], "running")
@@ -1193,7 +1197,8 @@ class RecordTests(Env):
             self.assertEqual(m.main(["role-record", "end", "a", *args]), 0)
         self.assertEqual(out.getvalue(), "")
         self.assertEqual(self.record("a")["last_run"]["end_reason"], "completed")
-        with mock.patch.dict(os.environ, {**env, "SERVICE_RESULT": "timeout", "EXIT_CODE": "killed"}):
+        with mock.patch.dict(os.environ, {**env, "SERVICE_RESULT": "timeout", "EXIT_CODE": "killed"}), \
+                mock.patch("arh.admin.token_file", lambda cfg, u: tok):
             m.main(["role-record", "start", "a", *args])
             with open(self.paths.stream("a"), "a") as f:
                 f.write(lines[0] + "\n")

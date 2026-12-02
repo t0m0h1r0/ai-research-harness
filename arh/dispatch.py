@@ -389,6 +389,18 @@ def notify(paths: Paths, items: list[dict], now: float) -> None:
             f.write(json.dumps({"at": iso(now), **it}, ensure_ascii=False) + "\n")
 
 
+def github_token_refusal(paths: Paths, env: dict, now: float, anomaly_role: str | None = None) -> dict | None:
+    """判定の unit（--require-github-token）：systemd が <config>/secrets から渡す GH_TOKEN が無い・空なら、キューを読まずに
+    全ての役割を「不明」（起こさない）にし、理由を知らせに書く（#128）。利用者の gh の設定・root の認証に落ちない。
+    トークンの値は読まない・出さない（有無だけ）。返す報告は、拒否なら dict、あれば None。"""
+    if (env.get("GH_TOKEN") or "").strip():
+        return None
+    why = "GitHub のトークンが無い（<config>/secrets/github-arh-orch.env を systemd が渡さなかった）：全ての役割を不明にし、起こさない"
+    notify(paths, [{"kind": "github-token-missing", "detail": why, "notify": anomaly_role}], now)
+    return {"at": iso(now), "dry_run": False, "launched": [], "refused": why,
+            "notifications": [{"kind": "github-token-missing"}]}
+
+
 # ---------------------------------------------------------------- 1 役割の起動（role-run）
 
 def role_prompt(cfg: dict, r: str, reason: str) -> str:
@@ -556,12 +568,50 @@ def record_init(paths: Paths, r: str, now: float) -> bool:
     return True
 
 
+def token_file_problem(path: str) -> str | None:
+    """GitHub のトークンのファイル（#128）の形だけを lstat で見る（中身は読まない）。root の所有・0600・通常のファイル・
+    空でない、親と親の親（<config>/secrets・<config>）が root の所有のディレクトリで、群・ほかが書けない。
+    違えば理由の文（値・パスは含めない）、合えば None。利用者が書けない場所なので、見た後に差し替えられない（C）。"""
+    try:
+        st_ = os.lstat(path)
+    except FileNotFoundError:
+        return "GitHub のトークンのファイルが無い"
+    except OSError:
+        return "GitHub のトークンのファイルを確かめられない"
+    if stat.S_ISLNK(st_.st_mode):
+        return "GitHub のトークンのファイルがリンク"
+    if not stat.S_ISREG(st_.st_mode):
+        return "GitHub のトークンのファイルが通常のファイルでない"
+    if st_.st_uid != 0:
+        return "GitHub のトークンのファイルの所有が root でない"
+    if stat.S_IMODE(st_.st_mode) != 0o600:
+        return "GitHub のトークンのファイルの権限が 0600 でない"
+    if st_.st_size == 0:
+        return "GitHub のトークンのファイルが空"
+    d = os.path.dirname(path)
+    for p in (d, os.path.dirname(d)):
+        try:
+            sd = os.lstat(p)
+        except OSError:
+            return "GitHub のトークンの置き場所を確かめられない"
+        if not stat.S_ISDIR(sd.st_mode) or sd.st_uid != 0 or sd.st_mode & 0o022:
+            return "GitHub のトークンの置き場所が、root の所有で群・ほかの書けないディレクトリでない"
+    return None
+
+
 def record_start(paths: Paths, r: str, invocation: str, now: float,
-                 ttl: float = PENDING_CYCLES * 300.0) -> dict[str, Any]:
+                 ttl: float = PENDING_CYCLES * 300.0, token_path: str | None = None,
+                 anomaly_role: str | None = None) -> dict[str, Any]:
     """起動の前（unit の ExecStartPre=+）。判定の渡した理由を取り込み、記録を「実行中」にする。
-    記録が無い・壊れている・保留がある場合は書かずに RecordError（unit は起動しない）。"""
+    記録が無い・壊れている・保留がある・GitHub のトークンのファイル（token_path）の形が違う場合は書かずに RecordError
+    （unit は起動しない）。トークンの形の違いは、理由を知らせ（notifications.jsonl）にも残す（#128。黙って進まない）。"""
     if os.path.lexists(paths.hold(r)):
         raise RecordError("保留がある（運用者が確かめるまで起動しない）")
+    if token_path is not None:
+        why = token_file_problem(token_path)
+        if why is not None:
+            notify(paths, [{"kind": "github-token-file", "role": r, "detail": why, "notify": anomaly_role}], now)
+            raise RecordError(why)
     kind, rec = read_record(paths, r)
     if kind != "ok":
         raise RecordError("前回の実行の記録が無い・読めない（不明。初期の記録はデプロイが書く）")

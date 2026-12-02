@@ -365,7 +365,10 @@ class AdminTests(unittest.TestCase):
         args = line.split("bin/arh", 1)[1].split()
         args = [a.replace("%i", "a") for a in args]
         args = [self.p(a) if a.startswith(("/etc/", "/var/")) else a for a in args]   # 展開した場所に向ける
-        with mock.patch.dict(os.environ, {"INVOCATION_ID": "0123abcd"}):
+        from tests_helpers_token import fake_token_file
+        tok = fake_token_file(self.tmp.name)
+        with mock.patch.dict(os.environ, {"INVOCATION_ID": "0123abcd"}), \
+                mock.patch("arh.admin.token_file", lambda cfg, u: tok):
             self.assertEqual(m.main(args), 0)                                 # unit の引数で実際に読める
         with open(self.p(f"{self.st}/a/record.json")) as f:
             self.assertEqual(_json.load(f)["status"], "running")

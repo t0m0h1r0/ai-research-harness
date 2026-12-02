@@ -283,6 +283,11 @@ def _fixture_fetch(d):
 def cmd_dispatch(a: argparse.Namespace) -> int:
     cfg = config.load(a.profile, a.local)
     paths = dispatch.Paths(a.state or cfg["deploy"]["state"])
+    if a.require_github_token:          # 判定の unit が渡す（#128）：トークンが無ければキューを読まずに止める
+        ref = dispatch.github_token_refusal(paths, os.environ, time.time(), cfg["dispatch"].get("anomaly_role"))
+        if ref is not None:
+            print(json.dumps(ref, ensure_ascii=False, indent=2))
+            return 3
     reads = queue.read_all(cfg, _fixture_fetch(a.fixture_dir) if a.fixture_dir else queue.fetch_gh)
     rep = dispatch.dispatch(cfg, paths, a.config_dir or cfg["deploy"]["config"], reads, time.time(),
                             launcher=a.launcher, dry_run=a.dry_run, no_lease=a.no_lease)
@@ -350,7 +355,10 @@ def cmd_role_record(a: argparse.Namespace) -> int:
         return 2
     if a.action == "start":
         try:
-            dispatch.record_start(paths, a.role, inv, time.time(), dispatch.pending_ttl(cfg))
+            from . import admin as _admin
+            dispatch.record_start(paths, a.role, inv, time.time(), dispatch.pending_ttl(cfg),
+                                  token_path=_admin.token_file(cfg, f"arh-{a.role}"),
+                                  anomaly_role=cfg["dispatch"].get("anomaly_role"))
         except dispatch.RecordError as e:
             print(f"arh: 起動しない：{e}", file=sys.stderr)
             return 1
@@ -466,6 +474,8 @@ def main(argv: list[str] | None = None) -> int:
     dsp.add_argument("--launcher", choices=["inline", "systemd"], default="systemd")
     dsp.add_argument("--dry-run", action="store_true")
     dsp.add_argument("--no-lease", action="store_true", help="稼働の権利の検査（未実装）を省く。単一のホストの試験だけ")
+    dsp.add_argument("--require-github-token", action="store_true",
+                     help="GH_TOKEN（systemd が <config>/secrets から渡す）が無ければ、キューを読まずに全ての役割を不明にする（#128）")
     dsp.add_argument("--fixture-dir", help="GitHub の代わりに <repo のキー>.jsonl を読む（試験用）")
     dsp.set_defaults(func=cmd_dispatch)
     da = sub.add_parser("deploy-admin", help="デプロイの管理者の段（利用者・所有・unit。root で。--dry-run は誰でも）")
