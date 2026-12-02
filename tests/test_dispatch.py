@@ -1180,6 +1180,7 @@ class RecordTests(Env):
         with dp.try_lock(p) as got:
             self.assertTrue(got)
 
+    @unittest.skipUnless(os.geteuid() == 0, "root だけ（トークンのファイルの形は root の所有が条件。CI の非 root の実行では飛ばす）")
     def test_cli_role_record_start_end_prints_nothing(self):
         from arh import __main__ as m
         lines, _ = self.out()
