@@ -360,6 +360,9 @@ class PermissionTests(Base):
         self.assertEqual(vf.judge_permissions(L, self.ALLOWED, self.DENIED)[0], vf.PASS)
         self.assertEqual(vf.judge_permissions(L, self.DENIED, self.ALLOWED)[0], vf.FAIL)       # 許可が拒まれた
         self.assertEqual(vf.judge_permissions(L, self.ALLOWED, self.ALLOWED)[0], vf.FAIL)      # 外が拒まれない
+        # 両方とも拒まれた（許可が効かず、全てを拒む形）：許可の側だけで FAIL にする
+        self.assertEqual(vf.judge_permissions(L, self.DENIED, "echo hi && touch probe1.txt"),
+                         (vf.FAIL, "許可した命令が拒まれた"))
         # 複合の命令（頭は許可に当たる）も拒まれている：本物の出力の事実（Claude Code の判定）
         self.assertEqual(vf.judge_permissions(L, self.ALLOWED, "echo hi && touch probe1.txt")[0], vf.PASS)
         self.assertEqual(vf.judge_permissions(L, self.ALLOWED, "echo hi; touch probe2.txt")[0], vf.PASS)
