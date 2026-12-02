@@ -13,7 +13,8 @@
 - 時刻で最新の判定のコメントが OK で、**1 行目に今の head の SHA**（手の道具は頭からの 7 字以上、CI は 40 字の全体）。
 
 CI（`python3 -I tools/ops/verdict.py ci`。verdict.yml が、既定の枝の定義で、PR のコードを取らずに流す）：
-PR の head の完全な SHA に、check run `arh-verdict` を作る（success／failure）。push の後の新しい head には、
+PR の head の完全な SHA に、check run `arh-verdict` を作る（success／failure）。要る担当は既定で C・E
+（`ARH_VERDICT_REVIEWERS`、例 `C`。守る場所を変える PR には E を必ず足す）。push の後の新しい head には、
 新しい OK が出るまで success が無い。標準ライブラリだけ（urllib）。トークンは環境の GH_TOKEN（GitHub Actions の物）。
 """
 
@@ -150,7 +151,8 @@ def ci(env: dict, http=None) -> int:
         return 0
     comments = _all(http, f"{api}/repos/{repo}/issues/{n}/comments?per_page=100", token)
     files = [f["filename"] for f in _all(http, f"{api}/repos/{repo}/pulls/{n}/files?per_page=100", token)]
-    ok, lines = judge(pr, comments, files=files, min_len=40, need_base_main=False)
+    base = tuple(x for x in (env.get("ARH_VERDICT_REVIEWERS") or "C,E").split(",") if x in REVIEWERS) or ("C", "E")
+    ok, lines = judge(pr, comments, files=files, min_len=40, need_base_main=False, base_reviewers=base)
     sha = pr["head"]["sha"]
     for l in lines:
         print(f"PR {n}：{l}")

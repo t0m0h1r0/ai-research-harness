@@ -23,9 +23,9 @@ FULL_OK = [c("C", f"head `{HEAD}`：**判定：OK**", "2026-12-02T10:00:00Z"),
 
 
 class FakeGitHub:
-    def __init__(self, comments, head=HEAD, state="open", files=("arh/x.py",), base="ci-trial", page=None):
+    def __init__(self, comments, head=HEAD, state="open", files=("arh/x.py",), base="ci-trial", page=None, files_page=None):
         self.comments, self.head, self.state, self.files, self.base, self.page = list(comments), head, state, files, base, page
-        self.posts, self.gets = [], []
+        self.posts, self.gets, self.files_page = [], [], files_page
 
     def __call__(self, method, url, token, body=None):
         assert token == "tok"
@@ -40,18 +40,34 @@ class FakeGitHub:
                 return self.comments[:self.page], {"Link": f'<{API}/repos/o/r/issues/7/comments?per_page=100&page=2>; rel="next"'}
             return (self.comments[self.page:] if self.page else self.comments), {}
         if "/pulls/7/files" in url:
-            return [{"filename": f} for f in self.files], {}
+            fs = [{"filename": f} for f in self.files]
+            if self.files_page and "page=2" not in url:          # 変更のファイルの一覧も 2 ページに分ける（E の #140 の試験の穴）
+                return fs[:self.files_page], {"Link": f'<{API}/repos/o/r/pulls/7/files?per_page=100&page=2>; rel="next"'}
+            return (fs[self.files_page:] if self.files_page else fs), {}
         raise AssertionError(url)
 
 
 class CiTests(unittest.TestCase):
-    def run_ci(self, event, gh):
+    def run_ci(self, event, gh, **extra):
         with tempfile.TemporaryDirectory() as d:
             p = os.path.join(d, "event.json")
             with open(p, "w") as f:
                 json.dump(event, f)
-            env = {"GITHUB_EVENT_PATH": p, "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "tok", "GITHUB_API_URL": API}
+            env = {"GITHUB_EVENT_PATH": p, "GITHUB_REPOSITORY": "o/r", "GH_TOKEN": "tok", "GITHUB_API_URL": API, **extra}
             return vd.ci(env, http=gh)
+
+    def test_protected_change_on_the_second_files_page_needs_e(self):
+        # 要る担当を C だけにした時（研究側の設計）：2 ページ目の .github/ の変更でも、E を足す（1 ページだけ読むと漏れる）
+        files = \
+            tuple(f"arh/f{i}.py" for i in range(100)) + (".github/workflows/x.yml",)
+        gh = FakeGitHub(FULL_OK[:1], files=files, files_page=100)
+        self.run_ci({"pull_request": {"number": 7}}, gh, ARH_VERDICT_REVIEWERS="C")
+        concl, summary = self.check(gh)
+        self.assertEqual(concl, "failure")
+        self.assertIn("E：判定のコメント", summary)
+        gh2 = FakeGitHub(FULL_OK[:1], files=files[:100], files_page=50)       # 守る場所が無ければ C だけで通る
+        self.run_ci({"pull_request": {"number": 7}}, gh2, ARH_VERDICT_REVIEWERS="C")
+        self.assertEqual(self.check(gh2)[0], "success")
 
     def check(self, gh):
         self.assertEqual(len(gh.posts), 1, gh.posts)
