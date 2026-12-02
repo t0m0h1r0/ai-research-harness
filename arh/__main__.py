@@ -358,7 +358,7 @@ def cmd_role_record(a: argparse.Namespace) -> int:
             from . import admin as _admin
             dispatch.record_start(paths, a.role, inv, time.time(), dispatch.pending_ttl(cfg),
                                   token_path=_admin.token_file(cfg, f"arh-{a.role}"),
-                                  anomaly_role=cfg["dispatch"].get("anomaly_role"))
+                                  anomaly_role=cfg["dispatch"].get("anomaly_role"), env=os.environ)
         except dispatch.RecordError as e:
             print(f"arh: 起動しない：{e}", file=sys.stderr)
             return 1

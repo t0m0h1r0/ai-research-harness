@@ -121,6 +121,17 @@ class RecordStartTokenTests(unittest.TestCase):
         self.assertEqual(rec["status"], "running")
         self.assertNotIn(MARK, self.files_text())
 
+    def test_token_not_in_environment_refuses(self):
+        # ファイルの形は正しいが、systemd が GH_TOKEN を環境に入れなかった（中身の行の形が違う）：止めて記録（C の要修正）
+        for env in ({}, {"GH_TOKEN": ""}, {"OTHER": "x"}):
+            with self.subTest(env=env):
+                with self.assertRaises(dp.RecordError) as cm:
+                    dp.record_start(self.paths, "a", "inv1", 2000.0, token_path=self.tok, anomaly_role="f", env=env)
+                self.assertIn("環境に入らなかった", str(cm.exception))
+        rec = dp.record_start(self.paths, "a", "inv2", 2000.0, token_path=self.tok, env={"GH_TOKEN": MARK})
+        self.assertEqual(rec["status"], "running")
+        self.assertNotIn(MARK, self.files_text())
+
     def test_bad_token_file_refuses_and_records_reason(self):
         os.chmod(self.tok, 0o644)
         with self.assertRaises(dp.RecordError) as cm:

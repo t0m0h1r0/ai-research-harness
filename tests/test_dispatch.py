@@ -1183,7 +1183,8 @@ class RecordTests(Env):
     def test_cli_role_record_start_end_prints_nothing(self):
         from arh import __main__ as m
         lines, _ = self.out()
-        env = {"INVOCATION_ID": "0123abcd", "SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0"}
+        env = {"INVOCATION_ID": "0123abcd", "SERVICE_RESULT": "success", "EXIT_CODE": "exited", "EXIT_STATUS": "0",
+               "GH_TOKEN": "arh-test-" + "token-" + "mark"}
         args = ["--profile", PROFILE, "--state", self.paths.state]
         def body():          # unit の本体の代わり：StandardOutput=append: のファイルに出力を書く
             with open(self.paths.stream("a"), "a") as f:
