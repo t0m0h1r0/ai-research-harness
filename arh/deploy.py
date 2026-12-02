@@ -410,18 +410,8 @@ def verify_items(cfg: dict, checks: list | None, live: dict | None = None,
                 else:
                     res, detail = PASS_V, "全て固定" + (f"（例外 {len(exc)} 件）" if exc else "")
         elif key == "b-auth":
-            if by is None:
-                res, detail = NOT_RUN_V, "前提の確認を実行していない"
-            else:
-                got = {n: by.get(n) for n in ("claude:auth", "github:auth")}
-                miss = [n for n, c in got.items() if c is None]
-                bad = [f"{n}：{c.detail}" for n, c in got.items() if c is not None and c.result != _doctor.PASS]
-                if bad:
-                    res, detail = FAIL_V, "；".join(bad)
-                elif miss:
-                    res, detail = MISSING_V, f"検査されていない：{'、'.join(miss)}（--offline など）"
-                else:
-                    res, detail = PASS_V, "Claude・GitHub とも認証済み"
+            # 役割・判定の利用者ごとに、その利用者の認証で見る（#128 の案 A、F の条件 3）。root の doctor の認証は使わない
+            res, detail = (live[key] if live is not None and key in live else (NOT_RUN_V, live_why))
         out.append({"item": key, "title": title, "result": res, "detail": detail})
     return out
 

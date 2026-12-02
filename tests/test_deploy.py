@@ -355,7 +355,7 @@ class SingleEntryTests(Base):
         rep = self.run_deploy(run_doctor=True, doctor_fn=self.fake_checks())
         v = {x["item"]: x for x in rep["verification"]}
         self.assertEqual(v["a-versions"]["result"], "FAIL")       # プロファイルは未固定
-        self.assertEqual(v["b-auth"]["result"], "PASS")
+        self.assertEqual(v["b-auth"]["result"], "NOT RUN")     # (b) は利用者ごとの確かめ（--system の 1 つの入口だけ。#128）
         local = os.path.join(self.tmp.name, "local.toml")
         with open(local, "w") as f:
             f.write('[dependencies]\nclaude_code = "9.9.9"\n'
@@ -373,7 +373,7 @@ class SingleEntryTests(Base):
     def test_auth_missing_when_offline(self):
         rep = self.run_deploy(run_doctor=True, doctor_fn=self.fake_checks(github=False))
         v = {x["item"]: x["result"] for x in rep["verification"]}
-        self.assertEqual(v["b-auth"], "MISSING")
+        self.assertEqual(v["b-auth"], "NOT RUN")      # (b) は root の認証を見ない：--prefix では流さない（#128）
         with self.assertRaises(dp.DeployError) as cm:       # 認証の FAIL は前提の確認の段で止まる
             self.run_deploy(run_doctor=True, doctor_fn=self.fake_checks(auth=dr.FAIL))
         self.assertEqual(cm.exception.step, "preflight")

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 import os
 import pwd
 import re
@@ -199,6 +200,43 @@ class Runner:
                                  self.popen)
         except _dispatch.LockMissing:
             raise RoleLockMissing(r) from None
+
+    def as_role_token(self, r: str, argv: list[str], cwd: str | None, timeout: float, token_path: str,
+                      extra_env: dict[str, str] | None = None):
+        """as_role と同じ鍵・時間の扱いで、GitHub のトークンを systemd に渡させて役割の利用者で動かす（#128）。"""
+        if self.locks is None:
+            raise RoleLockMissing("鍵の場所が分からない")
+        sr = systemd_run_path()
+        if sr is None:
+            raise FileNotFoundError("systemd-run")
+        home = self.home(r)
+        full = token_argv(f"arh-{r}", home, cwd, timeout, token_path, argv, extra_env, sr)
+        env = {"PATH": ADMIN_PATH, "LANG": "C.UTF-8"}
+        if r in self._held:
+            return run_group(full, "/", env, timeout + KILL_GRACE, self.popen)
+        try:
+            with _dispatch.try_lock(os.path.join(self.locks, f"role-{r}")) as got:
+                if not got:
+                    raise RoleBusy(r)
+                return run_group(full, "/", env, timeout + KILL_GRACE, self.popen)
+        except _dispatch.LockMissing:
+            raise RoleLockMissing(r) from None
+
+
+def systemd_run_path() -> str | None:
+    return shutil.which("systemd-run", path=ADMIN_PATH)
+
+
+def token_argv(user: str, home: str | None, cwd: str | None, timeout: float, token_path: str, argv: list[str],
+               extra_env: dict[str, str] | None = None, systemd_run: str = "systemd-run") -> list[str]:
+    """利用者の権限で、GitHub のトークンを systemd に渡させて動かす命令（#128 の案 A その 2）。トークンは
+    `-p EnvironmentFile=<root の所有の secrets のファイル>` で systemd（PID 1）が読む：この道具はファイルを開かない・
+    argv・出力に値を出さない。環境は空から（role_env と同じ形）、時間の上限は RuntimeMaxSec と呼び出し側の両方。"""
+    env = {"PATH": SYSTEM_PATH, "HOME": home or "/nonexistent", "USER": user, "LOGNAME": user,
+           "LANG": "C.UTF-8", "LC_ALL": "C.UTF-8", **(extra_env or {})}
+    return [systemd_run, "--quiet", "--wait", "--pipe", "--collect", f"--uid={user}", f"--gid={user}",
+            "-p", f"EnvironmentFile={token_path}", "-p", f"WorkingDirectory={cwd or home or '/'}",
+            "-p", f"RuntimeMaxSec={max(1, int(timeout))}", *[f"--setenv={k}={v}" for k, v in env.items()], "--", *argv]
 
 
 def _item(key: str, title: str, result: str, detail: str) -> dict[str, str]:
@@ -396,10 +434,68 @@ def check_reproduction(cfg: dict, runner: Runner, paths: Paths,
     return _passed("sha256 が一致" + why, doubt) if got == sec["expect_sha256"] else (FAIL, f"sha256 が違う（{got[:12]}…）{why}")
 
 
+def _slugs(cfg: dict, keys) -> list[str]:
+    out = []
+    for k in keys:
+        url = (cfg["repositories"].get(k) or {}).get("url", "")
+        if "github.com/" in url:
+            t = url.split("github.com/", 1)[1]
+            out.append(t[:-4] if t.endswith(".git") else t)
+    return sorted(set(out))
+
+
+def check_auth(cfg: dict, config_dir: str, runner: Runner, paths: Paths,
+               run_user: Callable[..., Any] | None = None) -> tuple[str, str]:
+    """(b)：役割・判定の利用者ごとに、その利用者の認証で 1 回ずつ確かめる（#128 の案 A）。
+    - GitHub：`<config>/secrets/github-<利用者>.env` の形（lstat だけ）と、systemd がそのファイルを渡す利用者の権限での
+      1 回の読み取り（判定：キューのリポジトリの Issue を 1 件、役割：取得するリポジトリの情報）。トークンは argv・出力に出さない。
+    - Claude：役割の利用者で `claude auth status`（loggedIn）。
+    出すのは利用者のキーと確かめの種類だけ。root の認証は見ない。"""
+    roles = sorted(cfg["roles"])
+    qkeys = {q["repo"] for r in roles for q in cfg["roles"][r].get("queue", [])}
+    ckeys = [k for k, v in cfg["repositories"].items() if v.get("clone")]
+    bad: list[str] = []
+    run_user = run_user or (lambda user, argv, tok: run_group(
+        token_argv(user, None, "/", 60, tok, argv, None, systemd_run_path() or "systemd-run"), "/",
+        {"PATH": ADMIN_PATH, "LANG": "C.UTF-8"}, 60 + KILL_GRACE, runner.popen))
+
+    def gh_ok(user: str, r: str | None, argv: list[str]) -> bool:
+        tok = os.path.join(config_dir, "secrets", f"github-{user}.env")
+        why = _dispatch.token_file_problem(tok)
+        if why is not None:
+            bad.append(f"{user}：GitHub（{why}）")
+            return False
+        try:
+            p = (runner.as_role_token(r, argv, None, 60, tok) if r is not None else run_user(user, argv, tok))
+        except (RoleBusy, RoleLockMissing, OSError, subprocess.TimeoutExpired):
+            bad.append(f"{user}：GitHub（読み取りを動かせない）")
+            return False
+        if p.returncode != 0:
+            bad.append(f"{user}：GitHub（読み取りの終了 {p.returncode}）")
+            return False
+        return True
+    for slug in _slugs(cfg, qkeys):
+        gh_ok("arh-orch", None, ["gh", "api", f"repos/{slug}/issues?per_page=1", "--jq", "length"])
+    for r in roles:
+        for slug in _slugs(cfg, ckeys):
+            gh_ok(f"arh-{r}", r, ["gh", "api", f"repos/{slug}", "--jq", ".private"])
+        try:
+            p = runner.as_role(r, ["claude", "auth", "status"], None, 60)
+            d = json.loads(p.stdout or "null") if p.returncode == 0 else None
+            if not (isinstance(d, dict) and d.get("loggedIn") is True):
+                bad.append(f"arh-{r}：Claude（ログインしていない・読めない）")
+        except (RoleBusy, RoleLockMissing, OSError, subprocess.TimeoutExpired, ValueError):
+            bad.append(f"arh-{r}：Claude（確かめを動かせない）")
+    if bad:
+        return FAIL, "；".join(bad)
+    return PASS, f"利用者ごとに認証済み（判定と役割 {len(roles)} つ。Claude・GitHub）"
+
+
 def run_def(cfg: dict, config_dir: str, locks_dir: str | None = None, runner: Runner | None = None,
             paths: Paths | None = None, out_dir_fn: Callable[[str], str] = out_dir_for) -> dict[str, tuple[str, str]]:
     """(d)(e)(f) の結果（項目のキー → (結果, 詳細)）。deploy の verify_items が使う。locks_dir は <state>/locks。"""
     runner, paths = runner or Runner(locks=locks_dir), paths or Paths()
-    return {"d-models": check_models(cfg, config_dir, runner, paths),
+    return {"b-auth": check_auth(cfg, config_dir, runner, paths),
+            "d-models": check_models(cfg, config_dir, runner, paths),
             "e-research-tests": check_research_tests(cfg, runner, paths),
             "f-reproduction": check_reproduction(cfg, runner, paths, out_dir_fn)}

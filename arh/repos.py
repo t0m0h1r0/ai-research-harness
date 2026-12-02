@@ -23,6 +23,8 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from . import admin as _admin
+from . import dispatch as _dispatch
 from . import verify as _verify
 
 from .config import NOREPLY_EMAIL as AUTHOR_EMAIL  # noqa: E402
@@ -70,8 +72,23 @@ def _hold(runner, r: str):
         raise StageError(f"{r}：役割の鍵が無い") from None
 
 
-def _role(runner, r: str, argv: list[str], cwd: str | None, timeout: float, what: str):
+def _slug(url: str) -> str:
+    """https://github.com/<owner>/<repo>(.git) の <owner>/<repo>（資格情報の手伝いが返してよいパス）。"""
+    tail = url.split("github.com/", 1)[1] if "github.com/" in url else ""
+    return tail[:-4] if tail.endswith(".git") else tail
+
+
+def clone_argv(url: str, branch: str, dest: str, tool: str) -> list[str]:
+    """取得の命令。git の資格情報は arh git-credential だけ（既定の手伝いを空にしてから足す。パスで限る：C）。"""
+    return ["git", "-c", "credential.helper=", "-c", f"credential.helper=!python3 -I {tool}/bin/arh git-credential",
+            "-c", "credential.useHttpPath=true", "clone", "--quiet", "--branch", branch, url, dest]
+
+
+def _role(runner, r: str, argv: list[str], cwd: str | None, timeout: float, what: str,
+          token_path: str | None = None, extra_env: dict | None = None):
     try:
+        if token_path is not None:      # GitHub のトークンを systemd に渡させる（#128。道具はファイルを読まない）
+            return runner.as_role_token(r, argv, cwd, timeout, token_path, extra_env)
         return runner.as_role(r, argv, cwd, timeout)
     except _verify.RoleBusy:
         raise StageError(f"{r}：役割が動いている（役割の鍵が使用中。動いている役割の場所を変えない）") from None
@@ -152,8 +169,18 @@ def _repos_role(cfg, root, runner, dry, r, keys, hook_src, author, rep) -> None:
                 rep["actions"].append(f"{r}/{key}：取得する{pin}")
                 continue
             tmp = os.path.join(wd, f".{key}.tmp-{os.urandom(6).hex()}")
-            p = _role(runner, r, ["git", "clone", "--quiet", "--branch", branch, url, tmp], wd, CLONE_TIMEOUT,
-                      "git clone")
+            # GitHub のトークン（#128）：役割の secrets のファイルがあれば、形を確かめて systemd に渡させる（非公開の
+            # リポジトリ）。無ければ前のまま（公開のリポジトリは認証なしで取れる。非公開なら取得の失敗で止まる）
+            tok = _under(root, _admin.token_file(cfg, f"arh-{r}"))
+            if os.path.lexists(tok):
+                why = _dispatch.token_file_problem(tok)
+                if why is not None:
+                    raise StageError(f"{r}/{key}：{why}（取得しない）")
+                p = _role(runner, r, clone_argv(url, branch, tmp, _admin.TOOL), wd, CLONE_TIMEOUT, "git clone",
+                          tok, {"ARH_GIT_CRED_PATHS": _slug(url)})
+            else:
+                p = _role(runner, r, ["git", "clone", "--quiet", "--branch", branch, url, tmp], wd, CLONE_TIMEOUT,
+                          "git clone")
             if p.returncode != 0:
                 raise StageError(f"{r}/{key}：取得に失敗（終了 {p.returncode}。認証か通信。一時の名前は消さずに残す）")
             if rev:
