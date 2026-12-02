@@ -127,6 +127,17 @@ class ProbeControlTests(unittest.TestCase):
             bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", ProbeRunner(fixed=127, own=False))
             self.assertTrue(any("探りの終了 127" in b for b in bad))
 
+    def test_runner_error_on_a_cannot_probe_is_reported(self):
+        # 「できない」の探りで runner が例外・時間切れ（rc が無い）なら、「できない」と読まずに問題にする（E の軽微）
+        class Raising(ProbeRunner):
+            def as_role(self, r, argv, cwd, timeout):
+                if argv[2].endswith(f"/{r}"):
+                    return subprocess.CompletedProcess(argv, 0, "", "")      # 対照は通す
+                raise subprocess.TimeoutExpired(argv, timeout)
+        with mock.patch("os.path.lexists", lambda path: True):
+            bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", Raising())
+        self.assertIn("arh-a：探りを動かせない", bad)
+
     def test_missing_target_is_reported(self):
         with mock.patch("os.path.lexists", lambda path: not path.endswith("github-arh-orch.env")):
             bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", ProbeRunner())
