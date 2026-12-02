@@ -117,19 +117,41 @@ class RecordStartTokenTests(unittest.TestCase):
         return "\n".join(out)
 
     def test_good_token_file_starts_and_no_value_is_written(self):
-        rec = dp.record_start(self.paths, "a", "inv1", 2000.0, token_path=self.tok, anomaly_role="f")
+        rec = dp.record_start(self.paths, "a", "inv1", 2000.0, token_path=self.tok, anomaly_role="f",
+                              env={"GH_TOKEN": MARK})
         self.assertEqual(rec["status"], "running")
         self.assertNotIn(MARK, self.files_text())
 
     def test_token_not_in_environment_refuses(self):
         # ファイルの形は正しいが、systemd が GH_TOKEN を環境に入れなかった（中身の行の形が違う）：止めて記録（C の要修正）
-        for env in ({}, {"GH_TOKEN": ""}, {"OTHER": "x"}):
+        for env in ({}, {"GH_TOKEN": ""}, {"GH_TOKEN": " \t "}, {"OTHER": "x"}):   # 空白だけも（E の軽微）
             with self.subTest(env=env):
                 with self.assertRaises(dp.RecordError) as cm:
                     dp.record_start(self.paths, "a", "inv1", 2000.0, token_path=self.tok, anomaly_role="f", env=env)
                 self.assertIn("環境に入らなかった", str(cm.exception))
         rec = dp.record_start(self.paths, "a", "inv2", 2000.0, token_path=self.tok, env={"GH_TOKEN": MARK})
         self.assertEqual(rec["status"], "running")
+        self.assertNotIn(MARK, self.files_text())
+
+    def test_default_env_is_the_real_one(self):
+        # env を渡さない呼び出しでも、本物の環境で確かめる（黙って飛ばさない：E の重要）
+        with mock.patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(dp.RecordError):
+                dp.record_start(self.paths, "a", "inv1", 2000.0, token_path=self.tok)
+
+    def test_cli_role_record_start_refuses_without_token_in_environment(self):
+        # 本番の呼び出し点（role-record start の CLI）が環境を渡していることを守る（E の重要）
+        from arh import __main__ as m
+        args = ["role-record", "start", "a", "--profile", PROFILE, "--state", self.paths.state]
+        env = {k: v for k, v in os.environ.items() if k != "GH_TOKEN"}
+        env["INVOCATION_ID"] = "0123abcd"
+        with mock.patch.dict(os.environ, env, clear=True), mock.patch("arh.admin.token_file", lambda c, u: self.tok), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(m.main(args), 1)
+        self.assertIn("環境に入らなかった", err.getvalue())
+        with mock.patch.dict(os.environ, {**env, "GH_TOKEN": MARK}, clear=True), \
+                mock.patch("arh.admin.token_file", lambda c, u: self.tok):
+            self.assertEqual(m.main(args), 0)
         self.assertNotIn(MARK, self.files_text())
 
     def test_bad_token_file_refuses_and_records_reason(self):

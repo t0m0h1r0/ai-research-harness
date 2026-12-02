@@ -601,7 +601,7 @@ def token_file_problem(path: str) -> str | None:
 
 def record_start(paths: Paths, r: str, invocation: str, now: float,
                  ttl: float = PENDING_CYCLES * 300.0, token_path: str | None = None,
-                 anomaly_role: str | None = None, env: dict | None = None) -> dict[str, Any]:
+                 anomaly_role: str | None = None, env: Any = None) -> dict[str, Any]:
     """起動の前（unit の ExecStartPre=+）。判定の渡した理由を取り込み、記録を「実行中」にする。
     記録が無い・壊れている・保留がある・GitHub のトークンのファイル（token_path）の形が違う場合は書かずに RecordError
     （unit は起動しない）。トークンの形の違いは、理由を知らせ（notifications.jsonl）にも残す（#128。黙って進まない）。"""
@@ -611,7 +611,8 @@ def record_start(paths: Paths, r: str, invocation: str, now: float,
         why = token_file_problem(token_path)
         # systemd の EnvironmentFile は、読めない行を黙って無視する：ファイルの形が正しくても、GH_TOKEN が環境に
         # 入ったかを、開始の段（EnvironmentFile は ExecStartPre=+ にも渡る）で見る（C の PR #133 の要修正）。値は見ない
-        if why is None and env is not None and not (env.get("GH_TOKEN") or "").strip():
+        env = os.environ if env is None else env           # 既定は本物の環境（None で確かめを飛ばさない：E の重要）
+        if why is None and not (env.get("GH_TOKEN") or "").strip():
             why = "GitHub のトークンが環境に入らなかった（ファイルの中身の形が GH_TOKEN=… でない見込み）"
         if why is not None:
             notify(paths, [{"kind": "github-token-file", "role": r, "detail": why, "notify": anomaly_role}], now)
