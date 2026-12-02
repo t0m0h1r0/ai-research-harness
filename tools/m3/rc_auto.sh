@@ -32,7 +32,10 @@ RUN=${2:-}
 if [[ "$RUN" =~ ^r[0-9]{1,3}$ ]]; then FIX_RC=arh-rc-test-$RUN.service; FIX_AUTO=arh-m3-auto-$RUN.service
 else FIX_RC=arh-rc-test.service; FIX_AUTO=arh-m3-auto.service; fi
 HERE=$(cd "$(dirname "$0")" && pwd)
-SID_RE='session_[A-Za-z0-9]{12,}'              # Remote Control の出力の URL の中の識別（準備の操作 1 の出力で確かめる）
+# Remote Control の出力の URL の中の**環境の識別**（#107 の段 2：CLI 2.1.332 は起動の時にセッションの識別を出さず、
+# `https://claude.ai/code?environment=env_…` だけを出す。F の判断〔案 1〕で、(b) を環境の識別で読む）。前の版のセッションの
+# 識別（session_…）は数えない。観測の鍵の名（*_sessions・no-session）は前の版のまま（中身は環境の識別）
+SID_RE='env_[A-Za-z0-9]{12,}'
 
 now() { date -u +%s; }
 log() { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$LOG"; }
