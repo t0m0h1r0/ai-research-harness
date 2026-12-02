@@ -67,6 +67,13 @@ repo = "research"
 argv = ["python", "-m", "unittest", "discover", "-s", "tests"]
 timeout = "5min"
 
+[verification.models]
+# (d) 役割ごとのモデルの一致：短い起動で応答のモデルを設定と照らす（#128 の S2d：無いと NOT RUN で開始しない）。
+# 試験の 2 つの役割だけ（Claude の短い起動が 2 回）
+prompt = "OK とだけ答えてください。"
+timeout = "2min"
+roles = ["a", "f"]
+
 [verification.reproduction]
 role = "a"
 repo = "research"

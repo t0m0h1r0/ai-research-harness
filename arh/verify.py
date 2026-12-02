@@ -363,6 +363,10 @@ def _run_in_clone(cfg: dict, sec: dict, runner: Runner, paths: Paths, extra: dic
         doubt = None
     argv = [py if a == "python" else a for a in sec["argv"]]
     argv = [a.replace("{out}", extra["out"]) if extra else a for a in argv]
+    # 確かめる側がクローンを変えない（GIT_RO と同じ考え）：Python のバイトコードの __pycache__ を書かせない。
+    # (e) の試験が作った __pycache__ が、次の (f) の清潔さの確かめで「未コミットの変更」と読まれ、(f) が MISSING に
+    # なった（#128 の S2d：研究のリポジトリに .gitignore が無い）。研究のリポジトリの .gitignore に頼らない
+    argv = ["env", "PYTHONDONTWRITEBYTECODE=1", *argv]
     try:
         return runner.as_role(r, argv, clone, seconds(sec["timeout"])), f"（{r} の {repo}：{ver}）", doubt
     except RoleBusy:

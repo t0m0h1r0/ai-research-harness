@@ -428,7 +428,9 @@ class ResearchTests(Base):
         self.assertEqual(res, vf.PASS)
         self.assertIn("cdcdcdcdcdcd", detail)                         # 確かめた版の SHA を結果に付ける
         c = fr.calls[0]
-        self.assertEqual((c["role"], c["cwd"], c["argv"][0], c["timeout"]), ("e", self.clone, self.py, 1200))
+        self.assertEqual((c["role"], c["cwd"], c["argv"][2], c["timeout"]), ("e", self.clone, self.py, 1200))
+        # 確かめる側がクローンを変えない：バイトコードを書かせない（#128 の S2d：(e) の __pycache__ で (f) が MISSING）
+        self.assertEqual(c["argv"][:2], ["env", "PYTHONDONTWRITEBYTECODE=1"])
 
     def test_fail_timeout_and_not_run(self):
         self.assertEqual(vf.check_research_tests(self.cfg, FakeRunner(lambda *a: done(1)), self.paths)[0], vf.FAIL)
@@ -595,6 +597,8 @@ class ReproductionTests(Base):
         fr = FakeRunner(self.writer(self.data))
         self.assertEqual(vf.check_reproduction(self.cfg, fr, self.paths, self.outdir)[0], vf.PASS)
         self.assertNotIn("{out}", " ".join(fr.calls[0]["argv"]))
+        run = [c for c in fr.calls if "--out" in c["argv"]][0]
+        self.assertEqual(run["argv"][:2], ["env", "PYTHONDONTWRITEBYTECODE=1"])   # (f) もバイトコードを書かせない（#128 の S2d）
         self.cfg["verification"]["reproduction"]["expect_sha256"] = "0" * 64    # 参照の値を変えると FAIL（R-DEP-9）
         self.assertEqual(vf.check_reproduction(self.cfg, fr, self.paths, self.outdir)[0], vf.FAIL)
 
