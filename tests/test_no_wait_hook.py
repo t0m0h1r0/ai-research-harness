@@ -143,6 +143,30 @@ class DecideTests(unittest.TestCase):
             self.assertIsNone(self.dec("python3 -m unittest discover -s tests", now=1000.0 + i))
             self.assertIsNone(self.dec("git push origin b", now=1000.0 + i))
 
+    def test_monitor_calls_are_not_stopped(self):
+        # E の harness #65 7355242347：Monitor の until の待ち（正しい待ち方）を止めていた。G が再現：Monitor の命令は
+        # この hook に届く。Monitor の入力（command・description・timeout_ms、または ws）は止めない
+        cmd = "until [ -f /tmp/done ]; do sleep 10; done; echo ready"
+        for payload in ({"tool_name": "Bash", "tool_input": {"command": cmd, "description": "d", "timeout_ms": 300000}},
+                        {"tool_name": "Monitor", "tool_input": {"command": cmd, "description": "d", "timeout_ms": 300000}},
+                        {"tool_name": "Monitor", "tool_input": {"ws": {"url": "wss://x"}, "description": "d", "timeout_ms": 1000}}):
+            with self.subTest(payload=payload):
+                self.assertIsNone(nw.decide({**payload, "session_id": "m"}, now=1.0, state_dir=self.tmp.name))
+        # Bash の同じ命令（timeout は ms でも鍵の名が違う）は止める
+        out = nw.decide({"tool_name": "Bash", "tool_input": {"command": cmd, "timeout": 120000}, "session_id": "m"},
+                        now=1.0, state_dir=self.tmp.name)
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_key_names_are_logged_without_values(self):
+        for i in range(nw.KEYLOG_MAX + 3):
+            nw.decide({"tool_name": "Bash", "tool_input": {"command": "echo secret-value-x", "timeout_ms": 5},
+                       "session_id": "s/9"}, now=1.0 + i, state_dir=self.tmp.name)
+        path = os.path.join(self.tmp.name, "keys-s_9.json")
+        rows = json.load(open(path))
+        self.assertEqual(len(rows), nw.KEYLOG_MAX)                              # 最初の数回だけ
+        self.assertEqual(rows[0], {"tool_name": "Bash", "keys": ["command", "timeout_ms"]})
+        self.assertNotIn("secret-value-x", open(path).read())                 # 値は書かない
+
     def test_hook_as_a_process(self):
         env = {**os.environ, "ARH_NOWAIT_STATE": self.tmp.name}
         p = subprocess.run([sys.executable, "-I", HOOK], input=json.dumps(
