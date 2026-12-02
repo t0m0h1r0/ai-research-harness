@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """merge の前の機械の確かめ（研究のリポジトリ #180 の F 7347809305 の 3 の、基盤の側）。
 
-    python3 tools/ops/check_merge_ready.py <PR 番号> [--repo owner/name]
+    python3 tools/ops/check_merge_ready.py <PR 番号> [--repo owner/name] [--merge]
 
 次の全てを満たす時だけ終了 0（merge してよい）。どれかが違えば終了 1 で、理由を出す（merge しない）：
 - PR が開いていて、base が main。
@@ -15,7 +15,8 @@
   書式（F の #137 7348018349）：C・E は 1 行目に `判定：OK` か `判定：要修正` と head の 7 字を書く。
   研究のリポジトリの tools/ops/merge_check.py（#501）と同じ規則（コードは写さない。規則を同じにする）。
   レビューを頼んだ後の push は、OK の取り直しが要る。
-読み取りだけ（gh api の読み）。merge はしない。
+既定は読み取りだけ（gh api の読み）。確かめた head の完全な SHA を出す。`--merge` の時だけ、全てを満たせば、
+確かめた完全な SHA を取り直さずに `gh pr merge --match-head-commit` に渡す（確かめの後の push は GitHub が拒む）。
 """
 
 from __future__ import annotations
@@ -93,23 +94,38 @@ def _gh(path: str) -> object:
     return json.loads(p.stdout)                 # gh の --paginate は 1 つの配列にして出す（E の軽微 1：手でつながない）
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], gh=None, run=None) -> int:
+    gh, run = gh or _gh, run or subprocess.run
     if not argv or not argv[0].isdigit():
-        print("使い方：check_merge_ready.py <PR 番号> [--repo owner/name]", file=sys.stderr)
+        print("使い方：check_merge_ready.py <PR 番号> [--repo owner/name] [--merge]", file=sys.stderr)
         return 2
     n = argv[0]
     repo = argv[argv.index("--repo") + 1] if "--repo" in argv else "t0m0h1r0/ai-research-harness"
     try:
-        pr = _gh(f"repos/{repo}/pulls/{n}")
-        comments = _gh(f"repos/{repo}/issues/{n}/comments?per_page=100")
+        pr = gh(f"repos/{repo}/pulls/{n}")
+        comments = gh(f"repos/{repo}/issues/{n}/comments?per_page=100")
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
         print(f"PR {n}：確かめられない（{e}）。merge しない")
         return 1
     ok, lines = judge(pr, comments)
+    sha = (pr.get("head") or {}).get("sha") or ""
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        ok = False
+        lines.append("head の完全な SHA が読めない")
     for l in lines:
         print(f"PR {n}：{l}")
+    print(f"PR {n}：確かめた head（完全な SHA）：{sha}")
     print(f"PR {n}：{'merge してよい' if ok else 'merge しない'}")
-    return 0 if ok else 1
+    if not ok or "--merge" not in argv:
+        return 0 if ok else 1
+    # 確かめた完全な SHA を、取り直さずにそのまま渡す（F 7348321067 の (a)）。確かめの後に push があれば GitHub が拒む
+    p = run(["gh", "pr", "merge", n, "--repo", repo, "--merge", "--match-head-commit", sha],
+            capture_output=True, text=True, timeout=120)
+    if p.returncode != 0:
+        print(f"PR {n}：merge が拒まれた（終了 {p.returncode}）：{(p.stderr or '').strip()[:300]}")
+        return 1
+    print(f"PR {n}：{sha} を merge した")
+    return 0
 
 
 if __name__ == "__main__":

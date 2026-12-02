@@ -128,5 +128,61 @@ class CheckMergeReadyTests(unittest.TestCase):
             self.assertTrue(cmr.judge(pr(), [c("C", "635dcff：**判定：OK**", "t1", assoc=a), GOOD[1]])[0])
 
 
+
+class MainMergeTests(unittest.TestCase):
+    """--merge：確かめた完全な SHA を取り直さずに --match-head-commit に渡す（F 7348321067 の (a)）。gh は偽物。"""
+
+    def gh(self, heads):
+        it = iter(heads)
+
+        def fake(path):
+            self.reads.append(path)
+            if "/pulls/" in path:
+                return pr(head=next(it))
+            return GOOD
+        return fake
+
+    def run_main(self, argv, heads=(HEAD,), rc=0):
+        import contextlib
+        import io
+        import subprocess
+        self.reads, self.calls = [], []
+
+        def run(a, **kw):
+            self.calls.append(a)
+            return subprocess.CompletedProcess(a, rc, "", "head changed" if rc else "")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cmr.main(argv, gh=self.gh(list(heads)), run=run)
+        return code, out.getvalue()
+
+    def test_merge_passes_the_checked_full_sha_once(self):
+        code, out = self.run_main(["136", "--merge"], heads=(HEAD, OLD))   # 2 回目の読みがあれば OLD を返す
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.calls), 1)
+        a = self.calls[0]
+        self.assertEqual(a[a.index("--match-head-commit") + 1], HEAD)        # 40 字のまま（7 字に縮めない）
+        self.assertEqual(len([r for r in self.reads if "/pulls/" in r]), 1)  # head を取り直さない
+        self.assertIn(HEAD, out)
+
+    def test_no_merge_without_flag_or_when_refused(self):
+        code, out = self.run_main(["136"])
+        self.assertEqual((code, self.calls), (0, []))
+        self.assertIn(f"確かめた head（完全な SHA）：{HEAD}", out)
+        code, _ = self.run_main(["136", "--merge"], heads=("9f00aa1" + "c" * 33,))   # OK が古い head
+        self.assertEqual((code, self.calls), (1, []))
+
+    def test_rejected_merge_is_failure(self):
+        code, out = self.run_main(["136", "--merge"], rc=1)                    # 確かめの後の push（GitHub が拒む）
+        self.assertEqual(code, 1)
+        self.assertIn("merge が拒まれた", out)
+
+    def test_short_or_missing_sha_refuses(self):
+        for h in ("635dcff", ""):
+            with self.subTest(head=h):
+                code, _ = self.run_main(["136", "--merge"], heads=(h,))
+                self.assertEqual((code, self.calls), (1, []))
+
+
 if __name__ == "__main__":
     unittest.main()
