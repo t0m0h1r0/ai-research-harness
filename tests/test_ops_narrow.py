@@ -34,7 +34,8 @@ class GhViewTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.seen = os.path.join(self.tmp.name, "seen.json")
-        long_body = "【E 品質保証】head x：判定：要修正\n" + ("説明の文。" * 300) + "\n=== K1 ABORT step=token-file ===\n" + "後の文。" * 50
+        long_body = ("【E 品質保証】head x：判定：要修正\n本文の頭の印。" + ("説明の文。" * 300) + "\n=== K1 ABORT step=token-file ===\n"
+                     + "重要 2 は要修正のまま\n" + "後の文。" * 50)
         self.comments = [com(1, "【C 監修】最初"), com(2, long_body), com(3, "【G 基盤開発】直した", updated="2026-12-02T11:00:00Z")]
 
     def api(self, path):
@@ -57,6 +58,8 @@ class GhViewTests(unittest.TestCase):
         self.assertIn("コメント：3 件", out)
         self.assertIn("（切り詰めた：全文", out)
         self.assertIn("！=== K1 ABORT step=token-file ===", out)          # 切り詰めの外の失敗の行も落とさない
+        self.assertIn("！重要 2 は要修正のまま", out)                        # 要修正の語の行も（E の #141）
+        self.assertIn("本文の頭の印。", out)                                # 1 行目の後の本文の頭を出す（E の #141）
         self.assertNotIn("後の文。後の文。", out)
         self.assertIn("編集あり", out)
         self.assertLess(len(out), 1500)
@@ -70,6 +73,22 @@ class GhViewTests(unittest.TestCase):
         self.assertNotIn("最初", out)
         _, out = self.run_gv("--all")
         self.assertIn("最初", out)
+
+    def test_edit_of_an_older_comment_is_shown_again(self):
+        # 前回より前のコメントが、その後に編集された時も出す（E の #141 の軽微）
+        self.run_gv()
+        self.comments[0] = com(1, "【C 監修】最初（判定を直した）", updated="2026-12-02T12:00:00Z")
+        _, out = self.run_gv()
+        self.assertIn("前回の後のコメント：1 件（全 3 件）", out)
+        self.assertIn("判定を直した", out)
+        _, out = self.run_gv()
+        self.assertIn("前回の後のコメント：0 件", out)
+
+    def test_old_seen_format_is_read(self):
+        with open(self.seen, "w") as f:
+            json.dump({"o/r#7": 2}, f)
+        _, out = self.run_gv()
+        self.assertIn("前回の後のコメント：1 件（全 3 件）", out)
 
     def test_full_writes_everything_and_file_has_all(self):
         _, out = self.run_gv("--full")

@@ -60,22 +60,29 @@ def comment_text(c: dict, maxlen: int, full: bool) -> list[str]:
     return out
 
 
-def view(n: int, repo: str, comments: list[dict], issue: dict, pr: dict | None, seen_id: int | None,
-         show_all: bool, maxlen: int, full: bool) -> tuple[list[str], int | None]:
+def view(n: int, repo: str, comments: list[dict], issue: dict, pr: dict | None, seen: dict | None,
+         show_all: bool, maxlen: int, full: bool) -> tuple[list[str], dict | None]:
+    """seen：前回の {"id": 最後のコメントの id, "updated": 最も新しい更新の時刻}。前回より前のコメントでも、
+    その後に編集された物は出す（E の #141 の軽微）。"""
+    seen_id = (seen or {}).get("id")
+    seen_up = (seen or {}).get("updated")                    # 古い形には無い：その時は編集で選ばない
     labels = ",".join(l["name"] for l in issue.get("labels", []))
     lines = [f"#{n} {issue.get('title', '')}", f"状態={issue.get('state')} ラベル={labels or '（なし）'}"]
     if pr is not None:
         lines.append(f"PR：head={pr['head']['sha']} base={pr['base']['ref']} マージ済み={bool(pr.get('merged_at'))} "
                      f"mergeable={pr.get('mergeable_state') or pr.get('mergeable')}")
-    new = [c for c in comments if show_all or seen_id is None or c["id"] > seen_id]
+    new = [c for c in comments if show_all or seen_id is None or c["id"] > seen_id
+           or (seen_up is not None and (c.get("updated_at") or "") > seen_up)]
     if seen_id is not None and not show_all:
         lines.append(f"前回の後のコメント：{len(new)} 件（全 {len(comments)} 件）")
     else:
         lines.append(f"コメント：{len(new)} 件")
     for c in new:
         lines += comment_text(c, maxlen, full)
-    last = max((c["id"] for c in comments), default=seen_id)
-    return lines, last
+    if not comments:
+        return lines, seen
+    return lines, {"id": max(c["id"] for c in comments),
+                   "updated": max(c.get("updated_at") or c.get("created_at") or "" for c in comments)}
 
 
 def load_seen(path: str) -> dict:
@@ -121,7 +128,10 @@ def main(argv: list[str], api=None) -> int:
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
         print(f"読めない（{e}）")
         return 1
-    lines, last = view(n, repo, comments, issue, pr, seen.get(key), show_all, maxlen, full)
+    prev = seen.get(key)
+    if isinstance(prev, int):                                  # 古い形（id だけ）
+        prev = {"id": prev}
+    lines, last = view(n, repo, comments, issue, pr, prev, show_all, maxlen, full)
     d = out_dir or tempfile.mkdtemp(prefix="arh-ghview-")
     os.makedirs(d, exist_ok=True)
     fp = os.path.join(d, f"{repo.replace('/', '_')}_{n}.json")
