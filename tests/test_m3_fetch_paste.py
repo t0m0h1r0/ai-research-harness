@@ -53,7 +53,7 @@ class FetchPasteTest(unittest.TestCase):
         with open(PASTE) as f:
             lines = [l for l in f.read().splitlines() if l and not l.startswith("#")]
         subs = {"T=/opt/arh-m3-tool-r3": f"T={self.T}",
-                "S=c36b1c76901e759cbbbfc52e9e84efe131fc9669": f"S={sha or self.sha}",
+                "S=a8e41170e025a5d4968cf0d8e80cff62163af1c5": f"S={sha or self.sha}",
                 "U=https://github.com/t0m0h1r0/ai-research-harness.git": f"U={url or self.src}"}
         for k in subs:
             self.assertEqual(lines.count(k), 1, k)                     # 置き換えるのは、この 3 行だけ
