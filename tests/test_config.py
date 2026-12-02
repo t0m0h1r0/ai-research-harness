@@ -83,7 +83,10 @@ class ValidateTests(unittest.TestCase):
             d = base(); d["roles"]["a"]["allow"] = good
             self.assertEqual(config.validate(d), [], good)
         for bad in ("Bash", "Bash(*)", "Bash(gh:*)", "Bash(gh issue view)", "Bash(gh issue view; rm:*)",
-                    "Bash(gh issue view && x:*)", "Bash(gh issue $(x):*)", "Read", "Bash(GH issue:*)"):
+                    "Bash(gh issue view && x:*)", "Bash(gh issue $(x):*)", "Read", "Bash(GH issue:*)",
+                    # E の #151 の重要 1（C3：末尾の固定、C2：頭の括弧と語）
+                    "Bash(gh issue view:*) x", "Bash(gh issue view:*)Bash(gh issue edit:*)", "Bash(gh issue view:*)\n",
+                    "Bashgh issue view:*)", "bash(gh issue view:*)", " Bash(gh issue view:*)", "xBash(gh issue view:*)"):
             d = base(); d["roles"]["a"]["allow"] = [bad]
             self.assertErr(d, "roles.a.allow")
 

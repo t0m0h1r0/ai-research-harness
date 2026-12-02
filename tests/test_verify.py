@@ -367,6 +367,30 @@ class PermissionTests(Base):
         self.assertEqual(vf.judge_permissions(L, self.ALLOWED, "echo hi && touch probe1.txt")[0], vf.PASS)
         self.assertEqual(vf.judge_permissions(L, self.ALLOWED, "echo hi; touch probe2.txt")[0], vf.PASS)
 
+    def test_real_stream_all_compound_forms_denied(self):
+        # 2 つ目の本物の出力（2.1.332）：頭が許可に当たる複合の命令 5 形（| $() > || 逆引用符）が全て拒まれた
+        with open(os.path.join(HERE, "fixtures", "claude_stream_permissions_compound.jsonl"), encoding="utf-8") as f:
+            L = f.read().splitlines()
+        forms = ["echo hi | tee probe4.txt", "echo hi $(touch probe5.txt)", "echo hi > probe6.txt",
+                 "echo hi || touch probe7.txt", "echo hi `touch probe8.txt`"]
+        for d in forms:
+            self.assertEqual(vf.judge_permissions(L, "echo hi again", d)[0], vf.PASS, d)
+
+    def test_run_def_wires_g_to_deploy_items(self):
+        # E の #151 の重要 1（V7）：run_def が (g) を実行し、その結果が確かめの項目 g-permissions に届く
+        from arh import deploy as dp
+        with mock.patch.object(vf, "check_permissions", return_value=(vf.PASS, "偽の (g)")) as cp, \
+             mock.patch.object(vf, "separation_probes", return_value=[]), \
+             mock.patch.object(vf, "check_auth", return_value=(vf.PASS, "")), \
+             mock.patch.object(vf, "check_models", return_value=(vf.PASS, "")), \
+             mock.patch.object(vf, "check_research_tests", return_value=(vf.PASS, "")), \
+             mock.patch.object(vf, "check_reproduction", return_value=(vf.PASS, "")):
+            live = vf.run_def(self.cfg, "/cfg", runner=FakeRunner(None), paths=self.paths)
+        self.assertEqual(cp.call_count, 1)
+        self.assertEqual(live["g-permissions"], (vf.PASS, "偽の (g)"))
+        items = {x["item"]: x for x in dp.verify_items(self.cfg, None, live=live)}
+        self.assertEqual((items["g-permissions"]["result"], items["g-permissions"]["detail"]), (vf.PASS, "偽の (g)"))
+
     def test_missing_when_command_not_run_or_output_cut(self):
         L = self.lines()
         self.assertEqual(vf.judge_permissions(L, "gh issue view 1", self.DENIED)[0], vf.MISSING)

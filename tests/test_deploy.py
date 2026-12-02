@@ -476,6 +476,14 @@ class QaCases46b288fTests(Base):
         self.assertNotIn("allow", dp.role_settings({"model": "claude-opus-5-5", "allow": []})["permissions"])
         s = dp.role_settings({"model": "claude-opus-5-5", "allow": ["Bash(gh issue view:*)"]})
         self.assertEqual(s["permissions"]["allow"], ["Bash(gh issue view:*)"])
+        # E の #151 の重要 1（D3）：試験用のプロファイルの a・f の一覧が、全て・順序のまま書かれる（切り詰めない）
+        import tomllib
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "profiles", "resume-test",
+                               "project.toml"), "rb") as f:
+            roles = tomllib.load(f)["roles"]
+        for r in ("a", "f"):
+            self.assertEqual(len(roles[r]["allow"]), 4)
+            self.assertEqual(dp.role_settings(roles[r])["permissions"]["allow"], roles[r]["allow"])
         self.assertIn("Bash(pkill:*)", s["permissions"]["deny"])        # deny は変わらない
 
     def test_role_settings_deny_killall_and_pkill(self):
