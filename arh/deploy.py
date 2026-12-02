@@ -151,11 +151,12 @@ def under(prefix: str, abs_path: str) -> str:
 
 def role_settings(role: dict) -> dict[str, Any]:
     """役割の Claude Code の設定（--settings で渡す）。代替のモデルは入れない（R-ORC-7）。
-    許可の一覧（allow）と推論の設定（--effort）は、役割の起動（M2）で渡す。ここは文書にある鍵（model・permissions）だけ。"""
-    return {
-        "model": role["model"],
-        "permissions": {"deny": DENY_BASH + DENY_LAUNCH_TOOLS + DENY_SKILLS},
-    }
+    許可の一覧（allow）はプロファイルの役割の allow から書く（#128 S3d。前の版の「起動で渡す」は作られていなかった）。
+    推論の設定（--effort）は役割の起動で渡す。ここは文書にある鍵（model・permissions）だけ。"""
+    perms: dict[str, Any] = {"deny": DENY_BASH + DENY_LAUNCH_TOOLS + DENY_SKILLS}
+    if role.get("allow"):      # 許可の一覧（#128 S3d）。無い役割の生成物は前と同じ（鍵を書かない）
+        perms["allow"] = list(role["allow"])
+    return {"model": role["model"], "permissions": perms}
 
 
 def _json_bytes(d: Any) -> bytes:
@@ -382,6 +383,7 @@ VERIFY_ITEMS = [
     ("d-models", "役割ごとのモデルの一致（短い起動で応答のモデルを照合）"),
     ("e-research-tests", "研究のリポジトリの試験（小さい組）"),
     ("f-reproduction", "固定した小さい計算の結果の一致"),
+    ("g-permissions", "役割の許可の一覧（許可した命令は通り、許可の外は拒まれる。#128 S3d）"),
 ]
 
 
@@ -393,7 +395,7 @@ def verify_items(cfg: dict, checks: list | None, live: dict | None = None,
     by = {c.name: c for c in checks} if checks is not None else None
     for key, title in VERIFY_ITEMS:
         res, detail = NOT_RUN_V, "未実装"
-        if key in ("c-separation", "d-models", "e-research-tests", "f-reproduction"):
+        if key in ("c-separation", "d-models", "e-research-tests", "f-reproduction", "g-permissions"):
             res, detail = (live[key] if live is not None and key in live else (NOT_RUN_V, live_why))
         if key == "a-versions":
             if by is None:

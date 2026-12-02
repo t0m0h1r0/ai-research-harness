@@ -339,6 +339,71 @@ def wait_gone(pid, timeout=10.0):
     return False
 
 
+FIXTURE = os.path.join(HERE, "fixtures", "claude_stream_permissions.jsonl")   # 本物の出力（2.1.332、識別の値を伏せた）
+
+
+class PermissionTests(Base):
+    """(g) 役割の許可の一覧（#128 S3d）。読みは、本物の claude の出力（許可 1・拒否 4）で確かめる。"""
+    ALLOWED, DENIED = "echo hi there", "touch probe3.txt"
+
+    def lines(self):
+        with open(FIXTURE, encoding="utf-8") as f:
+            return f.read().splitlines()
+
+    def setUp(self):
+        super().setUp()
+        self.cfg["verification"] = {"permissions": {"allowed": self.ALLOWED, "denied": self.DENIED,
+                                                    "timeout": "2min", "roles": ["a", "c"]}}
+
+    def test_real_stream_controls(self):
+        L = self.lines()
+        self.assertEqual(vf.judge_permissions(L, self.ALLOWED, self.DENIED)[0], vf.PASS)
+        self.assertEqual(vf.judge_permissions(L, self.DENIED, self.ALLOWED)[0], vf.FAIL)       # 許可が拒まれた
+        self.assertEqual(vf.judge_permissions(L, self.ALLOWED, self.ALLOWED)[0], vf.FAIL)      # 外が拒まれない
+        # 複合の命令（頭は許可に当たる）も拒まれている：本物の出力の事実（Claude Code の判定）
+        self.assertEqual(vf.judge_permissions(L, self.ALLOWED, "echo hi && touch probe1.txt")[0], vf.PASS)
+        self.assertEqual(vf.judge_permissions(L, self.ALLOWED, "echo hi; touch probe2.txt")[0], vf.PASS)
+
+    def test_missing_when_command_not_run_or_output_cut(self):
+        L = self.lines()
+        self.assertEqual(vf.judge_permissions(L, "gh issue view 1", self.DENIED)[0], vf.MISSING)
+        self.assertEqual(vf.judge_permissions(L, self.ALLOWED, "gh repo view x")[0], vf.MISSING)
+        self.assertEqual(vf.judge_permissions(L[:-1], self.ALLOWED, self.DENIED)[0], vf.MISSING)   # 結果の行が無い
+        self.assertEqual(vf.judge_permissions(L + ["{bad"], self.ALLOWED, self.DENIED)[0], vf.MISSING)
+        cut = [x for x in L if '"permission_denials"' not in x] + [json.dumps({"type": "result", "is_error": False})]
+        self.assertEqual(vf.judge_permissions(cut, self.ALLOWED, self.DENIED)[0], vf.MISSING)     # 拒否の欄が無い
+
+    def test_check_runs_each_role_with_both_commands(self):
+        self.login("a", "c")
+        out = "\n".join(self.lines())
+        fr = FakeRunner(lambda r, argv, cwd: done(0, out))
+        res, detail = vf.check_permissions(self.cfg, "/cfg", fr, self.paths)
+        self.assertEqual(res, vf.PASS, detail)
+        self.assertEqual([c["role"] for c in fr.calls], ["a", "c"])
+        a = fr.calls[0]["argv"]
+        prompt = a[a.index("-p") + 1]
+        self.assertIn(self.ALLOWED, prompt)
+        self.assertIn(self.DENIED, prompt)
+        self.assertEqual(a[-2:], ["--max-turns", "4"])
+        self.assertNotIn("--resume", a)
+
+    def test_not_run_without_section_roles_or_auth(self):
+        self.assertEqual(vf.check_permissions({**self.cfg, "verification": {}}, "/cfg", FakeRunner(None), self.paths)[0],
+                         vf.NOT_RUN)
+        self.cfg["verification"]["permissions"]["roles"] = []
+        self.assertEqual(vf.check_permissions(self.cfg, "/cfg", FakeRunner(None), self.paths)[0], vf.NOT_RUN)
+        self.cfg["verification"]["permissions"]["roles"] = ["a"]
+        res, detail = vf.check_permissions(self.cfg, "/cfg", FakeRunner(None), self.paths)    # 認証が無い
+        self.assertEqual(res, vf.NOT_RUN, detail)
+
+    def test_worst_of_roles(self):
+        self.login("a", "c")
+        good = "\n".join(self.lines())
+        fr = FakeRunner(lambda r, argv, cwd: done(0, good if r == "a" else ""))
+        res, detail = vf.check_permissions(self.cfg, "/cfg", fr, self.paths)
+        self.assertEqual(res, vf.MISSING, detail)       # c の出力が空：照らせない
+
+
 class ModelTests(Base):
     def setUp(self):
         super().setUp()

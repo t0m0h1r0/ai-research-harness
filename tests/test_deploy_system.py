@@ -137,7 +137,7 @@ class FakeDef:
     def __call__(self, cfg, config_dir, locks_dir=None):
         self.calls.append(config_dir)
         self.locks = locks_dir
-        return {k: (self.result, "偽物") for k in ("d-models", "e-research-tests", "f-reproduction")}
+        return {k: (self.result, "偽物") for k in ("d-models", "e-research-tests", "f-reproduction", "g-permissions")}
 
 
 class FakeAdmin:

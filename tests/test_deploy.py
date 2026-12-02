@@ -341,7 +341,7 @@ class SingleEntryTests(Base):
         rep = self.run_deploy()   # 前提の確認を省いた
         v = {x["item"]: x["result"] for x in rep["verification"]}
         self.assertEqual(set(v), {"a-versions", "b-auth", "c-separation", "d-models", "e-research-tests",
-                                  "f-reproduction"})
+                                  "f-reproduction", "g-permissions"})
         self.assertTrue(all(r == "NOT RUN" for r in v.values()))
         self.assertIn("研究を開始しない", rep["decision"])
 
@@ -469,6 +469,14 @@ class QaCases46b288fTests(Base):
         with self.assertRaises(dp.DeployError) as cm:
             self.run_deploy(create_fn=wrong_mode)
         self.assertEqual(cm.exception.step, "verify")
+
+    def test_role_settings_allow_only_when_given(self):
+        # #128 S3d：allow のある役割だけ permissions.allow を書く。無い役割の生成物は前と同じ（鍵が無い）
+        self.assertNotIn("allow", dp.role_settings({"model": "claude-opus-5-5"})["permissions"])
+        self.assertNotIn("allow", dp.role_settings({"model": "claude-opus-5-5", "allow": []})["permissions"])
+        s = dp.role_settings({"model": "claude-opus-5-5", "allow": ["Bash(gh issue view:*)"]})
+        self.assertEqual(s["permissions"]["allow"], ["Bash(gh issue view:*)"])
+        self.assertIn("Bash(pkill:*)", s["permissions"]["deny"])        # deny は変わらない
 
     def test_role_settings_deny_killall_and_pkill(self):
         s = dp.role_settings({"model": "claude-opus-5-5"})
