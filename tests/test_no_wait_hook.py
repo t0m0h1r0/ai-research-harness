@@ -53,6 +53,12 @@ DENY = {
     "for と ls の見張り": "for i in $(seq 1 20); do ls /tmp/done && break; sleep 5; done",
     "for と grep の見張り": "for i in $(seq 1 20); do grep -q ok run.log && break; sleep 5; done",
     "for と cat の見張り": "for i in $(seq 1 20); do cat state; sleep 5; done",
+    # E の #142 の 3 回目：繰り返しの後の通信の命令で、繰り返しの見張りが通っていた
+    "until の後に git push": "until [ -f done ]; do sleep 20; done; git push origin b",
+    "while の後に curl": "while pgrep -f x; do sleep 5; done && curl -s https://example.invalid/x",
+    "for の見張りの後に gh pr create": "for i in $(seq 1 30); do gh run view 1 --json status; sleep 10; done; gh pr create --fill",
+    "待ち直しの後に別の長い待ち": "for i in 1 2 3; do git fetch && break; sleep 2; done; sleep 300",
+    "条件に done の語がある until": "until [ -f /tmp/done ]; do sleep 20; done; git push origin b",
 }
 ALLOW = {
     "短い sleep": "sleep 2",

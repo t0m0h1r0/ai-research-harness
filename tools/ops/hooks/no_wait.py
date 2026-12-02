@@ -86,26 +86,50 @@ def _short_literal_for(cmd: str, sleeps: list) -> bool:
     return 0 < len(items) <= 9 and all(x is not None for x in sleeps) and len(items) * sum(sleeps) <= SLEEP_MAX
 
 
+LOOP_SEG = re.compile(r"(?:^|[;&|(\s])((while|until|for)\s.*?[;\n]\s*done\b)", re.S)   # done は ; か改行の後の語だけ
+
+
+def _loop_reason(seg: str, kind: str) -> str | None:
+    """1 つの繰り返し（for・while・until から done まで）の中だけを見る。通信の例外は、その中に通信の命令がある時だけ
+    （E の #142 の 3 回目：繰り返しの後の git push で通っていた）。"""
+    sleeps = [_seconds(t) for t in SLEEP.findall(seg)]
+    net = bool(NET.search(seg))
+    if kind == "while" and WHILE_READ.search(seg):
+        return None                                   # 流れの処理（見張りでない）
+    if kind in ("while", "until"):
+        if re.search(r"\b(while|until)\s+(true|:|\[\s*1\s*\])", seg) and not net:
+            return "終わりの無い繰り返し（while true など）を前面で流している"
+        if sleeps and not net:          # 確かめの語に依らない（E の #142 の 2 回目）
+            return "while・until と sleep の繰り返し（見張り）を前面で流している"
+        return None
+    # for
+    if not sleeps or _short_literal_for(seg, sleeps):
+        return None
+    if net and BOUNDED_FOR.search(seg) and all(x is not None and x <= SLEEP_MAX or (x is None and t.startswith("$(("))
+                                               for x, t in zip(sleeps, SLEEP.findall(seg))):
+        return None                                   # 回数の決まった通信の待ち直し
+    if PROBE.search(seg) and not net:
+        return "状態の確かめを繰り返す見張り（for と sleep）を前面で流している"
+    return None
+
+
 def judge(cmd: str) -> str | None:
-    """止める理由（無ければ None）。cmd は 1 回の Bash の命令の文字列。本文・引用符の中は見ない。"""
+    """止める理由（無ければ None）。cmd は 1 回の Bash の命令の文字列。本文・引用符の中は見ない。
+    繰り返しは 1 つずつ、その中だけで判定する。繰り返しの外の sleep は上限で判定する。"""
     cmd = strip_text(cmd)
     if FOLLOW.search(cmd):
         return "追いかけ・見張りの命令（watch・tail -f・gh run watch など）を前面で流している"
+    exempt_sleeps = 0
+    for m in LOOP_SEG.finditer(cmd):
+        seg, kind = m.group(1), m.group(2)
+        why = _loop_reason(seg, kind)
+        if why:
+            return why
+        if kind == "for" and NET.search(seg) and BOUNDED_FOR.search(seg):
+            exempt_sleeps += len([t for t in SLEEP.findall(seg) if _seconds(t) is None and t.startswith("$((")])
     sleeps = [_seconds(t) for t in SLEEP.findall(cmd)]
-    looping = (bool(LOOP.search(cmd)) and not WHILE_READ.search(cmd)) or \
-        (bool(FOR_LOOP.search(cmd)) and bool(sleeps) and not _short_literal_for(cmd, sleeps))
-    if looping and sleeps and PROBE.search(cmd) and not NET.search(cmd):
-        return "状態の確かめを繰り返す見張り（while・until・for と sleep）を前面で流している"
-    if LOOP.search(cmd) and sleeps and not WHILE_READ.search(cmd) and \
-            not NET.search(cmd):            # 通信の待ち直しの長い待ちは、下の sleep の上限で止まる
-        return "while・until と sleep の繰り返し（見張り）を前面で流している"
-    if LOOP.search(cmd) and re.search(r"\b(while|until)\s+(true|:|\[\s*1\s*\])", cmd) and not NET.search(cmd):
-        return "終わりの無い繰り返し（while true など）を前面で流している"
-    if BOUNDED_FOR.search(cmd) and NET.search(cmd) and not LOOP.search(cmd):
-        toks = SLEEP.findall(cmd)      # 回数の決まった通信の待ち直し：数の待ちは SLEEP_MAX まで、式（$((2**i))）だけ長さを問わない
-        if all((_seconds(t) or 0) <= SLEEP_MAX if _seconds(t) is not None else t.startswith("$((") for t in toks):
-            return None
-    if any(s is None or s > SLEEP_MAX for s in sleeps):
+    unknown = [s for s in sleeps if s is None]
+    if any(s is not None and s > SLEEP_MAX for s in sleeps) or len(unknown) > exempt_sleeps:
         return f"{SLEEP_MAX} 秒より長い（または長さの読めない）sleep を前面で流している"
     return None
 
