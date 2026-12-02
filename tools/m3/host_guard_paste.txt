@@ -1,8 +1,8 @@
 # 貼る文の本文（M3 の確かめの文に、この行のとおりに置く。host_guard.sh の本文と同じ行で、R= だけが違う。#107・R-SAFE-2）
 R=
 stop() { echo "=== M3 ABORT step=$1（$2。何も作っていない） ==="; exit 1; }
-if command -v nvidia-smi >/dev/null 2>&1 || compgen -G "$R/dev/nvidia*" >/dev/null; then
-  stop host-gpu "GPU がある。研究のホストの見込み"
+if [ -e "$R/opt/arh-tool-local" ] || [ -L "$R/opt/arh-tool-local" ]; then
+  stop host-research-tooling "研究のホストの漏えいの検査の置き場がある。研究のホストの見込み"
 fi
 if [ -e "$R/etc/pve" ] || command -v pveversion >/dev/null 2>&1; then
   stop host-hypervisor "Proxmox のホストの印がある"

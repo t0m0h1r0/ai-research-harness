@@ -18,5 +18,5 @@ else
   mv -T "$P" "$T" || { echo "=== M3 ABORT step=place ==="; exit 1; }
 fi
 # 端末に残った試験の差し替えの変数を外して流す（E の PR #113 の軽微 2）
-env -u M3_DEV_DIR -u M3_HOST_MARK -u M3_UNIT_DIR -u M3_WORK -u M3_RC_DIR -u M3_CLAUDE -u M3_JOURNAL_DIR -u M5_BOOT_ID_FILE \
+env -u M3_RESEARCH_LOCAL -u M3_HOST_MARK -u M3_UNIT_DIR -u M3_WORK -u M3_RC_DIR -u M3_CLAUDE -u M3_JOURNAL_DIR -u M5_BOOT_ID_FILE \
   bash "$T/tools/m3/rc_setup.sh" r3
