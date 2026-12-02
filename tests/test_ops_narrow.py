@@ -64,6 +64,20 @@ class GhViewTests(unittest.TestCase):
         self.assertIn("編集あり", out)
         self.assertLess(len(out), 1500)
 
+    def test_each_failure_word_beyond_the_cut_is_kept(self):
+        # 失敗の語のそれぞれを、切り詰めの外に 1 行ずつ置き、全て出ることを確かめる（E の #141：語ごとの試験）
+        words = ["要修正", "不成立", "NG", "ABORT", "FAIL", "Error", "Traceback", "差し戻し"]
+        for w in words:
+            with self.subTest(word=w):
+                self.comments = [com(1, "【C 監修】頭\n" + "埋め。" * 400 + f"\n行の {w} の印\n" + "後。" * 50)]
+                os.path.exists(self.seen) and os.unlink(self.seen)
+                _, out = self.run_gv("--max", "100")
+                self.assertIn(f"！行の {w} の印", out)
+        self.comments = [com(1, "【C 監修】頭\n" + "埋め。" * 400 + "\n普通の行\n")]
+        os.unlink(self.seen)
+        _, out = self.run_gv("--max", "100")
+        self.assertNotIn("！普通の行", out)                                  # 失敗の語の無い行は出さない
+
     def test_second_read_shows_only_new_comments(self):
         self.run_gv()
         self.comments.append(com(4, "【F 研究執行】新しい"))
