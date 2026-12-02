@@ -63,6 +63,20 @@ class ValidateTests(unittest.TestCase):
         d = base(); d["roles"]["a"]["effort"] = "ultra"
         self.assertErr(d, "roles.a.effort")
 
+    def test_disable_slash_commands_is_bool(self):
+        d = base(); d["dispatch"]["disable_slash_commands"] = True
+        self.assertEqual(config.validate(d), [])
+        d = base(); d["dispatch"]["disable_slash_commands"] = 1
+        self.assertErr(d, "dispatch.disable_slash_commands")
+        self.assertNotIn("disable_slash_commands", base()["dispatch"])     # 研究のプロファイルは既定（偽）のまま
+
+    def test_resume_test_profile_disables_slash_commands(self):
+        p = os.path.join(HERE, "..", "profiles", "resume-test", "project.toml")
+        with open(p, "rb") as f:
+            d = tomllib.load(f)
+        self.assertEqual(config.validate(d), [])
+        self.assertIs(d["dispatch"]["disable_slash_commands"], True)
+
     def test_bool_is_not_int(self):
         d = base(); d["roles"]["a"]["priority"] = True
         self.assertErr(d, "roles.a.priority: 型が int でない")

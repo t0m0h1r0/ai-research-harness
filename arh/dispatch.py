@@ -417,6 +417,8 @@ def claude_argv(cfg: dict, r: str, config_dir: str, session_id: str | None, prom
             "--settings", os.path.join(config_dir, "roles", r, "settings.json"),
             "--permission-mode", "dontAsk", "--output-format", "stream-json", "--verbose",
             "--strict-mcp-config"]
+    if cfg["dispatch"].get("disable_slash_commands", False):
+        argv.append("--disable-slash-commands")    # スキル・コマンドを外す（設定。#128 S2i）
     if session_id:
         argv += ["--resume", session_id]
     return argv

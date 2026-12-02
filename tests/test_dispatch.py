@@ -126,7 +126,15 @@ class DispatchTests(Env):
         for flag in ("--strict-mcp-config", "--permission-mode", "--output-format"):
             self.assertIn(flag, argv)
         self.assertNotIn("--fallback-model", argv)
+        self.assertNotIn("--disable-slash-commands", argv)     # 既定は偽（#128 S2i）
         self.assertEqual(self.record("a")["last_run"]["end_reason"], "completed")
+
+    def test_disable_slash_commands_from_profile(self):
+        self.c["dispatch"]["disable_slash_commands"] = True     # resume-test の設定（#128 S2i）
+        self.run_dispatch(reads(it(1, "owner:a", "status:ready")))
+        argv = self.calls()[0]
+        self.assertEqual(argv.count("--disable-slash-commands"), 1)
+        self.assertIn("--strict-mcp-config", argv)
 
     def test_empty_queue_launches_nobody_including_fable_roles(self):
         rep = self.run_dispatch(reads())

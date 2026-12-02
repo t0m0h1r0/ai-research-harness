@@ -36,6 +36,7 @@ retry_max = 3
 retry_backoff = "10min"
 resume_after = "2h"
 doing_stale = "48h"
+disable_slash_commands = true      # 役割はスキルを使わない。Skill の deny は init の一覧から消さないので外す（#128 S2i）
 
 [resources]
 cpu_cores_max = 2

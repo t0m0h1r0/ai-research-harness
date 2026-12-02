@@ -353,9 +353,21 @@ class ModelTests(Base):
         a = fr.calls[0]["argv"]
         self.assertEqual(a[a.index("--model") + 1], MODEL)
         self.assertIn("--strict-mcp-config", a)
+        self.assertNotIn("--disable-slash-commands", a)     # 既定は偽（#128 S2i）
         self.assertEqual(a[-2:], ["--max-turns", "1"])
         self.assertNotIn("--resume", a)                     # 会話の続きを使わない・書かない
         self.assertEqual(fr.calls[0]["timeout"], 120)
+
+    def test_disable_slash_commands_follows_profile(self):
+        # (d) は判定の本体と同じ引数：設定が真なら (d) の起動にも付く（#128 S2i）
+        self.cfg["dispatch"]["disable_slash_commands"] = True
+        self.login("a", "c")
+        fr = FakeRunner(lambda r, argv, cwd: done(0, stream()))
+        res, detail = vf.check_models(self.cfg, "/cfg", fr, self.paths)
+        self.assertEqual(res, vf.PASS, detail)
+        for c in fr.calls:
+            self.assertEqual(c["argv"].count("--disable-slash-commands"), 1)
+            self.assertEqual(c["argv"][-2:], ["--max-turns", "1"])
 
     def test_not_run_without_role_auth(self):
         self.login("a")
