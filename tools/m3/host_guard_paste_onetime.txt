@@ -4,6 +4,15 @@ stop() { echo "=== M3 ABORT step=$1（$2。何も作っていない） ==="; exi
 if command -v nvidia-smi >/dev/null 2>&1 || compgen -G "$R/dev/nvidia*" >/dev/null; then
   stop host-gpu "GPU がある。研究のホストの見込み"
 fi
+if [ -e "$R/etc/pve" ] || command -v pveversion >/dev/null 2>&1; then
+  stop host-hypervisor "Proxmox のホストの印がある"
+fi
+ct=no
+[ -s "$R/run/systemd/container" ] && ct=yes
+if [ "$ct" = no ] && [ -r "$R/proc/1/environ" ]; then
+  while IFS= read -r -d '' e; do case "$e" in container=?*) ct=yes ;; esac; done < "$R/proc/1/environ"
+fi
+[ "$ct" = yes ] || stop host-not-container "入れ物（LXC）の中でない"
 command -v find >/dev/null 2>&1 || stop host-no-find "find が無く、研究のクローンを確かめられない"
 c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 6 -name .git -path "*/basilisk-cupy/.git" -not -path "$R/srv/arh/*" -print -quit 2>/dev/null || true)   # 無い場所があっても、set -e の下で黙って止まらない
 [ -z "$c" ] || stop host-research-clone "研究のリポジトリのクローンがある。研究のホストの見込み"

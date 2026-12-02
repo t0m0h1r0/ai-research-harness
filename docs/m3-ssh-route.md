@@ -10,7 +10,7 @@
 | 使うのは G だけ | 鍵と設定のファイルの名に用途を入れる（`arh-m3-g`）。研究のホストの root のセッションは技術的には読めるので、守りは決まりと記録（運用規約 7 節の「試験用のホストへの SSH の経路」の項に入っている：basilisk-cupy PR #455） |
 | 鍵はこの用途だけの物を新しく作る。秘密鍵・公開鍵とも GitHub と記録に書かない | 案の承認の後に、G が `ssh-keygen -t ed25519 -N '' -C arh-m3-g -f ~/.ssh/arh-m3-g_ed25519` で作る。公開鍵は、場所だけを F 経由で B に知らせる（下の 4 節） |
 | 向き先は試験用のホストだけ。Proxmox のホストには接続しない | 専用の設定のファイル（`-F`）の `Host arh-m3-test` だけを使う。宛先は利用者から B・F を通して受け、手元の設定のファイルにだけ書く |
-| 接続のたびに、向こう側でホストの検査を通してから命令を流す | `tools/m3/ssh_guarded.sh` が、命令の本文の前にホストの検査の本文（`host_guard_paste.txt`）を置いて、向こう側の `bash -s` に送る。検査が止めれば命令は流れない。G は ssh を直に呼ばない |
+| 接続のたびに、向こう側でホストの検査を通してから命令を流す | `tools/m3/ssh_guarded.sh` が、命令の本文の前にホストの検査の本文（`host_guard_paste.txt`）を置いて、向こう側の `bash -s` に送る。検査が止めれば命令は流れない。G は ssh を直に呼ばない。検査は 4 つの条件（GPU・研究のクローン・印・**試験用の LXC であること**〔入れ物の中、Proxmox のホストの印が無い〕）。送る本文は全体を 1 つの関数にして標準の入力を `/dev/null` にして呼ぶので、本文の中の命令が標準の入力を読んでも、後ろの行を食べない。最後に `=== M3 SSH BODY END ===` を出す（これが無い出力は、途中で止まった・食べられたと読む） |
 | 研究のホストの側では、鍵を作ることと接続の設定のほかは変えない | 作る物は 4 つ（下の 2 節）。利用者の `~/.ssh/config` は読まない・変えない（`-F` で専用の設定だけを読む） |
 | 試験用のホストの認証情報は読まない・写さない | `~/.claude.json`・`~/.claude/` の下・ログインの実体のファイルを、読む命令を流さない。対話の画面（下の 5 節）は G の手元でだけ読み、GitHub に写さない |
 | スナップショットの操作は利用者だけ | G は Proxmox のホストにも、スナップショットの操作にも触れない |
@@ -21,8 +21,7 @@
 | `~/.ssh/arh-m3-g_ed25519`（0600） | この用途だけの秘密鍵（合言葉なし：G が対話なしで使うため）。中身を表示しない・写さない |
 | `~/.ssh/arh-m3-g_ed25519.pub` | 公開鍵。B が会話で利用者に渡すために読む |
 | `~/.ssh/arh-m3-g.conf`（0600） | `tools/m3/ssh_conf.template` の `ADDRESS` を、受けた宛先に替えた物。`IdentitiesOnly`・`BatchMode`・転送をすべて切る・`ControlMaster no` |
-| `~/.ssh/arh-m3-g.known_hosts` | 試験用のホストの鍵（最初の接続で記録する `accept-new`。以後は違えば接続しない） |
-- 最初の接続の鍵の受け入れ（`accept-new`）は、「最初の 1 回は向こうの鍵を確かめずに受け入れる」形。代わりに、利用者が鍵を置く時に向こうのホストの鍵の指紋を 1 行出し、B がそれを G に渡す形にもできる（人の操作の回数は同じ、渡す値が 1 つ増える）。どちらにするかは C・E・F の判断。
+| `~/.ssh/arh-m3-g.known_hosts` | 試験用のホストの鍵の 1 行 `arh-m3-test <型> <鍵>`。公開鍵を置く文が出した向こうのホストの公開鍵（4 節）を、B から受けて G が書く（`HostKeyAlias arh-m3-test`・`StrictHostKeyChecking yes`：最初の接続でも確かめずに受け入れない。C・E の PR #123 の軽微） |
 
 ## 3. 人の操作
 | 操作 | 回数 | いつ |
@@ -35,14 +34,14 @@
 - 宛先（試験用のホストの宛先）は、利用者が B に会話で伝える（ホストの操作ではない）。
 
 ## 4. 公開鍵を置く文（利用者が試験用のホストの root の端末で貼る）
-B が、会話で次の形の文を渡す。`<公開鍵>` は B が `~/.ssh/arh-m3-g_ed25519.pub` の 1 行に替える（GitHub・記録には書かない）。最初の塊は、用意の時のホストの検査（`host_guard_paste_onetime.txt` と同じ行。スナップショットに戻すと印が無い場合があるので、印の検査は外す）。
+B が、会話で次の形の文を渡す。`<公開鍵>` は B が `~/.ssh/arh-m3-g_ed25519.pub` の 1 行に、`<送信元>` は研究のホストの送信元の宛先に替える（どちらも GitHub・記録には書かない）。最初の塊は、用意の時のホストの検査（`host_guard_paste_onetime.txt` と同じ行。スナップショットに戻すと印が無い場合があるので、印の検査は外す。**印を外しても、入れ物の中であること・Proxmox のホストでないことの正の条件は残る**〔E の重大 1〕）。
 ```
-bash <<'M3G' && install -d -m 700 ~/.ssh && printf '%s\n' 'restrict <公開鍵>' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && echo "=== M3 KEY PLACED ===" && { command -v sshd >/dev/null && echo "=== M3 SSHD PRESENT ===" || echo "=== M3 SSHD MISSING ==="; }
+bash <<'M3G' && L='restrict,from="<送信元>" <公開鍵>' && install -d -m 700 ~/.ssh && { grep -qxF "$L" ~/.ssh/authorized_keys 2>/dev/null || printf '%s\n' "$L" >> ~/.ssh/authorized_keys; } && chmod 600 ~/.ssh/authorized_keys && echo "=== M3 KEY PLACED ===" && echo "=== M3 HOST KEY ===" && cut -d' ' -f1,2 /etc/ssh/ssh_host_ed25519_key.pub && { command -v sshd >/dev/null && echo "=== M3 SSHD PRESENT ===" || echo "=== M3 SSHD MISSING ==="; }
 （host_guard_paste_onetime.txt の本文の行）
 M3G
 ```
-- `restrict`：この鍵では、転送（ポート・エージェント・X11）と端末の割り当てを全て切る。G は端末なしで `bash -s` に命令を送るだけ。
-- `=== M3 KEY PLACED ===` の後に `SSHD PRESENT` が出れば終わり。`SSHD MISSING` か、検査の `ABORT` が出たら、その行だけを B に伝える。
+- `restrict`：この鍵では、転送（ポート・エージェント・X11）と端末の割り当てを全て切る。G は端末なしで `bash -s` に命令を送るだけ。`from=`：研究のホストの送信元からだけ使える（鍵が漏れた時の使い道を狭める）。同じ行が既にあれば足さない（2 回貼っても重ならない）。
+- `=== M3 KEY PLACED ===`・`=== M3 HOST KEY ===` の次の 1 行（向こうのホストの公開鍵。秘密ではない）・`SSHD PRESENT` が出れば終わり。B が、`HOST KEY` の次の 1 行を、会話で G に渡す（GitHub には書かない）。`SSHD MISSING` か、検査の `ABORT` が出たら、その行だけを B に伝える。
 
 ## 5. G が SSH で行う段（全て `ssh_guarded.sh` を通す）
 | 段 | 中身 | 止まる時 |
@@ -70,8 +69,9 @@ M3G
 - 研究のホストの側の 4 つの物を消すかも、利用者が決める（G は決まりの外で消さない）。
 
 ## 8. 確かめたこと（偽物の環境だけ。研究のホストでは、送る本文を流していない）
-- `tests/test_m3_ssh_guarded.py`（7 件）：偽の ssh で、送る本文が「検査 → `M3 SSH GUARD PASSED` → 命令」の順で、引数が `-F <専用の設定> -T arh-m3-test bash -s` であること。設定・命令が無い時は ssh を呼ばずに止まる。送った本文を向こう側の代わりに偽の根で流し、GPU・研究のクローン・印なしのどれでも命令が流れないこと。`--mark-optional` は印なしだけを通すこと。設定のひな形が、宛先を書かず、転送を切り、対話なしの形であること。
-- 変異 3 種（命令を検査の前に／専用の設定を使わない／印の任意を無視）で、それぞれ試験が落ちる。
+- `tests/test_m3_host_guard.py`：正の条件（入れ物の印が無い・空・PID 1 の環境の `container=` が空 → `host-not-container`、PID 1 の環境の `container=lxc` だけでも通る、`/etc/pve` か `pveversion` → `host-hypervisor`。印を外した形でも止まる）。
+- `tests/test_m3_ssh_guarded.py`（9 件）：偽の ssh で、送る本文が「関数の始め → 検査 → `M3 SSH GUARD PASSED` → 命令 → `M3 SSH BODY END` → 関数を `/dev/null` で呼ぶ」の順で、引数が `-F <専用の設定> -T arh-m3-test bash -s` であること。設定・命令が無い時は ssh を呼ばずに止まる。送った本文を向こう側の代わりに偽の根で流し、GPU・研究のクローン・印なしのどれでも命令が流れないこと。`--mark-optional` は印なしだけを通し、Proxmox のホストの形は通さないこと。本文の中の `cat`・`read`・`head -c` が標準の入力を読んでも後ろの行が流れること。設定のひな形が、宛先を書かず、転送を切り、対話なしで、既知のホストを固定する形であること。
+- 変異（命令を検査の前に／専用の設定を使わない／印の任意を無視／関数で包まない／入れ物を見ない／ハイパーバイザを見ない）で、それぞれ試験が落ちる。
 
 ## 9. 未確認
 - スナップショットの時点で、試験用のホストに Claude Code が入っているか（無ければ、G が SSH で入れる手順を先に #107 に書く）。

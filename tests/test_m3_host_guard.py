@@ -18,12 +18,14 @@ class HostGuardTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.root = os.path.join(self.tmp, "root")
         self.bin = os.path.join(self.tmp, "bin")
-        for d in ("dev", "sys/module", "etc", "root", "home", "srv", "opt"):
+        for d in ("dev", "sys/module", "etc", "root", "home", "srv", "opt", "run/systemd", "proc/1"):
             os.makedirs(os.path.join(self.root, d))
         os.makedirs(self.bin)
         for t in REAL:
             os.symlink(shutil.which(t), os.path.join(self.bin, t))
         self.touch("etc/arh-test-host")
+        with open(os.path.join(self.root, "run/systemd/container"), "w") as f:    # 試験用の LXC の形（入れ物の中）
+            f.write("lxc\n")
 
     def touch(self, rel):
         p = os.path.join(self.root, rel)
@@ -145,6 +147,35 @@ class HostGuardTest(unittest.TestCase):
         # 装置の検査は外の命令に頼らない（PATH に bash と find しか無くても、装置があれば止まる）
         self.touch("dev/nvidia0")
         self.assertStops("host-gpu")
+
+    def test_outside_a_container_stops(self):
+        # 正の条件（E の PR #123 の重大 1）：入れ物の中でなければ、GPU・クローン・印が無くても止まる（印を外した形でも）
+        os.unlink(os.path.join(self.root, "run/systemd/container"))
+        self.assertStops("host-not-container")
+        p = self.run_guard("--mark-optional")
+        self.assertIn("ABORT step=host-not-container", p.stdout)
+        open(os.path.join(self.root, "run/systemd/container"), "w").close()     # 空は入れ物の印と読まない
+        self.assertStops("host-not-container")
+
+    def test_container_seen_from_pid1_environment(self):
+        os.unlink(os.path.join(self.root, "run/systemd/container"))
+        with open(os.path.join(self.root, "proc/1/environ"), "wb") as f:
+            f.write(b"PATH=/sbin\0container=lxc\0TERM=linux\0")
+        self.assertEqual(self.run_guard().returncode, 0)
+        with open(os.path.join(self.root, "proc/1/environ"), "wb") as f:
+            f.write(b"PATH=/sbin\0container=\0")                          # 値の無い container= は数えない
+        self.assertStops("host-not-container")
+
+    def test_hypervisor_marks_stop(self):
+        # Proxmox のホストの形：/etc/pve か pveversion の命令（印を外した形でも止まる）
+        os.makedirs(os.path.join(self.root, "etc/pve"))
+        self.assertStops("host-hypervisor")
+        self.assertIn("ABORT step=host-hypervisor", self.run_guard("--mark-optional").stdout)
+        os.rmdir(os.path.join(self.root, "etc/pve"))
+        with open(os.path.join(self.bin, "pveversion"), "w") as f:
+            f.write("#!/bin/bash\nexit 0\n")
+        os.chmod(os.path.join(self.bin, "pveversion"), 0o755)
+        self.assertStops("host-hypervisor")
 
     def test_guard_is_read_only(self):
         before = sorted(os.walk(self.root))

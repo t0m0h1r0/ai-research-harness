@@ -21,5 +21,9 @@ esac
 [ -f "$G" ] || abort no-guard
 BODY=$(cat)
 [ -n "$BODY" ] || abort no-commands
-{ grep -v '^#' "$G"; echo 'echo "=== M3 SSH GUARD PASSED ==="'; printf '%s\n' "$BODY"; } |
+# 全体を 1 つの関数にして、標準の入力を /dev/null にして呼ぶ（C の PR #123 の軽微 1：本文の中の命令が標準の入力を読むと、
+# 後ろの行を黙って食べる）。bash は関数の定義を読み終えてから流すので、本文の途中の命令は送った本文を読めない。
+# 終わりに `=== M3 SSH BODY END ===` を出す（これが無い出力は、途中で止まった）
+{ echo 'm3_main() {'; grep -v '^#' "$G"; echo 'echo "=== M3 SSH GUARD PASSED ==="'; printf '%s\n' "$BODY"
+  echo 'echo "=== M3 SSH BODY END ==="'; echo '}'; echo 'm3_main </dev/null'; } |
   ssh -F "$CONF" -T "$HOST" 'bash -s'

@@ -24,7 +24,7 @@ class SshGuardedTest(unittest.TestCase):
         self.fake = os.path.join(self.tmp, "fake")
         for d in (self.bin, self.fake):
             os.makedirs(d)
-        for t in ("bash", "grep", "cat", "dirname", "find"):
+        for t in ("bash", "grep", "cat", "dirname", "find", "head"):
             os.symlink(shutil.which(t), os.path.join(self.bin, t))
         with open(os.path.join(self.bin, "ssh"), "w") as f:
             f.write(FAKE_SSH)
@@ -52,11 +52,12 @@ class SshGuardedTest(unittest.TestCase):
         with open(os.path.join(self.fake, "args")) as f:
             self.assertEqual(f.read().splitlines(), ["-F", self.conf, "-T", "arh-m3-test", "bash -s"])
         self.assertEqual(self.sent().splitlines(),
-                         self.body_of(PASTE) + ['echo "=== M3 SSH GUARD PASSED ==="', "echo BODY-RAN"])
+                         ["m3_main() {"] + self.body_of(PASTE) + ['echo "=== M3 SSH GUARD PASSED ==="', "echo BODY-RAN",
+                          'echo "=== M3 SSH BODY END ==="', "}", "m3_main </dev/null"])
 
     def test_mark_optional_uses_one_time_guard(self):
         self.wrap("--mark-optional")
-        self.assertEqual(self.sent().splitlines()[:-2], self.body_of(ONETIME))
+        self.assertEqual(self.sent().splitlines()[1:-5], self.body_of(ONETIME))
 
     def test_refuses_without_config_commands_or_with_unknown_argument(self):
         for args, kw, step in (([], {"conf": os.path.join(self.tmp, "none")}, "no-conf"), ([], {"body": ""}, "no-commands"),
@@ -75,8 +76,13 @@ class SshGuardedTest(unittest.TestCase):
     def remote(self, text, state):
         """送られた本文を、向こう側の代わりに偽の根で流す（R= だけを偽の根に替える）"""
         root = os.path.join(self.tmp, "root-" + state)
-        for d in ("dev", "etc", "root", "home", "srv", "opt"):
+        for d in ("dev", "etc", "root", "home", "srv", "opt", "run/systemd"):
             os.makedirs(os.path.join(root, d))
+        if state != "hypervisor":
+            with open(os.path.join(root, "run/systemd/container"), "w") as f:
+                f.write("lxc\n")
+        else:
+            os.makedirs(os.path.join(root, "etc/pve"))
         if state != "nomark":
             open(os.path.join(root, "etc/arh-test-host"), "w").close()
         if state == "gpu":
@@ -93,20 +99,29 @@ class SshGuardedTest(unittest.TestCase):
         self.wrap()
         text = self.sent()
         p = self.remote(text, "testhost")
-        self.assertEqual(p.stdout.splitlines()[-2:], ["=== M3 SSH GUARD PASSED ===", "BODY-RAN"])
-        for state, step in (("gpu", "host-gpu"), ("clone", "host-research-clone"), ("nomark", "host-no-mark")):
+        self.assertEqual(p.stdout.splitlines()[-3:], ["=== M3 SSH GUARD PASSED ===", "BODY-RAN", "=== M3 SSH BODY END ==="])
+        for state, step in (("gpu", "host-gpu"), ("clone", "host-research-clone"), ("nomark", "host-no-mark"),
+                            ("hypervisor", "host-hypervisor")):
             with self.subTest(state=state):
                 p = self.remote(text, state)
                 self.assertEqual(p.returncode, 1)
                 self.assertIn(f"ABORT step={step}", p.stdout)
                 self.assertNotIn("GUARD PASSED", p.stdout)
                 self.assertNotIn("BODY-RAN", p.stdout)
+                self.assertNotIn("BODY END", p.stdout)
 
     def test_remote_side_one_time_guard_allows_missing_mark_only(self):
         self.wrap("--mark-optional")
         text = self.sent()
         self.assertIn("BODY-RAN", self.remote(text, "nomark").stdout)
         self.assertNotIn("BODY-RAN", self.remote(text, "gpu").stdout)
+        self.assertNotIn("BODY-RAN", self.remote(text, "hypervisor").stdout)    # 印を外した形でも、別のホストは通さない
+
+    def test_commands_reading_stdin_do_not_eat_the_rest(self):
+        # 本文の中の命令が標準の入力を読んでも、後ろの行が流れる（C の PR #123 の軽微 1）
+        self.wrap(body="cat >/dev/null\nread x || true\nhead -c 60 >/dev/null || true\necho AFTER-READ\n")
+        p = self.remote(self.sent(), "testhost")
+        self.assertEqual(p.stdout.splitlines()[-2:], ["AFTER-READ", "=== M3 SSH BODY END ==="])
 
     def test_config_template_is_isolated_and_non_interactive(self):
         with open(TEMPLATE) as f:
@@ -116,6 +131,7 @@ class SshGuardedTest(unittest.TestCase):
         self.assertEqual(d["HostName"], "ADDRESS")                     # 宛先は書かない（G が手元で入れる）
         for k, v in (("User", "root"), ("IdentityFile", "~/.ssh/arh-m3-g_ed25519"), ("IdentitiesOnly", "yes"),
                      ("UserKnownHostsFile", "~/.ssh/arh-m3-g.known_hosts"), ("BatchMode", "yes"),
+                     ("HostKeyAlias", "arh-m3-test"), ("StrictHostKeyChecking", "yes"),
                      ("ForwardAgent", "no"), ("ForwardX11", "no"), ("ClearAllForwardings", "yes"), ("ControlMaster", "no")):
             self.assertEqual(d[k], v, k)
 
