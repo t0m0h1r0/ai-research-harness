@@ -6,11 +6,14 @@
 次の全てを満たす時だけ終了 0（merge してよい）。どれかが違えば終了 1 で、理由を出す（merge しない）：
 - PR が開いていて、base が main。
 - `needs:` で始まるラベルが残っていない。
-- C（先頭が【C）と E（先頭が【E）の、**持ち主・協力者が書いた、`判定：` のある、時刻で最新のコメント**で、
-  **本文の最初の `判定：` の直後の語が OK**（「OK ではない」等の打ち消しが続かない）で、**同じ行に今の head の
-  コミットの短いハッシュ（頭 7 字以上）がある**。`判定：` の無いコメント（経過の連絡）は判定に数えない。
-  書式（F の #137 7348018349）：C・E は `判定：OK` か `判定：要修正` と、同じ行に head の 7 字を書く。この書式に
-  合わない文は OK と数えない（安全な側に止まる）。研究のリポジトリの merge の道具と同じ規則（コードは写さない）。
+- C（先頭が【C）と E（先頭が【E）の、持ち主・協力者（OWNER・MEMBER・COLLABORATOR）が書いた**判定のコメント**
+  （本文のどこかに「判定」の語か 7 字以上のハッシュがある物。無い物＝引き継ぎの連絡は数えない）のうち、時刻で最新の物が：
+  - **1 行目だけ**を読み、1 行目の最初の `判定：` の直後の語（間の太字の印・空白は許す）が `OK` で、その直後が行末か
+    「（」「(」「。」「、」「*」「`」のどれか（＝OK）。要修正・不成立・NG・差し戻し・保留・取り下げ は NG。ほか
+    （「OK ではない」「OK ただし…」、1 行目に `判定：` が無い）は「読めない」で、OK でない（安全な側に止まる）。
+  - **1 行目に**今の head のコミットの短いハッシュ（7 字以上、head の頭からの一致）がある。
+  書式（F の #137 7348018349）：C・E は 1 行目に `判定：OK` か `判定：要修正` と head の 7 字を書く。
+  研究のリポジトリの tools/ops/merge_check.py（#501）と同じ規則（コードは写さない。規則を同じにする）。
   レビューを頼んだ後の push は、OK の取り直しが要る。
 読み取りだけ（gh api の読み）。merge はしない。
 """
@@ -24,35 +27,42 @@ import sys
 
 REVIEWERS = {"C": "【C", "E": "【E"}
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}        # 公開のリポジトリ：誰でも【C…と書けるので、書き手を限る（E の重要 2）
-VERDICT = re.compile(r"判定[：:][ \t]*\**[ \t]*([^\s*（(。、，,：:`]+)")   # 本文の最初の「判定：」の直後の語
-NEG_AFTER = re.compile(r"^\**[ \t]*(では|じゃ|で|に)?(な[いくかし]|ありません|なる前)")   # 「OK ではない」「OK になる前」
+JUDGE = re.compile(r"判定[：:][\s*]*(.*)")                 # 1 行目の最初の「判定：」の直後
+HEX = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{7,40}(?![0-9a-fA-F])")
+OK_RE = re.compile(r"^OK(?:$|[（(。、*`])")
+NG_RE = re.compile(r"^(要修正|不成立|NG|差し戻し|保留|取り下げ)")
 
 
-def word(body: str) -> tuple[str | None, str]:
-    """(判定, その行)。判定は ok・ng（OK 以外の語、打ち消しの続く OK）・None（`判定：` が無い＝判定のコメントでない）。"""
-    m = VERDICT.search(body or "")
+def first_line(body: str) -> str:
+    return (body or "").lstrip().split("\n", 1)[0]
+
+
+def word(body: str) -> str | None:
+    """ok・ng・unread（読めない＝OK でない）・None（判定のコメントでない：「判定」の語もハッシュも無い）。"""
+    body = body or ""
+    if "判定" not in body and not HEX.search(body):
+        return None
+    m = JUDGE.search(first_line(body))
     if not m:
-        return None, ""
-    a = body.rfind("\n", 0, m.start()) + 1
-    b = body.find("\n", m.end())
-    line = body[a:] if b < 0 else body[a:b]
-    ok = m.group(1) == "OK" and not NEG_AFTER.match(body[m.end():len(line) + a])
-    return ("ok" if ok else "ng"), line
+        return "unread"
+    if OK_RE.match(m.group(1)):
+        return "ok"
+    return "ng" if NG_RE.match(m.group(1)) else "unread"
 
 
 def verdict(comments: list[dict], prefix: str, head: str) -> tuple[bool, str]:
-    """その書き手の、`判定：` のある時刻で最新のコメントが ok で、同じ行で今の head を名指すか（経過の連絡は選ばない）。"""
-    mine = [c for c in comments if (c.get("body") or "").startswith(prefix)
-            and c.get("author_association") in TRUSTED and word(c.get("body") or "")[0] is not None]
+    """その書き手の、時刻で最新の判定のコメントが ok で、1 行目で今の head を名指すか（引き継ぎの連絡は選ばない）。"""
+    mine = [c for c in comments if (c.get("body") or "").lstrip().startswith(prefix)
+            and c.get("author_association") in TRUSTED and word(c.get("body") or "") is not None]
     if not mine:
-        return False, "判定のコメント（`判定：` のある、持ち主・協力者の書いた物）が無い"
+        return False, "判定のコメント（持ち主・協力者の書いた物）が無い"
     last = max(mine, key=lambda c: c.get("created_at", ""))
-    w, line = word(last["body"])
+    w = word(last["body"])
     if w != "ok":
-        return False, "最新の判定が OK でない"
-    names = set(re.findall(r"(?<![0-9A-Za-z])[0-9a-f]{7,40}(?![0-9A-Za-z])", line))
-    if not any(head.startswith(n) for n in names):
-        return False, f"最新の OK が今の head（{head[:7]}）を名指していない"
+        return False, f"最新の判定が OK でない（{'読めない' if w == 'unread' else 'NG'}）"
+    names = HEX.findall(first_line(last["body"]).lower())
+    if not any(head.lower().startswith(n) for n in names):
+        return False, f"最新の OK の 1 行目が今の head（{head[:7]}）を名指していない"
     return True, f"最新の OK が今の head（{head[:7]}）を名指す"
 
 

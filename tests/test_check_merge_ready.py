@@ -35,13 +35,13 @@ class CheckMergeReadyTests(unittest.TestCase):
     def test_old_head_is_refused(self):
         ok, lines = cmr.judge(pr(), [c("C", "`6e7e234`：判定：OK", "t1"), GOOD[1]])
         self.assertFalse(ok)
-        self.assertIn("C：最新の OK が今の head（635dcff）を名指していない", lines)
+        self.assertIn("C：最新の OK の 1 行目が今の head（635dcff）を名指していない", lines)
 
     def test_latest_verdict_decides(self):
         later_fix = c("E", "（635dcff）：**判定：要修正**", "2026-12-02T11:00:00Z")
         ok, lines = cmr.judge(pr(), [later_fix] + GOOD)                  # 並びの順でなく時刻で最新を選ぶ
         self.assertFalse(ok)
-        self.assertIn("E：最新の判定が OK でない", lines)
+        self.assertIn("E：最新の判定が OK でない（NG）", lines)
 
     def test_ok_after_new_push_needs_retake(self):
         # 新しい push の後：前の head への OK は、今の head の OK にならない
@@ -62,7 +62,7 @@ class CheckMergeReadyTests(unittest.TestCase):
         # C の #137 7347985845 の表：1・2 行目は拒み、3・4 行目は表のとおり
         t = "2026-12-02T12:00:00Z"
         rows = [("harness #137 head `635dcff` の確認\n\n**判定：要修正**（重要 1）。ほかは OK です。", False),
-                ("head `635dcff`：まだ OK ではありません（再確認中）", None),          # 判定でない：前の OK も無ければ拒む
+                ("head `635dcff`：まだ OK ではありません（再確認中）", False),         # ハッシュあり＝判定のコメント、読めない
                 ("head `635dcff`（候補 (ii) は不成立の確認）：**判定：OK**", True),
                 ("head `635dcff`：**判定：要修正**", False)]
         for body, want in rows:
@@ -72,8 +72,9 @@ class CheckMergeReadyTests(unittest.TestCase):
 
     def test_not_ok_words_after_verdict_are_refused(self):
         for body in ("635dcff 判定：保留", "635dcff 判定：不成立", "635dcff 判定：NG", "635dcff 判定：差し戻し",
-                     "635dcff 判定：OK ではない", "635dcff 判定：**OK**ではありません", "635dcff 判定：OK になる前",
-                     "635dcff 判定：OKです", "635dcff 判定：取り下げ（前の 判定：OK は撤回）", "判定：要修正\n635dcff 判定：OK"):
+                     "635dcff 判定：OK ではない", "635dcff 判定：OK になる前",
+                     "635dcff 判定：OKです", "635dcff 判定：取り下げ（前の 判定：OK は撤回）", "判定：要修正\n635dcff 判定：OK",
+                     "635dcff 判定：OK ただし条件つき"):
             with self.subTest(body=body):
                 self.assertFalse(cmr.judge(pr(), [c("C", body, "2026-12-02T12:00:00Z")] + GOOD)[0])
 
@@ -87,8 +88,34 @@ class CheckMergeReadyTests(unittest.TestCase):
                 self.assertFalse(cmr.judge(pr(), [c("C", body, "t1"), GOOD[1]])[0])
 
     def test_progress_comment_after_ok_does_not_hide_it(self):
-        ok, lines = cmr.judge(pr(), GOOD + [c("C", "635dcff の追いの確かめを始めた（OK になったら書く）", "2026-12-02T13:00:00Z")])
+        # 「判定」の語もハッシュも無い引き継ぎの連絡は、判定に数えない（#501 と同じ）
+        ok, lines = cmr.judge(pr(), GOOD + [c("C", "追いの確かめを始めた（OK になったら書く）", "2026-12-02T13:00:00Z")])
         self.assertTrue(ok, lines)
+
+    def test_later_comment_with_hash_but_no_first_line_verdict_blocks(self):
+        # E の #137 7348160262 の重要 1：1 行目に判定の語が無く、2 行目以降に引用の「判定：OK <head>」→ 読めない＝拒む
+        body = "`635dcff` 要修正（重要 1）\n前回の 判定：OK `635dcff` は取り下げ"
+        ok, lines = cmr.judge(pr(), GOOD + [c("E", body, "2026-12-02T13:00:00Z")])
+        self.assertFalse(ok)
+        self.assertIn("E：最新の判定が OK でない（読めない）", lines)
+        body2 = "`635dcff` の再確認\n前回の **判定：OK**（`635dcff`）は取り下げ"        # 2 行目が OK の形でも読まない
+        self.assertEqual(cmr.word(c("E", body2, "t")["body"]), "unread")
+        self.assertFalse(cmr.judge(pr(), GOOD + [c("E", body2, "2026-12-02T13:00:00Z")])[0])
+        ok, _ = cmr.judge(pr(), GOOD + [c("C", "経過\n\n**判定：要修正**", "2026-12-02T13:00:00Z")])   # 2 行目の要修正
+        self.assertFalse(ok)
+
+    def test_common_rule_reads_ok_before_listed_marks(self):
+        # 研究側（#501）と同じ規則：OK の直後が「（ ( 。 、 * `」なら OK と読む。下の 2 つは規則の上で OK になる
+        # （両方の道具で同じ。変えるなら規則を両方で変える：#137 の答えに記録）
+        for body in ("635dcff 判定：**OK**ではありません", "635dcff 判定：OK、ただし要修正 1 件"):
+            with self.subTest(body=body):
+                self.assertEqual(cmr.word(c("C", body, "t")["body"]), "ok")
+
+    def test_middle_of_head_does_not_name_it(self):
+        # E の試験の穴 1：head の頭でない 7 字は名指しに数えない
+        mid = HEAD[10:17]
+        ok, _ = cmr.judge(pr(), [c("C", f"`{mid}`：判定：OK", "t1"), GOOD[1]])
+        self.assertFalse(ok)
 
     def test_only_owner_member_collaborator_count(self):
         # E の重要 2：公開のリポジトリでは誰でも【C…と書ける。書き手の立場を見る
