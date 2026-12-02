@@ -131,6 +131,10 @@ class ProbeControlTests(unittest.TestCase):
         with mock.patch("os.path.lexists", lambda path: not path.endswith("github-arh-orch.env")):
             bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", ProbeRunner())
         self.assertIn("探る対象が無い（arh-orch のトークンのファイルを読める）", bad)
+        # 設定・道具の場所が無い形でも、文を作る所で落ちない（C の軽微：「が」の後に空白の無い文）
+        with mock.patch("os.path.lexists", lambda path: path != "/etc/arh/resume-test"):
+            bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", ProbeRunner())
+        self.assertIn("探る対象が無い（設定の場所に書ける）", bad)
 
 
 if __name__ == "__main__":

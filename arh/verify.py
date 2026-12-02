@@ -543,7 +543,7 @@ def separation_probes(cfg: dict, config_dir: str, runner: Runner) -> list[str]:
             bad.append(what)
     for r, argv, what in checks:
         if not os.path.lexists(argv[2]):         # 探る対象が無いと「できない」は何も示さない：root の側で実在を確かめる（C）
-            bad.append(f"探る対象が無い（{what.split(' が ', 1)[1]}）")
+            bad.append(f"探る対象が無い（{what.split(' が', 1)[-1].strip()}）")
             continue
         rc = probe(r, argv)
         if rc is None:
