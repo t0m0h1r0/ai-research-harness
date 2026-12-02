@@ -328,6 +328,12 @@ def cmd_role_run(a: argparse.Namespace) -> int:
     return dispatch.role_body(cfg, a.role, paths, a.config_dir or cfg["deploy"]["config"], a.stderr)
 
 
+def cmd_git_credential(a: argparse.Namespace) -> int:
+    """git の資格情報の手伝い（#128）。git が呼ぶ。get の時だけ、github.com・設定のリポジトリに限って GH_TOKEN を返す。"""
+    from . import gitcred
+    return gitcred.main([a.action])
+
+
 def cmd_role_record(a: argparse.Namespace) -> int:
     """記録を書く（デプロイの init と、unit の ExecStartPre=+ の start・ExecStopPost=+ の end）。
     成功のときは何も出さない（unit の標準出力は本体の出力のファイルなので、それに混ぜないため）。"""
@@ -466,6 +472,9 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--claude-home", default="~/.claude")
     q.add_argument("--fixture-dir", help="GitHub の代わりに <repo のキー>.jsonl を読む（試験用）")
     q.set_defaults(func=cmd_queue)
+    gc = sub.add_parser("git-credential", help="git の資格情報の手伝い（#128。git が呼ぶ。get だけ）")
+    gc.add_argument("action", nargs="?", default="")
+    gc.set_defaults(func=cmd_git_credential)
     dsp = sub.add_parser("dispatch", help="起動の判定の本体：仕事のある役割だけを 1 つずつ起動する")
     dsp.add_argument("--profile", required=True)
     dsp.add_argument("--local")
