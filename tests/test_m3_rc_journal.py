@@ -21,6 +21,9 @@ class RedactTest(unittest.TestCase):
                 line = f"    \x1b]8;;{url}{end}{url}\x1b]8;;{end}\n"
                 self.assertEqual(self.red(line), "    <URL>")
 
+    def test_unterminated_osc_is_removed_to_end_of_line(self):
+        self.assertEqual(self.red("Continue \x1b]8;;https://claude.ai/code?environment=env_" + "B" * 24 + "\n"), "Continue ")
+
     def test_csi_and_controls_still_removed(self):
         self.assertEqual(self.red("\x1b[2K\x1b[1mConnected\x1b[0m \x01arh-rc\n"), "Connected arh-rc")
 

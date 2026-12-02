@@ -27,6 +27,7 @@ def redactor(names: list[str]):
         # 端末の OSC の並び（リンクの OSC 8 など。ESC ] … BEL か ESC \\ で終わる）を先に除く（E の #107 の r3 の軽微 3：
         # `]8;;` が写しに残った）。続けて CSI の並び
         s = re.sub(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)", "", line.rstrip("\n"))
+        s = re.sub(r"\x1b\][^\x07\x1b]*$", "", s)          # 終わりの無い OSC は行末まで（C の PR #126 の軽微 1）
         s = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", s)
         s = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", s)
         s = re.sub(r"https?://\S+", "<URL>", s)
