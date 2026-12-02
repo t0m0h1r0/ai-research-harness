@@ -505,11 +505,43 @@ def check_auth(cfg: dict, config_dir: str, runner: Runner, paths: Paths,
     return PASS, f"利用者ごとに認証済み（判定と役割 {len(roles)} つ。Claude・GitHub）"
 
 
+def separation_probes(cfg: dict, config_dir: str, runner: Runner) -> list[str]:
+    """(c) の探り（#128、C）：役割の利用者の権限で、ほかの役割の作業の場所を読めない・書けない、GitHub のトークンの
+    ファイル（root の secrets）を読めない、道具と設定の場所に書けない、を `test` で見る（読み書きを試すだけ。何も変えない）。
+    出すのは役割と探りの種類だけ。"""
+    from . import repos as _repos
+    roles = sorted(cfg["roles"])
+    tool = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    checks: list[tuple[str, list[str], str]] = []
+    for r in roles:
+        for o in roles:
+            if o != r:
+                wd = _repos.workdir(cfg, o)
+                checks.append((r, ["test", "-r", wd], f"arh-{r} が arh-{o} の作業の場所を読める"))
+                checks.append((r, ["test", "-w", wd], f"arh-{r} が arh-{o} の作業の場所に書ける"))
+        for u in ["arh-orch"] + [f"arh-{o}" for o in roles]:
+            checks.append((r, ["test", "-r", os.path.join(config_dir, "secrets", f"github-{u}.env")],
+                           f"arh-{r} が {u} のトークンのファイルを読める"))
+        checks.append((r, ["test", "-w", config_dir], f"arh-{r} が設定の場所に書ける"))
+        checks.append((r, ["test", "-w", tool], f"arh-{r} が道具の場所に書ける"))
+    bad = []
+    for r, argv, what in checks:
+        try:
+            p = runner.as_role(r, argv, None, 30)
+        except (RoleBusy, RoleLockMissing, OSError, subprocess.TimeoutExpired):
+            bad.append(f"arh-{r}：探りを動かせない")
+            continue
+        if p.returncode == 0:                    # test が真＝できてしまう
+            bad.append(what)
+    return bad
+
+
 def run_def(cfg: dict, config_dir: str, locks_dir: str | None = None, runner: Runner | None = None,
             paths: Paths | None = None, out_dir_fn: Callable[[str], str] = out_dir_for) -> dict[str, tuple[str, str]]:
     """(d)(e)(f) の結果（項目のキー → (結果, 詳細)）。deploy の verify_items が使う。locks_dir は <state>/locks。"""
     runner, paths = runner or Runner(locks=locks_dir), paths or Paths()
-    return {"b-auth": check_auth(cfg, config_dir, runner, paths),
+    return {"c-probes": separation_probes(cfg, config_dir, runner),
+            "b-auth": check_auth(cfg, config_dir, runner, paths),
             "d-models": check_models(cfg, config_dir, runner, paths),
             "e-research-tests": check_research_tests(cfg, runner, paths),
             "f-reproduction": check_reproduction(cfg, runner, paths, out_dir_fn)}

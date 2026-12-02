@@ -252,6 +252,15 @@ class AdminTests(unittest.TestCase):
                                           ["systemctl", "is-enabled", "arh-dispatch.timer"],
                                           ["systemctl", "is-active", "arh-dispatch.timer"]])
 
+    def test_dry_run_right_after_apply_needs_no_user_or_ownership_change(self):
+        # (c) 権限の分離（#128）は、当てた直後の dry-run で os-users・ownership の要る操作が 0 であることを PASS の条件にする：
+        # その前提（管理者の段は冪等）を固定する（E の #128 の追加）
+        self.assertTrue(self.admin()["ok"])
+        rep = self.admin(dry=True)
+        by = {s["stage"]: s for s in rep["stages"]}
+        for k in ("os-users", "ownership"):
+            self.assertEqual((by[k]["actions"], by[k]["problems"]), ([], []), k)
+
     def _no(self, *bins):
         for b in bins:
             os.unlink(self.p(b))
@@ -365,6 +374,8 @@ class AdminTests(unittest.TestCase):
         args = line.split("bin/arh", 1)[1].split()
         args = [a.replace("%i", "a") for a in args]
         args = [self.p(a) if a.startswith(("/etc/", "/var/")) else a for a in args]   # 展開した場所に向ける
+        import sys as _sys
+        _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         from tests_helpers_token import fake_token_file
         tok = fake_token_file(self.tmp.name)
         with mock.patch.dict(os.environ, {"INVOCATION_ID": "0123abcd", "GH_TOKEN": "arh-test-" + "token-" + "mark"}), \
