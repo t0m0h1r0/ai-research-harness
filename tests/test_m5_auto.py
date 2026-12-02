@@ -150,7 +150,8 @@ class M5AutoBase(unittest.TestCase):
     def env(self, **kw):
         e = {"PATH": self.bin, "FAKE_DIR": self.fake, "FAKE_JR": JR, "M5_PROC": self.proc, "M5_KILL": self.kill,
              "M5_BOOT_ID_FILE": os.path.join(self.fake, "boot_id"), "M5_POLL": "0", "M5_LIMIT": "5",
-             "M5_SECTION_C": self.section_c, "HOME": self.tmp, "LANG": "C.UTF-8"}
+             "M5_SECTION_C": self.section_c, "M5_RESEARCH_LOCAL": os.path.join(self.tmp, "opt-arh-tool-local"),
+             "HOME": self.tmp, "LANG": "C.UTF-8"}
         e.update(kw)
         return e
 
@@ -232,10 +233,11 @@ class AutoTest(M5AutoBase):
         self._assert_stopped_at("check", "no-test-host-mark", c_ran=False)
         self.assertEqual(self.calls(), [])
 
-    def test_gpu_present_does_nothing(self):
-        self._script(os.path.join(self.bin, "nvidia-smi"), "#!/bin/bash\nexit 0\n")
+    def test_research_tooling_present_does_nothing(self):
+        # GPU の有無は使わない（ユーザーの指示その 35）。研究のホストの運用の道具の置き場があれば何もしない
+        os.makedirs(os.path.join(self.tmp, "opt-arh-tool-local"))
         self.assertEqual(self.run_auto().returncode, 1)
-        self._assert_stopped_at("check", "gpu-present", c_ran=False)
+        self._assert_stopped_at("check", "research-tooling", c_ran=False)
 
     def test_unexpected_reboot_still_makes_bundle(self):
         # 予定より前の再起動（4 回目の形）：止める・判定・再起動はせず、区間 C で束だけを作り、回収で出せる（C の重要 1）

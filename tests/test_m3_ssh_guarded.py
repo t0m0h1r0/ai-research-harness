@@ -114,8 +114,10 @@ class SshGuardedTest(unittest.TestCase):
             os.makedirs(os.path.join(root, "etc/pve"))
         if state != "nomark":
             open(os.path.join(root, "etc/arh-test-host"), "w").close()
-        if state == "gpu":
-            open(os.path.join(root, "dev/nvidia0"), "w").close()
+        if state in ("testhost", "tooling"):
+            open(os.path.join(root, "dev/nvidia0"), "w").close()          # 試験用のホストにも GPU がある（指示その 35）
+        if state == "tooling":
+            os.makedirs(os.path.join(root, "opt/arh-tool-local"))
         if state == "clone":
             os.makedirs(os.path.join(root, "root/work/x/basilisk-cupy/.git"))
         lines = text.splitlines()
@@ -129,7 +131,7 @@ class SshGuardedTest(unittest.TestCase):
         text = self.sent()
         p = self.remote(text, "testhost")
         self.assertEqual(p.stdout.splitlines()[-3:], ["=== M3 SSH GUARD PASSED ===", "BODY-RAN", "=== M3 SSH BODY END rc=0 ==="])
-        for state, step in (("gpu", "host-gpu"), ("clone", "host-research-clone"), ("nomark", "host-no-mark"),
+        for state, step in (("tooling", "host-research-tooling"), ("clone", "host-research-clone"), ("nomark", "host-no-mark"),
                             ("hypervisor", "host-hypervisor")):
             with self.subTest(state=state):
                 p = self.remote(text, state)
@@ -143,7 +145,7 @@ class SshGuardedTest(unittest.TestCase):
         self.wrap("--mark-optional")
         text = self.sent()
         self.assertIn("BODY-RAN", self.remote(text, "nomark").stdout)
-        self.assertNotIn("BODY-RAN", self.remote(text, "gpu").stdout)
+        self.assertNotIn("BODY-RAN", self.remote(text, "tooling").stdout)
         self.assertNotIn("BODY-RAN", self.remote(text, "hypervisor").stdout)    # 印を外した形でも、別のホストは通さない
 
     def test_commands_reading_stdin_do_not_eat_the_rest(self):
@@ -160,8 +162,8 @@ class SshGuardedTest(unittest.TestCase):
         self.wrap(body="f() {\necho IN\n}\nf\necho AFTER\n")                  # 中括弧を含む正しい本文
         text = self.sent()
         self.assertNotIn("echo IN", text)                                       # 本文は構造の行に出ない
-        p = self.remote(text, "gpu")
-        self.assertEqual(p.stdout.splitlines()[-1:], [l for l in p.stdout.splitlines() if "ABORT step=host-gpu" in l])
+        p = self.remote(text, "tooling")
+        self.assertEqual(p.stdout.splitlines()[-1:], [l for l in p.stdout.splitlines() if "ABORT step=host-research-tooling" in l])
         self.assertNotIn("AFTER", p.stdout)
         self.assertEqual(self.remote(text, "testhost").stdout.splitlines()[-3:], ["IN", "AFTER", "=== M3 SSH BODY END rc=0 ==="])
 
