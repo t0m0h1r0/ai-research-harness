@@ -40,7 +40,7 @@ class FakeGitHub:
                 return self.comments[:self.page], {"Link": f'<{API}/repos/o/r/issues/7/comments?per_page=100&page=2>; rel="next"'}
             return (self.comments[self.page:] if self.page else self.comments), {}
         if "/pulls/7/files" in url:
-            fs = [{"filename": f} for f in self.files]
+            fs = [dict(f) if isinstance(f, dict) else {"filename": f} for f in self.files]
             if self.files_page and "page=2" not in url:          # 変更のファイルの一覧も 2 ページに分ける（E の #140 の試験の穴）
                 return fs[:self.files_page], {"Link": f'<{API}/repos/o/r/pulls/7/files?per_page=100&page=2>; rel="next"'}
             return (fs[self.files_page:] if self.files_page else fs), {}
@@ -57,17 +57,28 @@ class CiTests(unittest.TestCase):
             return vd.ci(env, http=gh)
 
     def test_protected_change_on_the_second_files_page_needs_e(self):
-        # 要る担当を C だけにした時（研究側の設計）：2 ページ目の .github/ の変更でも、E を足す（1 ページだけ読むと漏れる）
-        files = \
-            tuple(f"arh/f{i}.py" for i in range(100)) + (".github/workflows/x.yml",)
+        # 2 ページ目の .github/ の変更でも、E を足す（1 ページだけ読むと漏れる）。1 ページ目は C の場所だけ
+        files = tuple(f"basilisk_cupy/f{i}.py" for i in range(100)) + (".github/workflows/x.yml",)
         gh = FakeGitHub(FULL_OK[:1], files=files, files_page=100)
-        self.run_ci({"pull_request": {"number": 7}}, gh, ARH_VERDICT_REVIEWERS="C")
+        self.run_ci({"pull_request": {"number": 7}}, gh)
         concl, summary = self.check(gh)
         self.assertEqual(concl, "failure")
         self.assertIn("E：判定のコメント", summary)
-        gh2 = FakeGitHub(FULL_OK[:1], files=files[:100], files_page=50)       # 守る場所が無ければ C だけで通る
-        self.run_ci({"pull_request": {"number": 7}}, gh2, ARH_VERDICT_REVIEWERS="C")
+        gh2 = FakeGitHub(FULL_OK[:1], files=files[:100], files_page=50)       # C の場所だけなら C だけで通る
+        self.run_ci({"pull_request": {"number": 7}}, gh2)
         self.assertEqual(self.check(gh2)[0], "success")
+
+    def test_rename_out_of_a_protected_place_in_ci(self):
+        gh = FakeGitHub(FULL_OK[:1], files=({"filename": "design/x.yml", "previous_filename": ".github/workflows/v.yml"},))
+        self.run_ci({"pull_request": {"number": 7}}, gh)
+        concl, summary = self.check(gh)
+        self.assertEqual(concl, "failure")
+        self.assertIn("E：判定のコメント", summary)
+
+    def test_env_can_only_add(self):
+        gh = FakeGitHub(FULL_OK[:1], files=("basilisk_cupy/x.py",))
+        self.run_ci({"pull_request": {"number": 7}}, gh, ARH_VERDICT_REVIEWERS="E")
+        self.assertEqual(self.check(gh)[0], "failure")                        # 環境の変数で E を足した
 
     def check(self, gh):
         self.assertEqual(len(gh.posts), 1, gh.posts)
@@ -155,15 +166,61 @@ class CiTests(unittest.TestCase):
 
 
 class RequiredTests(unittest.TestCase):
-    def test_protected_paths_need_e(self):
-        self.assertEqual(vd.required([".github/workflows/x.yml"], ("C",)), ["C", "E"])
-        self.assertEqual(vd.required(["tools/ops/verdict.py"], ("C",)), ["C", "E"])
-        self.assertEqual(vd.required(["arh/x.py"], ("C",)), ["C"])
-        self.assertEqual(vd.required(None, ("C", "E")), ["C", "E"])
+    """変えたファイルの場所から要る監修を決める（ユーザーの確認その 42 の 4）。"""
+
+    def test_path_table(self):
+        cases = {
+            ("basilisk_cupy/time/rk.py",): ["C"],
+            ("design/482_x.md",): ["C"], ("design/checks/a.py",): ["C"], ("docs/checks/268_h2.py",): ["C"],
+            ("tools/derive_face_ccd.py",): ["C"],
+            (".github/workflows/verdict.yml",): ["E"], ("tools/ops/merge_check.py",): ["E"], ("tests/test_vof.py",): ["E"],
+            ("docs/notes/170_x.md",): ["C", "E"], ("docs/figures/a.png",): ["C", "E"],
+            ("docs/operations.md",): ["C|E"], ("README.md",): ["C|E"], ("docs/development.md",): ["C|E"],
+            ("prototypes/g1/run.py",): ["C", "E"], ("cases/x.py",): ["C", "E"], ("arh/deploy.py",): ["C", "E"],
+            ("requirements/a.md",): ["C", "E"], ("docs/requirements.md",): ["C", "E"],
+            ("basilisk_cupy/x.py", "tests/test_x.py"): ["C", "E"],
+            ("docs/operations.md", "design/x.md"): ["C", "C|E"],
+            ("docs/operations.md", "basilisk_cupy/a.py", "tests/b.py"): ["C", "E"],   # 両方が要れば、どちらかの枠は消える
+        }
+        for files, want in cases.items():
+            with self.subTest(files=files):
+                self.assertEqual(vd.required(list(files)), want)
+        self.assertEqual(vd.required(None), ["C", "E"])                       # 分からない時は両方
+        self.assertEqual(vd.required([]), ["C", "E"])
+
+    def test_labels_body_env_only_add(self):
+        pr = {"labels": [{"name": "needs:e"}, {"name": "owner:c"}], "body": "説明\n要る監修：C・E\n"}
+        self.assertEqual(vd.extra_from(pr, {"ARH_VERDICT_REVIEWERS": "C"}), ("E", "C", "E", "C"))
+        self.assertEqual(vd.required(["design/x.md"], vd.extra_from({"labels": [{"name": "needs:e"}]})), ["C", "E"])
+        self.assertEqual(vd.required(["basilisk_cupy/x.py", "tests/y.py"], ("C",)), ["C", "E"])   # 減らせない
+
+    def test_either_slot(self):
+        pr = {"state": "open", "head": {"sha": HEAD}, "base": {"ref": "main"}, "labels": []}
+        for oks, want in (([FULL_OK[0]], True), ([FULL_OK[1]], True), ([], False)):
+            with self.subTest(n=len(oks)):
+                ok, lines = vd.judge(pr, oks, files=["docs/operations.md"], min_len=40)
+                self.assertEqual(ok, want, lines)
+                self.assertIn("要る監修：C か E（どちらか 1 人）", lines)
+
+    def test_either_slot_refuses_when_the_other_says_fix(self):
+        # E の #144 の重要 2：「C か E」の枠は、もう一方の最新の判定が要修正なら通さない
+        pr = {"state": "open", "head": {"sha": HEAD}, "base": {"ref": "main"}, "labels": []}
+        fix = c("E", f"head `{HEAD}`：**判定：要修正**", "2026-12-02T12:00:00Z")
+        ok, lines = vd.judge(pr, [FULL_OK[0], fix], files=["docs/operations.md"], min_len=40)
+        self.assertFalse(ok, lines)
+        old = c("E", "head `" + "9" * 40 + "`：判定：OK", "2026-12-02T12:00:00Z")     # 古い head への OK も通さない
+        self.assertFalse(vd.judge(pr, [FULL_OK[0], old], files=["docs/operations.md"], min_len=40)[0])
+        self.assertTrue(vd.judge(pr, [FULL_OK[0]], files=["docs/operations.md"], min_len=40)[0])   # 判定の無い担当は数えない
+
+    def test_renamed_files_count_the_old_place(self):
+        # E の #144 の重要 1：.github/ のファイルを design/ へ移しても、E が要る
+        entries = [{"filename": "design/x.yml", "previous_filename": ".github/workflows/verdict.yml", "status": "renamed"}]
+        self.assertEqual(vd.changed_paths(entries), ["design/x.yml", ".github/workflows/verdict.yml"])
+        self.assertEqual(vd.required(vd.changed_paths(entries)), ["C", "E"])
 
     def test_missing_e_on_protected_change_fails(self):
         pr = {"state": "open", "head": {"sha": HEAD}, "base": {"ref": "main"}, "labels": []}
-        ok, lines = vd.judge(pr, FULL_OK[:1], files=[".github/workflows/verdict.yml"], min_len=40, base_reviewers=("C",))
+        ok, lines = vd.judge(pr, FULL_OK[:1], files=[".github/workflows/verdict.yml", "design/x.md"], min_len=40)
         self.assertFalse(ok)
         self.assertIn("E：判定のコメント（持ち主・協力者の書いた物）が無い", lines)
 

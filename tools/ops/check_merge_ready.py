@@ -30,7 +30,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from verdict import HEX, JUDGE, NG_RE, OK_RE, REVIEWERS, TRUSTED, first_line, judge, verdict, word  # noqa: E402,F401
+from verdict import HEX, JUDGE, NG_RE, OK_RE, REVIEWERS, TRUSTED, changed_paths, first_line, judge, verdict, word  # noqa: E402,F401
 # 読みの規則は verdict.py の 1 つの実装（CI と同じ。B その 34 の 4：2 つの実装を作らない）
 
 
@@ -51,10 +51,11 @@ def main(argv: list[str], gh=None, run=None) -> int:
     try:
         pr = gh(f"repos/{repo}/pulls/{n}")
         comments = gh(f"repos/{repo}/issues/{n}/comments?per_page=100")
-    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
+        files = changed_paths(gh(f"repos/{repo}/pulls/{n}/files?per_page=100"))   # 要る監修を場所から決める（改名は元も）
+    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, KeyError, TypeError) as e:
         print(f"PR {n}：確かめられない（{e}）。merge しない")
         return 1
-    ok, lines = judge(pr, comments)
+    ok, lines = judge(pr, comments, files=files, env=dict(os.environ))
     sha = (pr.get("head") or {}).get("sha") or ""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         ok = False

@@ -141,6 +141,8 @@ class MainMergeTests(unittest.TestCase):
 
         def fake(path):
             self.reads.append(path)
+            if path.endswith("/files?per_page=100"):
+                return [{"filename": "arh/x.py"}]              # 当たらない場所＝C・E の両方
             if "/pulls/" in path:
                 return pr(head=next(it))
             return GOOD
@@ -166,7 +168,7 @@ class MainMergeTests(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         a = self.calls[0]
         self.assertEqual(a[a.index("--match-head-commit") + 1], HEAD)        # 40 字のまま（7 字に縮めない）
-        self.assertEqual(len([r for r in self.reads if "/pulls/" in r]), 1)  # head を取り直さない
+        self.assertEqual(len([r for r in self.reads if "/pulls/" in r and not r.endswith("/files?per_page=100")]), 1)  # head を取り直さない
         self.assertIn(HEAD, out)
 
     def test_no_merge_without_flag_or_when_refused(self):
