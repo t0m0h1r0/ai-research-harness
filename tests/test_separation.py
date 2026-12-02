@@ -138,6 +138,18 @@ class ProbeControlTests(unittest.TestCase):
             bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", Raising())
         self.assertIn("arh-a：探りを動かせない", bad)
 
+    def test_runner_error_on_a_control_probe_is_reported(self):
+        # 対照（自分の作業の場所）の探りで runner が時間切れなら、問題にする（E の軽微）
+        class RaisingOwn(ProbeRunner):
+            def as_role(self, r, argv, cwd, timeout):
+                if argv[2].endswith(f"/{r}"):
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                return subprocess.CompletedProcess(argv, 1, "", "")
+        with mock.patch("os.path.lexists", lambda path: True):
+            bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", RaisingOwn())
+        self.assertIn("arh-a：探りを動かせない", bad)
+        self.assertIn("arh-f：探りを動かせない", bad)
+
     def test_missing_target_is_reported(self):
         with mock.patch("os.path.lexists", lambda path: not path.endswith("github-arh-orch.env")):
             bad = vf.separation_probes(self.cfg, "/etc/arh/resume-test", ProbeRunner())
