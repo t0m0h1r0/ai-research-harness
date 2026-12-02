@@ -13,8 +13,8 @@
 - 時刻で最新の判定のコメントが OK で、**1 行目に今の head の SHA**（手の道具は頭からの 7 字以上、CI は 40 字の全体）。
 
 CI（`python3 -I tools/ops/verdict.py ci`。verdict.yml が、既定の枝の定義で、PR のコードを取らずに流す）：
-PR の head の完全な SHA に、check run `arh-verdict` を作る（success／failure）。要る担当は既定で C・E
-（`ARH_VERDICT_REVIEWERS`、例 `C`。守る場所を変える PR には E を必ず足す）。push の後の新しい head には、
+PR の head の完全な SHA に、check run `arh-verdict` を作る（success／failure）。要る担当は、変えたファイルの場所から
+決める（PATH_RULES。当たらない場所は両方）。ラベル・本文の「要る監修：」・環境の変数 `ARH_VERDICT_REVIEWERS` は足すだけ。push の後の新しい head には、
 新しい OK が出るまで success が無い。標準ライブラリだけ（urllib）。トークンは環境の GH_TOKEN（GitHub Actions の物）。
 """
 
@@ -35,6 +35,17 @@ HEX = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{7,40}(?![0-9a-fA-F])")
 OK_RE = re.compile(r"^OK(?:\*\*)?\s*(?:$|[（(。])")   # 研究側 #501（8a0f943）と同じ：「、」「*」「`」・語は読めない
 NG_RE = re.compile(r"^(要修正|不成立|NG|差し戻し|保留|取り下げ)")
 PROTECTED_PATHS = (".github/", "tools/ops/")             # これを変える PR は E の判定が必須（B その 34 の 4 (c)）
+# 変えたファイルの場所から、要る監修を決める（ユーザーの確認その 42 の 4、F の harness #65 7353592403。研究の側の規約 2.1 の
+# 分担の表）。上から順に、最初に当たった行を使う。"C"・"E"＝その担当、"C,E"＝両方、"C|E"＝どちらか 1 人の OK で足りる。
+# 当たらない場所は両方（決められない場所は両方）。ラベル・PR の本文・環境の変数は、担当を足すことだけができ、減らせない。
+PATH_RULES = (
+    ("basilisk_cupy/", "C"),                       # ライブラリの本体（加えて全ての試験：規約）
+    ("design/", "C"), ("docs/checks/", "C"), ("tools/derive_", "C"),          # 設計・導出・その自己点検
+    (".github/", "E"), ("tools/ops/", "E"), ("tests/", "E"),                  # CI・評価の道具・試験
+    ("docs/notes/", "C,E"), ("docs/figures/", "C,E"),                          # 正式の本の結果・試作の段の合否の記録
+    ("docs/operations.md", "C|E"), ("docs/development.md", "C|E"), ("README.md", "C|E"),   # 規約
+)
+BODY_NEED = re.compile(r"^\s*要る監修\s*[：:]\s*(.+)$", re.M)               # PR の本文の「要る監修：C・E」（足すだけ）
 
 
 def first_line(body: str) -> str:
@@ -77,16 +88,36 @@ def verdict(comments: list[dict], prefix: str, head: str, min_len: int = 7) -> t
     return True, f"最新の OK が今の head（{head[:7]}）を名指す"
 
 
-def required(files: list[str] | None, base: tuple[str, ...] = ("C", "E")) -> list[str]:
-    """判定の要る担当。既定は C・E。守る場所（.github/・tools/ops/）を変える PR は、E を必ず含む。"""
-    need = list(base)
-    if files and any(f.startswith(PROTECTED_PATHS) for f in files) and "E" not in need:
-        need.append("E")
-    return need
+def rule_for(path: str) -> str:
+    for prefix, need in PATH_RULES:
+        if path == prefix or path.startswith(prefix):
+            return need
+    return "C,E"
+
+
+def required(files: list[str] | None, extra: tuple[str, ...] = ()) -> list[str]:
+    """要る監修の枠の並び（"C"・"E"・"C|E"）。files が分からない時は両方。extra（ラベル・本文・環境の変数）は足すだけ。"""
+    slots: set[str] = set()
+    for f in (files or [""]):
+        need = rule_for(f) if files else "C,E"
+        slots |= set(need.split(",")) if "|" not in need else {need}
+    slots |= {x for x in extra if x in REVIEWERS}
+    if "C" in slots and "E" in slots:
+        slots.discard("C|E")                         # 両方が要るなら、どちらか 1 人の枠は満たされる
+    return [x for x in ("C", "E", "C|E") if x in slots]
+
+
+def extra_from(pr: dict, env: dict | None = None) -> tuple[str, ...]:
+    """足す担当：needs: のラベル、本文の「要る監修：」、環境の変数 ARH_VERDICT_REVIEWERS。どれも減らせない。"""
+    out = [l["name"].split(":", 1)[1].upper() for l in pr.get("labels", []) if l.get("name", "").startswith("needs:")]
+    for m in BODY_NEED.finditer(pr.get("body") or ""):
+        out += [x for x in ("C", "E") if x in m.group(1)]
+    out += [x.strip() for x in ((env or {}).get("ARH_VERDICT_REVIEWERS") or "").split(",") if x.strip()]
+    return tuple(x for x in out if x in REVIEWERS)
 
 
 def judge(pr: dict, comments: list[dict], *, files: list[str] | None = None, min_len: int = 7,
-          need_base_main: bool = True, base_reviewers: tuple[str, ...] = ("C", "E")) -> tuple[bool, list[str]]:
+          need_base_main: bool = True, env: dict | None = None) -> tuple[bool, list[str]]:
     lines, ok = [], True
     if pr.get("state") != "open":
         ok = False
@@ -102,10 +133,19 @@ def judge(pr: dict, comments: list[dict], *, files: list[str] | None = None, min
     if not re.fullmatch(r"[0-9a-f]{40}", head):
         ok = False
         lines.append("head の完全な SHA が読めない")
-    for who in required(files, base_reviewers):
-        good, why = verdict(comments, REVIEWERS[who], head, min_len)
+    slots = required(files, extra_from(pr, env))
+    lines.append("要る監修：" + "・".join("C か E（どちらか 1 人）" if x == "C|E" else x for x in slots))
+    for slot in slots:
+        if slot == "C|E":
+            res = [(w, *verdict(comments, REVIEWERS[w], head, min_len)) for w in ("C", "E")]
+            good = any(g for _, g, _ in res)
+            ok = ok and good
+            lines.append("C か E：" + ("・".join(f"{w} {why}" for w, g, why in res if g) if good
+                                       else "どちらの OK も無い（" + "／".join(f"{w}：{why}" for w, _, why in res) + "）"))
+            continue
+        good, why = verdict(comments, REVIEWERS[slot], head, min_len)
         ok = ok and good
-        lines.append(f"{who}：{why}")
+        lines.append(f"{slot}：{why}")
     return ok, lines
 
 
@@ -151,8 +191,7 @@ def ci(env: dict, http=None) -> int:
         return 0
     comments = _all(http, f"{api}/repos/{repo}/issues/{n}/comments?per_page=100", token)
     files = [f["filename"] for f in _all(http, f"{api}/repos/{repo}/pulls/{n}/files?per_page=100", token)]
-    base = tuple(x for x in (env.get("ARH_VERDICT_REVIEWERS") or "C,E").split(",") if x in REVIEWERS) or ("C", "E")
-    ok, lines = judge(pr, comments, files=files, min_len=40, need_base_main=False, base_reviewers=base)
+    ok, lines = judge(pr, comments, files=files, min_len=40, need_base_main=False, env=env)
     sha = pr["head"]["sha"]
     for l in lines:
         print(f"PR {n}：{l}")
