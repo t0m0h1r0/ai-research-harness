@@ -5,6 +5,6 @@ if command -v nvidia-smi >/dev/null 2>&1 || compgen -G "$R/dev/nvidia*" >/dev/nu
   stop host-gpu "GPU がある。研究のホストの見込み"
 fi
 command -v find >/dev/null 2>&1 || stop host-no-find "find が無く、研究のクローンを確かめられない"
-c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 5 -type d -name basilisk-cupy -not -path "$R/srv/arh/*" -print -quit 2>/dev/null || true)   # 無い場所があっても、set -e の下で黙って止まらない
+c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 6 -name .git -path "*/basilisk-cupy/.git" -not -path "$R/srv/arh/*" -print -quit 2>/dev/null || true)   # 無い場所があっても、set -e の下で黙って止まらない
 [ -z "$c" ] || stop host-research-clone "研究のリポジトリのクローンがある。研究のホストの見込み"
 echo "=== M3 HOST OK ==="

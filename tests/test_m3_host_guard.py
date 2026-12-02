@@ -30,6 +30,15 @@ class HostGuardTest(unittest.TestCase):
         os.makedirs(os.path.dirname(p), exist_ok=True)
         open(p, "w").close()
 
+    def clone(self, rel, kind):
+        p = os.path.join(self.root, rel)
+        os.makedirs(p)
+        if kind == "dir":
+            os.makedirs(os.path.join(p, ".git"))
+        else:
+            with open(os.path.join(p, ".git"), "w") as f:
+                f.write("gitdir: /elsewhere\n")
+
     def run_guard(self, *args):
         env = {"PATH": self.bin, "M3_GUARD_ROOT": self.root, "LANG": "C.UTF-8"}
         return subprocess.run([os.path.join(self.bin, "bash"), GUARD, *args], env=env, capture_output=True, text=True,
@@ -63,11 +72,31 @@ class HostGuardTest(unittest.TestCase):
         self.assertEqual(self.run_guard().returncode, 0)
 
     def test_research_clone_outside_deploy_area_stops(self):
-        os.makedirs(os.path.join(self.root, "root/work/x/basilisk-cupy"))
-        self.assertStops("host-research-clone")
+        # git のクローン（.git がディレクトリ）と、worktree（.git がファイル）のどちらでも止まる。深さ 5 の根まで見る
+        for rel, kind in (("root/work/x/basilisk-cupy", "dir"), ("home/u/w/basilisk-cupy", "file"),
+                          ("var/a/b/c/basilisk-cupy", "dir")):
+            with self.subTest(rel=rel, kind=kind):
+                self.setUp()
+                self.clone(rel, kind)
+                self.assertStops("host-research-clone")
+
+    def test_same_name_without_git_is_not_counted(self):
+        # 試験用のホストにある、名だけが同じ物（基盤の道具のクローンの profiles、展開の設定・状態の場所）は数えない
+        # （0.7 の用意が試験用のホストで host-research-clone で止まった。#107、2026-12-02）
+        for rel in ("opt/arh-tool/profiles/basilisk-cupy", "opt/arh-m3-tool/profiles/basilisk-cupy",
+                    "etc/arh/basilisk-cupy", "var/lib/arh/basilisk-cupy"):
+            os.makedirs(os.path.join(self.root, rel))
+        os.makedirs(os.path.join(self.root, "opt/arh-tool/.git"))       # 道具のクローン自身の .git は、名が違う
+        p = self.run_guard()
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "=== M3 HOST OK ==="))
+
+    def test_clone_deeper_than_depth_5_is_not_seen(self):
+        # 範囲は前の版と同じ（クローンの根が深さ 5 まで）。広げも狭めもしていないことの確かめ
+        self.clone("a/b/c/d/e/basilisk-cupy", "dir")
+        self.assertEqual(self.run_guard().returncode, 0)
 
     def test_clone_in_deploy_area_is_not_counted(self):
-        os.makedirs(os.path.join(self.root, "srv/arh/basilisk-cupy/a/basilisk-cupy"))   # 展開の場所（M5 の試験の形）
+        self.clone("srv/arh/basilisk-cupy/a/basilisk-cupy", "dir")      # 展開の場所（M5 の試験の形）
         self.assertEqual(self.run_guard().returncode, 0)
 
     def test_missing_or_linked_mark_stops(self):
@@ -108,7 +137,7 @@ class HostGuardTest(unittest.TestCase):
 
     def test_missing_find_stops_instead_of_passing(self):
         # find が無いと、クローンの検査が黙って通る形だった（偽物の環境の確かめで見つけた）。止める
-        os.makedirs(os.path.join(self.root, "root/work/x/basilisk-cupy"))
+        self.clone("root/work/x/basilisk-cupy", "dir")
         os.unlink(os.path.join(self.bin, "find"))
         self.assertStops("host-no-find")
 

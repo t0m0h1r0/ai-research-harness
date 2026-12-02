@@ -14,10 +14,14 @@ stop() { echo "=== M3 ABORT step=$1（$2。何も作っていない） ==="; exi
 if command -v nvidia-smi >/dev/null 2>&1 || compgen -G "$R/dev/nvidia*" >/dev/null; then
   stop host-gpu "GPU がある。研究のホストの見込み"
 fi
-# (2) 研究のリポジトリのクローン（展開の場所 /srv/arh の外。深さ 5 まで、別のファイルの木はたどらない）。
+# (2) 研究のリポジトリの git のクローン：名が basilisk-cupy で、その中に .git（ディレクトリか、worktree のファイル）がある物。
+#     展開の場所 /srv/arh の外。クローンの根は深さ 5 まで（.git は 6）、別のファイルの木はたどらない。
+#     名だけでは数えない：基盤の道具のクローンの profiles/basilisk-cupy や、展開の設定・状態の /etc/arh/basilisk-cupy・
+#     /var/lib/arh/basilisk-cupy は、試験用のホストにもある（0.7 の用意が試験用のホストで止まった。#107、2026-12-02）。
+#     -exec などの外の命令に頼らず、find の 1 回の呼び出しで見る
 # find が無ければ確かめられないので止める（黙って通さない：|| true は、探す場所が無い時のため）
 command -v find >/dev/null 2>&1 || stop host-no-find "find が無く、研究のクローンを確かめられない"
-c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 5 -type d -name basilisk-cupy -not -path "$R/srv/arh/*" -print -quit 2>/dev/null || true)   # 無い場所があっても、set -e の下で黙って止まらない
+c=$(find "$R/" "$R/root" "$R/home" "$R/srv" "$R/opt" -xdev -maxdepth 6 -name .git -path "*/basilisk-cupy/.git" -not -path "$R/srv/arh/*" -print -quit 2>/dev/null || true)   # 無い場所があっても、set -e の下で黙って止まらない
 [ -z "$c" ] || stop host-research-clone "研究のリポジトリのクローンがある。研究のホストの見込み"
 # (3) 試験用のホストの印（用意の時に 1 回だけ置く。毎回の手順では置かない）
 if [ "${1:-}" != --mark-optional ]; then
