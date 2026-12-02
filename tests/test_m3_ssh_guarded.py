@@ -1,6 +1,7 @@
 """tools/m3/ssh_guarded.sh（#107 の試験用のホストへの SSH の経路）の試験。偽の ssh（引数と標準の入力を残すだけ。網に出ない）
 で、送る本文が「ホストの検査 → 印の行 → 命令」の順であることを確かめ、その本文を、向こう側の代わりに偽の根（R=）で流して、
 検査が止めた時に命令が流れないことを確かめる。研究のホストで、送る本文そのもの（R= のまま）は流さない。"""
+import base64
 import os
 import shutil
 import subprocess
@@ -24,7 +25,7 @@ class SshGuardedTest(unittest.TestCase):
         self.fake = os.path.join(self.tmp, "fake")
         for d in (self.bin, self.fake):
             os.makedirs(d)
-        for t in ("bash", "grep", "cat", "dirname", "find", "head"):
+        for t in ("bash", "grep", "cat", "dirname", "find", "head", "base64", "printf"):
             os.symlink(shutil.which(t), os.path.join(self.bin, t))
         with open(os.path.join(self.bin, "ssh"), "w") as f:
             f.write(FAKE_SSH)
@@ -51,13 +52,17 @@ class SshGuardedTest(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
         with open(os.path.join(self.fake, "args")) as f:
             self.assertEqual(f.read().splitlines(), ["-F", self.conf, "-T", "arh-m3-test", "bash -s"])
-        self.assertEqual(self.sent().splitlines(),
-                         ["m3_main() {"] + self.body_of(PASTE) + ['echo "=== M3 SSH GUARD PASSED ==="', "echo BODY-RAN",
-                          'echo "=== M3 SSH BODY END ==="', "}", "m3_main </dev/null"])
+        lines = self.sent().splitlines()
+        self.assertEqual(lines[:-5], ["m3_main() {"] + self.body_of(PASTE) + ['echo "=== M3 SSH GUARD PASSED ==="'])
+        self.assertEqual(lines[-4:], ['echo "=== M3 SSH BODY END rc=$rc ==="', 'return "$rc"', "}", "m3_main </dev/null"])
+        run = lines[-5]                                                  # 本文は base64 の引数（構造の行に本文の文字が出ない）
+        b64 = run.split("'%s' '", 1)[1].split("'", 1)[0]
+        self.assertEqual(run, f"bash -c \"$(printf '%s' '{b64}' | base64 -d)\" </dev/null; rc=$?")
+        self.assertEqual(base64.b64decode(b64).decode(), "echo BODY-RAN\n")
 
     def test_mark_optional_uses_one_time_guard(self):
         self.wrap("--mark-optional")
-        self.assertEqual(self.sent().splitlines()[1:-5], self.body_of(ONETIME))
+        self.assertEqual(self.sent().splitlines()[1:-6], self.body_of(ONETIME))
 
     def test_refuses_without_config_commands_or_with_unknown_argument(self):
         for args, kw, step in (([], {"conf": os.path.join(self.tmp, "none")}, "no-conf"), ([], {"body": ""}, "no-commands"),
@@ -99,7 +104,7 @@ class SshGuardedTest(unittest.TestCase):
         self.wrap()
         text = self.sent()
         p = self.remote(text, "testhost")
-        self.assertEqual(p.stdout.splitlines()[-3:], ["=== M3 SSH GUARD PASSED ===", "BODY-RAN", "=== M3 SSH BODY END ==="])
+        self.assertEqual(p.stdout.splitlines()[-3:], ["=== M3 SSH GUARD PASSED ===", "BODY-RAN", "=== M3 SSH BODY END rc=0 ==="])
         for state, step in (("gpu", "host-gpu"), ("clone", "host-research-clone"), ("nomark", "host-no-mark"),
                             ("hypervisor", "host-hypervisor")):
             with self.subTest(state=state):
@@ -121,7 +126,25 @@ class SshGuardedTest(unittest.TestCase):
         # 本文の中の命令が標準の入力を読んでも、後ろの行が流れる（C の PR #123 の軽微 1）
         self.wrap(body="cat >/dev/null\nread x || true\nhead -c 60 >/dev/null || true\necho AFTER-READ\n")
         p = self.remote(self.sent(), "testhost")
-        self.assertEqual(p.stdout.splitlines()[-2:], ["AFTER-READ", "=== M3 SSH BODY END ==="])
+        self.assertEqual(p.stdout.splitlines()[-2:], ["AFTER-READ", "=== M3 SSH BODY END rc=0 ==="])
+
+    def test_body_cannot_close_the_wrapper_or_run_before_the_guard(self):
+        # E の PR #123 の軽微 1：本文の単独の `}` で関数を早く閉じ、後ろの行を検査より前に流す形を作らない
+        p = self.wrap(body="}\necho OUTSIDE\n")
+        self.assertIn("=== M3-SSH ABORT step=body-syntax ===", p.stdout)        # 構文の誤りは送らない
+        self.assertFalse(os.path.exists(os.path.join(self.fake, "stdin")))
+        self.wrap(body="f() {\necho IN\n}\nf\necho AFTER\n")                  # 中括弧を含む正しい本文
+        text = self.sent()
+        self.assertNotIn("echo IN", text)                                       # 本文は構造の行に出ない
+        p = self.remote(text, "gpu")
+        self.assertEqual(p.stdout.splitlines()[-1:], [l for l in p.stdout.splitlines() if "ABORT step=host-gpu" in l])
+        self.assertNotIn("AFTER", p.stdout)
+        self.assertEqual(self.remote(text, "testhost").stdout.splitlines()[-3:], ["IN", "AFTER", "=== M3 SSH BODY END rc=0 ==="])
+
+    def test_body_exit_code_and_end_mark(self):
+        self.wrap(body="echo X\nexit 3\n")
+        p = self.remote(self.sent(), "testhost")
+        self.assertEqual((p.returncode, p.stdout.splitlines()[-1]), (3, "=== M3 SSH BODY END rc=3 ==="))
 
     def test_config_template_is_isolated_and_non_interactive(self):
         with open(TEMPLATE) as f:

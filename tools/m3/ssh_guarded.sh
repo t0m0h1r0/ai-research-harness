@@ -21,9 +21,13 @@ esac
 [ -f "$G" ] || abort no-guard
 BODY=$(cat)
 [ -n "$BODY" ] || abort no-commands
-# 全体を 1 つの関数にして、標準の入力を /dev/null にして呼ぶ（C の PR #123 の軽微 1：本文の中の命令が標準の入力を読むと、
-# 後ろの行を黙って食べる）。bash は関数の定義を読み終えてから流すので、本文の途中の命令は送った本文を読めない。
-# 終わりに `=== M3 SSH BODY END ===` を出す（これが無い出力は、途中で止まった）
-{ echo 'm3_main() {'; grep -v '^#' "$G"; echo 'echo "=== M3 SSH GUARD PASSED ==="'; printf '%s\n' "$BODY"
-  echo 'echo "=== M3 SSH BODY END ==="'; echo '}'; echo 'm3_main </dev/null'; } |
+# 本文は送る前に構文だけを確かめる（bash -n：流さない）。構文の誤りの本文を、途中まで流さない
+printf '%s\n' "$BODY" | bash -n 2>/dev/null || abort body-syntax
+# 本文は base64 にして、関数の中の bash -c の引数で渡す（E の PR #123 の軽微 1：本文の中の単独の `}` が関数を早く閉じ、
+# 後ろの行が検査より前に流れる形を作らない）。標準の入力は /dev/null（C の軽微 1・E の重大 2：本文の中の命令が、送った
+# 本文を読んで食べない）。最後に `=== M3 SSH BODY END rc=<終了> ===` を出す（これが無い出力は、途中で止まった）
+B64=$(printf '%s\n' "$BODY" | base64 -w0) || abort encode
+{ echo 'm3_main() {'; grep -v '^#' "$G"; echo 'echo "=== M3 SSH GUARD PASSED ==="'
+  echo "bash -c \"\$(printf '%s' '$B64' | base64 -d)\" </dev/null; rc=\$?"
+  echo 'echo "=== M3 SSH BODY END rc=$rc ==="'; echo 'return "$rc"'; echo '}'; echo 'm3_main </dev/null'; } |
   ssh -F "$CONF" -T "$HOST" 'bash -s'
