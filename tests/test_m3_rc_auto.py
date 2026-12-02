@@ -300,6 +300,19 @@ class RcAutoTest(M3Base):
         self.assertEqual(self.run_auto().returncode, 1)
         self.assertIn(["start-rc", "failed", "no-session"], self.state())
 
+    def test_env_word_outside_the_url_is_not_counted(self):
+        # URL の外の env_ で始まる語（設定の名など）は識別と数えない（C の PR #124 の軽微 1）
+        self.both()
+        n0 = self.obs()["m3.boot_sessions"]
+        self.setUp()
+        with open(os.path.join(self.bin, "systemctl")) as f:
+            body = f.read()
+        body = body.replace('say() { for s in "$@"; do {', 'say() { for s in "$@"; do { echo "$(date +%s) $(inv) loaded env_configuration_value_long"\n')
+        self._script(os.path.join(self.bin, "systemctl"), body)
+        self.both()
+        self.assertEqual(self.obs()["m3.boot_sessions"], n0)
+        self.assertEqual(self.obs()["m3.boot_same"], "all")
+
     def test_current_cli_screen_lines_are_read(self):
         # 偽の systemctl は、起動の単位ごとに今の CLI の画面の形の行（接続の表示・容量・環境の URL。#107 の段 2 の写しを
         # 識別を伏せて写した形）を出す。環境の識別だけが数えられ、容量の「0/32」などは識別と読まない
