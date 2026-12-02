@@ -61,6 +61,50 @@ class GitCredentialTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(self.ask(text, action, env), "")
 
+    def test_answers_the_input_of_current_git(self):
+        # git 2.47 が手伝いに渡す実際の形（#128 の S2c で記録）：配列の鍵を複数の行で送る
+        text = ("capability[]=authtype\ncapability[]=state\nprotocol=https\nhost=github.com\n"
+                "path=o/r.git\nwwwauth[]=Basic realm=\"GitHub\"\nwwwauth[]=Bearer realm=\"x\"\n")
+        self.assertEqual(self.ask(text), f"username=x-access-token\npassword={MARK}\n")
+
+    def test_array_keys_do_not_open_the_dup_key_guard(self):
+        # 配列の鍵を許しても、1 つの値の鍵の繰り返しは今までどおり拒む
+        for text in ("capability[]=a\ncapability[]=b\nprotocol=https\nhost=example.com\nhost=github.com\npath=o/r\n",
+                     "protocol=https\nhost=github.com\npath=o/other\npath=o/r\ncapability[]=a\n",
+                     "protocol=http\nprotocol=https\nhost=github.com\npath=o/r\n",
+                     "protocol=https\nhost[]=github.com\npath=o/r\n",            # 配列の形の host は host でない
+                     "protocol=https\nhost=github.com\nhost=example.com\npath=o/r\n",   # 正しい値が先でも拒む
+                     "protocol=https\nhost=github.com\npath=o/r\npath=o/other\n",
+                     "protocol=https\nhost=github.com\npath=o/r\nx[1]=a\nx[1]=b\n"):   # [] で終わらない鍵の繰り返しは拒む
+            with self.subTest(text=text):
+                self.assertEqual(self.ask(text), "")
+
+
+@unittest.skipUnless(__import__("shutil").which("git"), "git が無い")
+class RealGitCredentialTests(unittest.TestCase):
+    """実物の git から arh git-credential を呼ぶ（#128 の S2c：直に呼ぶと答えるが、git からは値が渡らなかった）。
+    入力は、git 2.47.3 が手伝いに渡した実際の形の記録（研究のホストで、入力を書き留めるだけの偽の手伝いで取った）。"""
+    GIT_INPUT = "capability[]=authtype\ncapability[]=state\nprotocol=https\nhost=github.com\npath=o/r.git\n\n"
+
+    def fill(self, paths="o/r"):
+        tool = os.path.dirname(HERE)
+        env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "GH_TOKEN": MARK, "ARH_GIT_CRED_PATHS": paths,
+               "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1"}
+        return subprocess.run(["git", "-c", "credential.helper=", "-c",
+                               f"credential.helper=!python3 -I {tool}/bin/arh git-credential",
+                               "-c", "credential.useHttpPath=true", "credential", "fill"],
+                              input=self.GIT_INPUT, capture_output=True, text=True, env=env, timeout=60)
+
+    def test_git_gets_the_token_through_the_helper(self):
+        p = self.fill()
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertIn(f"password={MARK}", p.stdout)
+
+    def test_git_gets_nothing_for_another_repo(self):
+        p = self.fill(paths="o/other")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertNotIn(MARK, p.stdout + p.stderr)
+
 
 class CommandShapeTests(unittest.TestCase):
     def test_clone_argv_resets_helpers_and_limits_by_path(self):

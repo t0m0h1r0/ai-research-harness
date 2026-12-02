@@ -5,6 +5,8 @@
   `ARH_GIT_CRED_PATHS`（空白で区切った `owner/repo` か `owner/repo.git`）のどれか（`credential.useHttpPath=true` が要る：C）。
 - トークンは環境の `GH_TOKEN`（systemd が root の所有の `<config>/secrets` から渡す。この道具はファイルを読まない）。
 - `store`・`erase` と、条件に合わない `get` には何も返さない（終了 0。git はほかの手段に移る）。出力のほかには何も書かない。
+- 1 つの値の鍵（`protocol`・`host`・`path` など）が 2 回来たら答えない。配列の鍵（名が `[]` で終わる物：`capability[]`・
+  `wwwauth[]`）は、git の約束で複数の行が正しい形なので、読み飛ばす（git 2.46 以後の入力。#128 の S2c）。
 """
 
 from __future__ import annotations
@@ -22,7 +24,9 @@ def answer(action: str, text: str, env: dict) -> str:
     for line in text.splitlines():
         if "=" in line:
             k, v = line.split("=", 1)
-            if k in kv:                  # 同じ鍵が 2 回来たら答えない（どちらを信じるかを決めない：E の軽微）
+            if k.endswith("[]"):         # 配列の鍵（capability[]・wwwauth[] など）は、git の約束で複数の行が正しい形。
+                continue                 # 使わないので読み飛ばす（git 2.46 以後は capability[] を 2 行送る：#128 の S2c）
+            if k in kv:                  # 1 つの値の鍵が 2 回来たら答えない（どちらを信じるかを決めない：E の軽微）
                 return ""
             kv[k] = v
     allowed = set()
