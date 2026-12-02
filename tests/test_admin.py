@@ -215,7 +215,8 @@ class AdminTests(unittest.TestCase):
         self.assertIn("linger arh-a を有効にする", acts)
         self.assertTrue(any(a.startswith(f"{self.st}/a/jobs：arh-a") for a in acts))
         self.assertIn("systemctl daemon-reload", acts)
-        self.assertEqual(self.sys.calls, [["systemctl", "is-enabled", "arh-dispatch.timer"]])   # 読むだけの命令だけ
+        self.assertEqual(self.sys.calls, [["systemctl", "is-enabled", "arh-dispatch.timer"],      # 読むだけの命令だけ
+                                          ["systemctl", "is-active", "arh-dispatch.timer"]])
         self.assertFalse(os.path.exists(self.p("/etc/systemd/system/arh-role@.service")))
         after = {d: os.lstat(os.path.join(d, n)).st_uid for d, _, ns in os.walk(self.root) for n in ns}
         self.assertEqual(before, after)
@@ -248,7 +249,8 @@ class AdminTests(unittest.TestCase):
         self.assertTrue(rep["ok"])
         self.assertEqual([a for s in rep["stages"] for a in s["actions"]], ["systemctl daemon-reload"])
         self.assertEqual(self.sys.calls, [["systemctl", "daemon-reload"], ["pkaction", "--action-id", ad.MANAGE_UNITS],
-                                          ["systemctl", "is-enabled", "arh-dispatch.timer"]])
+                                          ["systemctl", "is-enabled", "arh-dispatch.timer"],
+                                          ["systemctl", "is-active", "arh-dispatch.timer"]])
 
     def _no(self, *bins):
         for b in bins:

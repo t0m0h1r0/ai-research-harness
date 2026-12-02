@@ -143,14 +143,16 @@ class FakeDef:
 class FakeAdmin:
     """記録するだけの管理者の段。ok を変えて失敗も作る。"""
 
-    def __init__(self, ok=True, timer="disabled"):
+    def __init__(self, ok=True, timer="disabled", active_after_enable="active", enabled_after_enable="enabled"):
         self.calls, self.ok, self.timer = [], ok, timer
+        self.active_after_enable, self.enabled_after_enable = active_after_enable, enabled_after_enable
 
     def __call__(self, cfg, dry_run, system_root, **kw):
         self.calls.append({"dry_run": dry_run, "root": system_root, **kw})
         st = [{"stage": n, "status": "planned" if dry_run else "done", "actions": ["x"], "ok": 1, "problems": []}
               for n in ("os-users", "ownership", "trust", "units", "scheduling")]
-        st[-1]["timer"] = "enabled" if kw.get("enable_timer") else self.timer
+        st[-1]["timer"] = self.enabled_after_enable if kw.get("enable_timer") else self.timer
+        st[-1]["timer_active"] = self.active_after_enable if kw.get("enable_timer") else "inactive"
         if not self.ok:
             st = st[:2]
             st[-1].update(status="failed", problems=["所有の誤り"])
@@ -326,6 +328,76 @@ class SingleEntryTests(SystemBase):
         with mock.patch.object(dp, "_finish", ready):
             self.run_system(apply=True, admin_fn=fa)                          # 明示が無ければ有効にしない
         self.assertEqual([c["enable_timer"] for c in fa.calls], [False])
+
+    def _ready(self):
+        real_finish = dp._finish
+
+        def ready(*a, **k):
+            r = real_finish(*a, **k)
+            r["ready_to_start"] = True
+            return r
+        return mock.patch.object(dp, "_finish", ready)
+
+    def test_start_stage_done_only_after_enabled_and_active(self):
+        # 開始の段（#128）：有効にした後に読み直した timer が enabled・active のときだけ DONE、研究を開始した
+        fs = FakeStop()
+        with self._ready():
+            rep = self.run_system(apply=True, admin_fn=FakeAdmin(), enable_timer=True, timer_stop_fn=fs)
+        start = {x["stage"]: x for x in rep["stages"]}["start"]
+        self.assertEqual(start["status"], "done")
+        self.assertTrue(rep["research_started"])
+        self.assertEqual((rep["timer_state"], rep["timer_active"]), ("enabled", "active"))
+        self.assertEqual(fs.calls, [self.root])                               # 始める前だけ止めた
+
+    def test_start_stage_fails_and_timer_is_stopped_when_not_active(self):
+        for kw in ({"active_after_enable": "inactive"}, {"active_after_enable": None},
+                   {"enabled_after_enable": "disabled"}):
+            with self.subTest(**kw):
+                fs = FakeStop()
+                with self._ready(), self.assertRaises(dp.DeployError) as cm:
+                    self.run_system(apply=True, admin_fn=FakeAdmin(**kw), enable_timer=True, timer_stop_fn=fs)
+                self.assertEqual(cm.exception.step, "start")
+                self.assertEqual(fs.calls, [self.root, self.root])                # 失敗の道で止めた（包み）
+                start = {x["stage"]: x for x in cm.exception.report["stages"]}["start"]
+                self.assertEqual(start["status"], "failed")
+                self.assertFalse(cm.exception.report.get("research_started"))
+
+    def test_start_stage_skipped_without_flag_or_when_not_ready(self):
+        with self._ready():
+            rep = self.run_system(apply=True, admin_fn=FakeAdmin(), timer_stop_fn=FakeStop())
+        start = {x["stage"]: x for x in rep["stages"]}["start"]
+        self.assertEqual(start["status"], "skipped")                       # 明示が無い：開始しない（文言は _finish の試験）
+        self.assertFalse(rep["research_started"])
+        rep = self.run_system(apply=True, admin_fn=FakeAdmin(), enable_timer=True, timer_stop_fn=FakeStop())
+        start = {x["stage"]: x for x in rep["stages"]}["start"]
+        self.assertEqual(start["status"], "skipped")
+        self.assertIn("R-DEP-6", start["detail"])
+        self.assertFalse(rep["research_started"])
+        self.assertNotIn("start", rep["not_implemented"])
+
+    def test_finish_ready_when_all_pass_and_no_unimplemented_stage(self):
+        # 開始の段より前の全ての段が済み、動作の確認が全て PASS なら、開始の条件を満たす（今まで常に偽だった：C の #128）
+        stages = [{"stage": k, "title": t, "status": "done" if k != "start" else "not-implemented", "detail": ""}
+                  for k, t in dp.STAGES]
+        allpass = [{"item": k, "title": t, "result": "PASS", "detail": ""} for k, t in dp.VERIFY_ITEMS]
+        with mock.patch.object(dp, "verify_items", lambda *a, **k: allpass):
+            rep = dp._finish({"stages": stages}, {}, None)
+        self.assertTrue(rep["ready_to_start"])
+        self.assertEqual(rep["not_implemented"], [])
+        self.assertEqual({x["stage"]: x for x in rep["stages"]}["start"]["status"], "skipped")
+        self.assertIn("U-T", {x["stage"]: x for x in rep["stages"]}["start"]["detail"])   # 明示が無ければ開始しない
+        for bad in ("not-implemented", "partial"):
+            with self.subTest(bad=bad):
+                st = [dict(x) for x in stages]
+                st[1]["status"] = bad
+                with mock.patch.object(dp, "verify_items", lambda *a, **k: allpass):
+                    self.assertFalse(dp._finish({"stages": st}, {}, None)["ready_to_start"])
+        one_fail = [dict(x) for x in allpass]
+        one_fail[0]["result"] = "NOT RUN"
+        with mock.patch.object(dp, "verify_items", lambda *a, **k: one_fail):
+            self.assertFalse(dp._finish({"stages": [dict(x) for x in stages]}, {}, None)["ready_to_start"])
+        with mock.patch.object(dp, "verify_items", lambda *a, **k: allpass):
+            self.assertFalse(dp._finish({"stages": [dict(x) for x in stages]}, {}, None, dry_run=True)["ready_to_start"])
 
     def test_default_admin_is_the_real_one_and_the_net_stops_it(self):
         # 既定（admin_fn なし）は本物の管理者の段を呼ぶ：試験では網が止める（本物の命令に届かない）

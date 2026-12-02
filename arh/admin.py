@@ -107,6 +107,7 @@ class Plan:
     ok: list[str] = field(default_factory=list)          # 既に設計どおり
     problems: list[str] = field(default_factory=list)    # 止める理由
     timer: str | None = None                             # 判定の timer の今の状態（scheduling の段）
+    timer_active: str | None = None                      # 判定の timer の動作の状態（is-active。start の段が読む）
 
 
 def _cmd(sysx: Sys, argv: list[str], dry: bool, plan: Plan, what: str, timeout: float = CMD_TIMEOUT) -> None:
@@ -516,15 +517,17 @@ def stage_scheduling(cfg: dict, sysx: Sys, dry: bool, plan: Plan, enable_timer: 
         _cmd(sysx, ["systemctl", "disable", "--now", "arh-dispatch.timer"], dry, plan, "判定の timer を止める")
     # 今の状態を報告する（前に有効にした timer は、明示が無ければそのまま。E の判定 PR #41 の Minor）
     if sysx.root != "/" and not sysx.fake:
-        now = "unknown（代わりの根：本物の計算機の状態は聞かない。E の判定 PR #41 の Minor 2）"
+        now = act = "unknown（代わりの根：本物の計算機の状態は聞かない。E の判定 PR #41 の Minor 2）"
     else:
-        try:
-            p = sysx.call(["systemctl", "is-enabled", "arh-dispatch.timer"], capture_output=True, text=True)
-            now = (p.stdout or "").strip() or "unknown"
-        except (OSError, subprocess.SubprocessError):
-            now = "unknown"
-    plan.ok.append(f"判定の timer の今の状態：{now}")
-    plan.timer = now
+        def ask(verb: str) -> str:
+            try:
+                p = sysx.call(["systemctl", verb, "arh-dispatch.timer"], capture_output=True, text=True)
+                return (p.stdout or "").strip() or "unknown"
+            except (OSError, subprocess.SubprocessError):
+                return "unknown"
+        now, act = ask("is-enabled"), ask("is-active")     # 動作の状態も読む（start の段が確かめる。#128）
+    plan.ok.append(f"判定の timer の今の状態：{now}・{act}")
+    plan.timer, plan.timer_active = now, act
 
 
 def ensure_polkit(sysx: Sys, dry: bool, plan: Plan) -> None:
@@ -668,6 +671,7 @@ def run_admin(cfg: dict, dry_run: bool = False, sysx: Sys | None = None, require
         entry = {"stage": name, "status": status, "actions": plan.actions, "ok": len(plan.ok), "problems": plan.problems}
         if plan.timer is not None:
             entry["timer"] = plan.timer
+            entry["timer_active"] = plan.timer_active
         report["stages"].append(entry)
         if not dry_run:
             _progress.mark(name, status)

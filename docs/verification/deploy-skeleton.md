@@ -17,9 +17,9 @@
 | auth 認証の確認 | 実装（前提の確認の結果から） |
 | scheduling 起動の判定の登録（systemd） | 実装（`--system` の管理者の段） |
 | verification 動作の確認（R-DEP-9） | 実装：(a) 版の固定〔未固定は例外の一覧 `dependencies.pin_exceptions`（項目と理由）に無ければ FAIL〕、(b) 認証〔GitHub を検査しない `--offline` では MISSING〕、(c)〜(f) は NOT RUN（未実装） |
-| start 研究の開始 | **未実装**（`--prefix` の試験では開始しない） |
+| start 研究の開始・再開 | **開始の条件**（開始の段より前の全ての段が済み〔未実装・一部だけの段なし〕、動作の確認が全て PASS、dry-run でない：`ready_to_start`）を満たし、`--system --apply --enable-timer` の明示があるときだけ、判定の timer を有効にし、**読み直した状態が `enabled`・`active` のときだけ DONE**（`research_started`）。違えば開始の段の失敗（包みが timer を止める）。条件を満たさない・明示が無い・dry-run・`--prefix` は SKIPPED（理由つき）。#128 |
 
-- **研究を開始してよいのは、動作の確認の全ての項目が PASS で、未実装の段が無いときだけ**（`ready_to_start`）。今の版は常に false。
+- **研究を開始してよいのは、動作の確認の全ての項目が PASS で、開始の段より前に未実装・一部だけの段が無いときだけ**（`ready_to_start`）。開始の段そのものは条件の結果なので数えない（前の版は開始の段を未実装に数え、常に false だった：C の #128 の重要 1）。
 - 終了の状態：0 = 開始できる（今の版では起きない）／3 = 展開は済んだが開始しない／1 = 段の失敗／2 = 使い方の誤り。
 
 ## layout の段の手順（報告の `steps`）
