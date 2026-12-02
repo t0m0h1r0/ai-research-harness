@@ -104,10 +104,14 @@ class CheckMergeReadyTests(unittest.TestCase):
         ok, _ = cmr.judge(pr(), GOOD + [c("C", "経過\n\n**判定：要修正**", "2026-12-02T13:00:00Z")])   # 2 行目の要修正
         self.assertFalse(ok)
 
-    def test_common_rule_reads_ok_before_listed_marks(self):
-        # 研究側（#501）と同じ規則：OK の直後が「（ ( 。 、 * `」なら OK と読む。下の 2 つは規則の上で OK になる
-        # （両方の道具で同じ。変えるなら規則を両方で変える：#137 の答えに記録）
-        for body in ("635dcff 判定：**OK**ではありません", "635dcff 判定：OK、ただし要修正 1 件"):
+    def test_common_rule_with_research_side(self):
+        # 研究側 #501（8a0f943）と同じ規則：OK の後は閉じの ** と空白だけ許し、続くのは行末・（・(・。だけ
+        for body in ("635dcff 判定：**OK**ではありません", "635dcff 判定：OK、ただし要修正 1 件",
+                     "635dcff 判定：OK `635dcff`", "635dcff 判定：OK*", "635dcff 判定：OK 635dcff"):
+            with self.subTest(body=body):
+                self.assertEqual(cmr.word(c("C", body, "t")["body"]), "unread")
+        for body in ("635dcff 判定：OK", "635dcff **判定：OK**", "635dcff 判定：**OK** （重要 0）", "635dcff 判定：OK。",
+                     "635dcff 判定：OK(軽微 1)", "635dcff：**判定：OK**（重要 0）"):
             with self.subTest(body=body):
                 self.assertEqual(cmr.word(c("C", body, "t")["body"]), "ok")
 
