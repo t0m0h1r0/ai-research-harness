@@ -1,0 +1,101 @@
+# 研究のタスクの自動の再開の実機の検証（AC-09 の (3)、#128）だけに使う試験用のプロファイル。研究には使わない。
+# 研究のリポジトリの代わりに、試験用のリポジトリ ai-research-harness-sandbox を指す（研究・基盤のリポジトリには書かない）。
+# 役割は 2 つ（F の判断）：a（仕事を受ける役割）と f（判定の不整合の担当。dispatch.anomaly_role）。
+# 動作の確認（R-DEP-9）の (e)(f) は、試験用のリポジトリの中の小さい試験と固定の計算を流す（中身は tools/ac09/sandbox/。
+# 自明に通る形にしない：試験は計算の値を照らし、(f) は出力の sha256 を照らす。E の #128 の注意）。
+# 固定の版（repositories.research.rev）は、試験用のリポジトリに置いた後のコミットに替える（置くのは承認の後）。
+
+schema_version = 1
+
+[project]
+name = "resume-test"
+rules_repo = "research"
+rules_path = "README.md"
+dashboard_issue = 1
+
+[repositories.research]
+url = "https://github.com/t0m0h1r0/ai-research-harness-sandbox.git"
+default_branch = "main"
+clone = true
+
+[repositories.harness]
+url = "https://github.com/t0m0h1r0/ai-research-harness.git"
+default_branch = "main"
+clone = false
+
+[deploy]
+root = "/srv/arh/resume-test"
+state = "/var/lib/arh/resume-test"
+config = "/etc/arh/resume-test"
+
+[dispatch]
+interval = "5min"
+lease_branch = "arh-lease"
+anomaly_role = "f"
+retry_max = 3
+retry_backoff = "10min"
+resume_after = "2h"
+doing_stale = "48h"
+
+[resources]
+cpu_cores_max = 2
+gpus = 0
+gpu_exclusive_for_perf = false
+
+[dependencies]
+python = "3.13"
+claude_code = "unpinned"
+reference_solver = { source = "unrecorded", rev = "unpinned" }
+
+[runtimes.impl]
+kind = "venv"
+requirements = "requirements/test.lock"
+extras = []
+[runtimes.none]
+kind = "none"
+
+[secrets.claude]
+kind = "claude-oauth-token"
+file = "claude.env"
+[secrets.github]
+kind = "github-token"
+file = "github-<role>.env"
+
+[verification.research_tests]
+role = "a"
+repo = "research"
+argv = ["python", "-m", "unittest", "discover", "-s", "tests"]
+timeout = "5min"
+
+[verification.reproduction]
+role = "a"
+repo = "research"
+argv = ["python", "calc.py", "{out}"]
+timeout = "5min"
+expect_sha256 = "273023b54fb07f2854cb21601780b1fdd00818eaaa42ca78dbf292ea1df410d6"
+
+[roles.a]
+title = "A 試験の仕事"
+model = "claude-sonnet-5-5"
+effort = "low"
+fallback = "none"
+workdir = "a"
+memory = "per-role"
+runtime = "impl"
+write = ["notes/"]
+queue = [{ repo = "research", labels_all = ["owner:a"] }]
+wake = ["queue", "manual"]
+priority = 1
+
+[roles.f]
+title = "F 試験の判定の不整合"
+model = "claude-sonnet-5-5"
+effort = "low"
+fallback = "none"
+workdir = "f"
+memory = "per-role"
+runtime = "none"
+write = []
+queue = [{ repo = "research", labels_all = ["owner:f"] }]
+wake = ["queue", "manual"]
+priority = 1
