@@ -35,6 +35,13 @@ DENY = {
     "回数の決まった gh api の見張り": "for i in 1 2 3 4 5 6 7 8 9; do gh api repos/o/r/actions/runs/1; sleep 600; done",
     "待ち直しの形で長い待ち": "for i in 1 2 3; do git fetch origin && break; sleep 900; done",
     "待ち直しの形で変数の待ち": "for i in 1 2 3; do git fetch origin && break; sleep $T; done",
+    "ヒアドキュメントの後の本物の待ち": "cat > a <<'EOF'\nx\nEOF\nsleep 600",
+    "語の並びでも待ちの合計が長い": "for u in a b c d; do pgrep -f $u; sleep 20; done",
+    "seq の繰り返しの短い待ち": "for i in $(seq 1 50); do pgrep -f x && sleep 5; done",
+    "引用符の外の見張り": "echo 'start'; while pgrep -f train.py; do sleep 10; done",
+    "ls の見張り": "until ls /tmp/done; do sleep 5; done",
+    "grep の見張り": "while ! grep -q finished run.log; do sleep 5; done",
+    "cat の見張り": "until [ \"$(cat state)\" = done ]; do cat state; sleep 3; done",
 }
 ALLOW = {
     "短い sleep": "sleep 2",
@@ -47,6 +54,15 @@ ALLOW = {
     "while read": "git log --format=%h | while read h; do echo $h; done",
     "文字列の中の sleep の語": "echo 'sleep 300 は止める'",
     "grep で sleep を探す": "grep -n 'sleep' tools/m5/auto.sh",
+    # E の #142 の実測の誤りの類型（記録の文そのものではなく、同じ形の合成）
+    "ファイルを書くヒアドキュメント": "cat > note.md <<'EOF'\n## 手順\nwhile pgrep -f x; do sleep 60; done は使わない。\ncat と ls で確かめる。\nEOF",
+    "python のヒアドキュメント": "python3 - <<'EOF'\nimport time\nwhile True:\n    time.sleep(300)  # sleep 300\nEOF",
+    "<<- と引用なしの区切り": "cat <<-END > x.sh\n\twhile true; do tail -f log; done\n\tEND",
+    "二重の引用符の中の文": 'gh pr comment 5 --body "watch -n 5 は使わない。 sleep 600 も。"',
+    "単一の引用符の中の命令の形": "echo 'x; sleep 300; tail -f log'",
+    "待ち直し（式の待ち・fetch）": "for i in 1 2 3; do git fetch origin && break; sleep $((2**i)); done",
+    "kill と短い待ちと 1 回の確かめ": "kill 1234; sleep 2; ps -p 1234 || echo gone",
+    "語の並びの短い確かめ": "for u in arh-a arh-f; do systemctl is-active x@$u; sleep 1; done",
 }
 
 
@@ -96,6 +112,11 @@ class DecideTests(unittest.TestCase):
         self.assertIn("連打", outs[-1]["hookSpecificOutput"]["permissionDecisionReason"])
         self.assertIsNone(self.dec(cmd, session="s2", now=1100.0))                # 会話ごとに数える
         self.assertIsNone(self.dec(cmd, now=1000.0 + nw.WINDOW + 200))            # 窓の外は数えない
+
+    def test_quoted_probe_words_are_not_counted(self):
+        # 投稿の本文（引用符の中）の確かめの語は、連打に数えない（E の #142 の重要 1 の類型）
+        for i in range(nw.REPEAT + 3):
+            self.assertIsNone(self.dec('gh pr comment 5 --body "pgrep で見る"', now=1000.0 + i))
 
     def test_writes_and_runs_are_not_counted_as_probes(self):
         for i in range(nw.REPEAT + 3):

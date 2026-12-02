@@ -50,12 +50,45 @@ def _seconds(tok: str) -> float | None:
     return float(m.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m.group(2)]
 
 
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+FOR_ITEMS = re.compile(r"(?:^|[;&|(\s])for\s+\w+\s+in\s+([^;]*);")
+
+
+def strip_text(cmd: str) -> str:
+    """判定の前に、ヒアドキュメントの本文と、引用符の中の文字列を取り除く（E の #142 の重要 1：ファイルを書く本文・
+    ノートの文の中の while・sleep・cat の語で止めない）。取り除いた所は空の印にする。"""
+    lines, out, end = cmd.split("\n"), [], None
+    for line in lines:
+        if end is not None:
+            if line.strip() == end:
+                end = None
+            continue
+        m = HEREDOC.search(line)
+        out.append(line)
+        if m:
+            end = m.group(2)
+    s = "\n".join(out)
+    s = re.sub(r"'[^']*'", "''", s)                              # 単一の引用符の中（中で展開されない）
+    s = re.sub(r'"(?:[^"\\]|\\.)*"', '""', s)                 # 二重の引用符の中
+    return s
+
+
+def _short_literal_for(cmd: str, sleeps: list) -> bool:
+    """for が語の並び（9 つまで、生成の無い物）の上の繰り返しで、待ちの合計が SLEEP_MAX 以下か（1 回きりの確かめ）。"""
+    m = FOR_ITEMS.search(cmd)
+    if not m or re.search(r"[$`{*]|\bseq\b", m.group(1)):
+        return False
+    items = m.group(1).split()
+    return 0 < len(items) <= 9 and all(x is not None for x in sleeps) and len(items) * sum(sleeps) <= SLEEP_MAX
+
+
 def judge(cmd: str) -> str | None:
-    """止める理由（無ければ None）。cmd は 1 回の Bash の命令の文字列。"""
+    """止める理由（無ければ None）。cmd は 1 回の Bash の命令の文字列。本文・引用符の中は見ない。"""
+    cmd = strip_text(cmd)
     if FOLLOW.search(cmd):
         return "追いかけ・見張りの命令（watch・tail -f・gh run watch など）を前面で流している"
     sleeps = [_seconds(t) for t in SLEEP.findall(cmd)]
-    looping = bool(LOOP.search(cmd)) or (bool(FOR_LOOP.search(cmd)) and bool(sleeps))
+    looping = bool(LOOP.search(cmd)) or (bool(FOR_LOOP.search(cmd)) and bool(sleeps) and not _short_literal_for(cmd, sleeps))
     if looping and sleeps and PROBE.search(cmd) and not NET.search(cmd):
         return "状態の確かめを繰り返す見張り（while・until・for と sleep）を前面で流している"
     if LOOP.search(cmd) and re.search(r"\b(while|until)\s+(true|:|\[\s*1\s*\])", cmd) and not NET.search(cmd):
@@ -78,6 +111,7 @@ def _is_probe_only(cmd: str) -> bool:
 
 def repeated(session: str, cmd: str, now: float, state_dir: str = STATE_DIR) -> str | None:
     """同じ会話で、同じ確かめだけの命令を WINDOW 秒の間に REPEAT 回より多く流したか（置き換えの防ぎ）。"""
+    cmd = strip_text(cmd)
     if not session or not _is_probe_only(cmd):
         return None
     key = re.sub(r"\s+", " ", cmd.strip())[:300]
