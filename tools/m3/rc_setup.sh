@@ -5,7 +5,7 @@
 # 使い方：rc_setup.sh <回の名>（`r` と数字 1〜3 字。例 r2。固定のコミットの道具の中から流す）。unit・作業の場所・Remote Control の
 # 名は回ごと（arh-rc-test-<回>.service、arh-m3-auto-<回>.service、/var/tmp/arh-m3-<回>）。前の回の物は消さない（F の判断、#107）
 # 試験のための差し替え：M3_UNIT_DIR（/etc/systemd/system）、M3_WORK（/var/tmp/arh-m3-<回>）、M3_RC_DIR（/srv/arh-rc）、
-# M3_CLAUDE（claude の絶対のパス。既定は command -v claude）、M5_BOOT_ID_FILE、M3_DEV_DIR（/dev。GPU の装置の検査）、
+# M3_CLAUDE（claude の絶対のパス。既定は command -v claude）、M5_BOOT_ID_FILE、M3_RESEARCH_LOCAL（/opt/arh-tool-local。研究のホストの運用の道具の置き場）、
 # M3_HOST_MARK（/etc/arh-test-host。試験用のホストの印）
 set -euo pipefail
 abort() { printf '=== M3-SETUP ABORT step=%s（何も変えていない、または止めた所まで） ===\n' "$1"; exit 1; }
@@ -21,14 +21,14 @@ AUTO_UNIT=arh-m3-auto-$RUN.service
 echo "== 試験用のホストの検査（違えば何もしない）"
 [ "$(id -u)" = 0 ] || abort not-root
 # 試験用のホストの識別は、GPU の有無だけに依らせない（ユーザーの判断 2026-12-01、#107 の 0.6。C の PR #113 の重要 1）：
-# (1) 試験用のホストの印のファイルがある（利用者が試験用のホストにだけ置く。研究のホストには置かない）、(2) GPU の命令も
-# 装置も無い、(3) Remote Control のサーバは 1 つまで（指示を受ける root の会話のサーバを数える。M5 と同じ）、
+# (1) 試験用のホストの印のファイルがある（利用者が試験用のホストにだけ置く。研究のホストには置かない）、(2) 研究のホストの
+# 運用の道具の置き場（漏えいの検査の禁止の値）が無い（GPU の有無は使わない：ユーザーの指示その 35。試験用のホストにも GPU がある）、(3) Remote Control のサーバは 1 つまで（指示を受ける root の会話のサーバを数える。M5 と同じ）、
 # (4) この回の場所・unit が無い。前の回の unit（Remote Control・自動の段の両方）は、有効でも動作中でもない（名前で区別し、
 # 前の回の物は消さない・読み取りだけ。F の判断、#107）
 MARK=${M3_HOST_MARK:-/etc/arh-test-host}
 [ -f "$MARK" ] && [ ! -L "$MARK" ] || abort no-test-host-mark-file
-! command -v nvidia-smi >/dev/null 2>&1 || abort gpu-present
-! ls "${M3_DEV_DIR:-/dev}"/nvidia* >/dev/null 2>&1 || abort gpu-device
+RLOCAL=${M3_RESEARCH_LOCAL:-/opt/arh-tool-local}
+[ ! -e "$RLOCAL" ] && [ ! -L "$RLOCAL" ] || abort research-tooling
 command -v pgrep >/dev/null || abort no-pgrep
 # 直の版と npm の版。pgrep の終了は 0（あった）・1（無かった）だけを信じ、ほか（誤り）は止める（E の PR #113 の軽微 1）
 prc=0; RCN=$(pgrep -c -f '(^|/)(claude|claude-code/cli\.js)( .*)? (remote-control|rc)( |$)') || prc=$?

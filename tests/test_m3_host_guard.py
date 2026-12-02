@@ -1,6 +1,7 @@
 """tools/m3/host_guard.sh（要求仕様 R-SAFE-2、#107）の試験。一時の場所を本物の / の代わりにし（M3_GUARD_ROOT）、
-PATH は決まった本物の道具と、要る時だけ偽の nvidia-smi。それぞれの条件を 1 つずつ満たす形で止まり、試験用のホストの形
-（GPU なし・クローンなし・印あり）でだけ通ることを確かめる。"""
+PATH は決まった本物の道具と、要る時だけ偽の命令。それぞれの条件を 1 つずつ満たす形で止まり、試験用のホストの形
+（研究の運用の道具の置き場なし・クローンなし・印あり・入れ物の中）でだけ通ることを確かめる。GPU・NVIDIA のドライバの
+有無は条件に使わない（ユーザーの指示その 35）：試験用のホストに GPU があっても通る。"""
 import os
 import shutil
 import subprocess
@@ -56,22 +57,48 @@ class HostGuardTest(unittest.TestCase):
         p = self.run_guard()
         self.assertEqual((p.returncode, p.stdout.strip()), (0, "=== M3 HOST OK ==="))
 
-    def test_each_gpu_signal_stops(self):
-        for kind in ("command", "device"):
+    def gpu(self):
+        """試験用のホストにもドライバが入った形（ユーザーの指示その 35）：命令・装置・カーネルのモジュール。"""
+        with open(os.path.join(self.bin, "nvidia-smi"), "w") as f:
+            f.write("#!/bin/bash\nexit 0\n")
+        os.chmod(os.path.join(self.bin, "nvidia-smi"), 0o755)
+        self.touch("dev/nvidia0")
+        os.makedirs(os.path.join(self.root, "sys/module/nvidia"), exist_ok=True)
+
+    def test_test_host_with_gpu_passes(self):
+        # GPU が見えることは、どちらのホストかを示さない（本番と試験は同じ物理の GPU を共有する）
+        self.gpu()
+        p = self.run_guard()
+        self.assertEqual((p.returncode, p.stdout.strip()), (0, "=== M3 HOST OK ==="))
+        self.assertEqual(self.run_guard("--mark-optional").returncode, 0)
+
+    def test_research_tooling_place_stops(self):
+        # 研究のホストの運用の道具（漏えいの検査の禁止の値の置き場）。ディレクトリ・ファイル・リンク（先が無くても）のどれでも
+        for kind in ("dir", "file", "dangling-link"):
             with self.subTest(kind=kind):
                 self.setUp()
-                if kind == "command":
-                    with open(os.path.join(self.bin, "nvidia-smi"), "w") as f:
-                        f.write("#!/bin/bash\nexit 0\n")
-                    os.chmod(os.path.join(self.bin, "nvidia-smi"), 0o755)
+                p = os.path.join(self.root, "opt/arh-tool-local")
+                if kind == "dir":
+                    os.makedirs(p)
+                elif kind == "file":
+                    open(p, "w").close()
                 else:
-                    self.touch("dev/nvidia0")
-                self.assertStops("host-gpu")
+                    os.symlink(os.path.join(self.tmp, "nowhere"), p)
+                self.assertStops("host-research-tooling")
+                self.assertIn("ABORT step=host-research-tooling", self.run_guard("--mark-optional").stdout)
 
-    def test_shared_kernel_module_alone_does_not_stop(self):
-        # LXC で GPU のある別の入れ物とカーネルを共有すると、モジュールだけが見えうる：それだけでは止めない（E の注意）
-        os.makedirs(os.path.join(self.root, "sys/module/nvidia"))
-        self.assertEqual(self.run_guard().returncode, 0)
+    def test_research_host_shape_stops_even_if_one_side_is_faked(self):
+        # 研究のホストの形（入れ物の中・GPU あり・運用の道具の置き場・研究のクローン）に、印を偽って置いても止まる。
+        # 研究のホストの側の 2 つの条件は独立：どちらか 1 つを外しても、残る 1 つで止まる（E の有効性の確かめの形）
+        self.gpu()
+        os.makedirs(os.path.join(self.root, "opt/arh-tool-local"))
+        self.clone("root/work/session-a/basilisk-cupy", "dir")
+        self.assertStops("host-research-tooling")
+        os.rmdir(os.path.join(self.root, "opt/arh-tool-local"))
+        self.assertStops("host-research-clone")
+        os.makedirs(os.path.join(self.root, "opt/arh-tool-local"))
+        shutil.rmtree(os.path.join(self.root, "root/work/session-a/basilisk-cupy"))
+        self.assertStops("host-research-tooling")
 
     def test_research_clone_outside_deploy_area_stops(self):
         # git のクローン（.git がディレクトリ）と、worktree（.git がファイル）のどちらでも止まる。深さ 5 の根まで見る
@@ -110,12 +137,12 @@ class HostGuardTest(unittest.TestCase):
         self.assertStops("host-no-mark")
 
     def test_mark_optional_for_one_time_placement(self):
-        # 用意の時に印を 1 回だけ置く命令の最初で使う形：印が無くても、GPU とクローンの検査は残る
+        # 用意の時に印を 1 回だけ置く命令の最初で使う形：印が無くても、運用の道具の置き場とクローンの検査は残る
         os.unlink(os.path.join(self.root, "etc/arh-test-host"))
         self.assertEqual(self.run_guard("--mark-optional").returncode, 0)
-        self.touch("dev/nvidia0")
+        self.clone("root/work/x/basilisk-cupy", "dir")
         p = self.run_guard("--mark-optional")
-        self.assertIn("ABORT step=host-gpu", p.stdout)
+        self.assertIn("ABORT step=host-research-clone", p.stdout)
 
     def test_missing_search_dirs_do_not_stop_silently_under_set_e(self):
         # 探す場所（/home など）が無くても、set -e の下で黙って止まらない（貼る文の準備 2 は set -e で流す）
@@ -143,13 +170,18 @@ class HostGuardTest(unittest.TestCase):
         os.unlink(os.path.join(self.bin, "find"))
         self.assertStops("host-no-find")
 
-    def test_gpu_device_is_seen_without_external_commands(self):
-        # 装置の検査は外の命令に頼らない（PATH に bash と find しか無くても、装置があれば止まる）
-        self.touch("dev/nvidia0")
-        self.assertStops("host-gpu")
+    def test_research_tooling_is_seen_without_external_commands(self):
+        # 運用の道具の置き場の検査は外の命令に頼らない（PATH に bash と find しか無くても止まる）
+        os.makedirs(os.path.join(self.root, "opt/arh-tool-local"))
+        self.assertStops("host-research-tooling")
+
+    def test_no_gpu_condition_left_in_the_guard(self):
+        text = open(GUARD).read() + open(os.path.join(ROOT, "tools", "m3", "host_guard_paste.txt")).read()
+        code = [l for l in text.splitlines() if not l.lstrip().startswith("#")]
+        self.assertFalse([l for l in code if "nvidia" in l.lower() or "gpu" in l.lower()])
 
     def test_outside_a_container_stops(self):
-        # 正の条件（E の PR #123 の重大 1）：入れ物の中でなければ、GPU・クローン・印が無くても止まる（印を外した形でも）
+        # 正の条件（E の PR #123 の重大 1）：入れ物の中でなければ、運用の道具・クローンが無く印があっても止まる（印を外した形でも）
         os.unlink(os.path.join(self.root, "run/systemd/container"))
         self.assertStops("host-not-container")
         p = self.run_guard("--mark-optional")

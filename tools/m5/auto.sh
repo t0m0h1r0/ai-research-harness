@@ -10,7 +10,8 @@
 # /proc/stat の btime は、LXC のコンテナでは kernel（ホスト）の値で、コンテナの再起動で変わらない（M5 の 4 回目）。
 #
 # 試験のための差し替え（既定は実機の物）：M5_JOB_STATE、M5_FAULT（試験だけ）、M5_PROC（/proc）、M5_BOOT_ID_FILE（起動の印を読むファイル）、M5_KILL（kill）、M5_POLL（秒）、
-# M5_LIMIT（各段の見回りの上限の回数）、M5_SECTION_C（区間 C のスクリプト）
+# M5_LIMIT（各段の見回りの上限の回数）、M5_SECTION_C（区間 C のスクリプト）、
+# M5_RESEARCH_LOCAL（/opt/arh-tool-local。研究のホストの運用の道具の置き場）
 set -uo pipefail
 WORK=${1:?WORK}
 AUTO="$WORK/auto"; STATE="$AUTO/state"; LOG="$AUTO/log"; AOBS="$AUTO/obs.tsv"
@@ -172,7 +173,9 @@ trap on_signal TERM INT HUP
 # ---- check：試験用のホストの印（区間 A1 の最初の検査が書いた物）。違えば何もしない
 enter check
 [ -s "$AUTO/test-host.ok" ] || { mark check failed "no-test-host-mark"; mark final failed check; exit 1; }
-if command -v nvidia-smi >/dev/null 2>&1; then mark check failed "gpu-present"; mark final failed check; exit 1; fi
+# GPU の有無は使わない（ユーザーの指示その 35）。研究のホストの運用の道具の置き場があれば止める
+RLOCAL=${M5_RESEARCH_LOCAL:-/opt/arh-tool-local}
+if [ -e "$RLOCAL" ] || [ -L "$RLOCAL" ]; then mark check failed "research-tooling"; mark final failed check; exit 1; fi
 # 区間 A4 が書いた値（TOOL P L FXB JR）を、データとして読む（ファイルをコードとして実行しない：F の判断、
 # 5 回目に区間 A の lib.sh を読み込んで落ちた）。許した鍵と値の形だけ（tools/m5/readvar.py）
 rv() { python3 -I "$HERE/readvar.py" "$1" "$2"; }

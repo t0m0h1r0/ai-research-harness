@@ -105,7 +105,8 @@ class M3Base(unittest.TestCase):
         self.fake = os.path.join(self.tmp, "fake")
         self.bin = os.path.join(self.tmp, "bin")
         self.work = os.path.join(self.tmp, "arh-m3")
-        self.dev = os.path.join(self.tmp, "dev")               # GPU の装置の検査の場所（このホストの /dev に依らない）
+        self.dev = os.path.join(self.tmp, "dev")               # 偽の /dev（GPU の装置を置いても止まらないことの確かめ）
+        self.rlocal = os.path.join(self.tmp, "opt-arh-tool-local")   # 研究のホストの運用の道具の置き場（このホストの物に依らない）
         self.mark = os.path.join(self.tmp, "arh-test-host")     # 試験用のホストの印のファイル（利用者が置く）
         for d in (self.fake, self.bin, self.work, self.dev):
             os.makedirs(d)
@@ -135,7 +136,7 @@ class M3Base(unittest.TestCase):
 
     def env(self, **kw):
         e = {"PATH": self.bin, "FAKE_DIR": self.fake, "M5_BOOT_ID_FILE": os.path.join(self.fake, "boot_id"),
-             "M3_DEV_DIR": self.dev, "M3_HOST_MARK": self.mark, "M3_POLL": "0", "M3_LIMIT": "3", "M3_SETTLE": "2", "M3_CTRL_SETTLE": "2", "M3_BOOT_EPOCH": "9000000000", "HOME": self.tmp,
+             "M3_RESEARCH_LOCAL": self.rlocal, "M3_HOST_MARK": self.mark, "M3_POLL": "0", "M3_LIMIT": "3", "M3_SETTLE": "2", "M3_CTRL_SETTLE": "2", "M3_BOOT_EPOCH": "9000000000", "HOME": self.tmp,
              "LANG": "C.UTF-8"}
         e.update(kw)
         return e
@@ -332,15 +333,13 @@ class RcAutoTest(M3Base):
 
     def test_check_failures_only_clean_up(self):
         # 2 回目の判定 C・E の軽微：check の失敗でも、rc_setup.sh が有効にした unit を無効にする（ほかは何もしない）
-        for case in ("no-mark", "gpu", "gpu-device", "no-mark-file"):
+        for case in ("no-mark", "research-tooling", "no-mark-file"):
             with self.subTest(case=case):
                 self.setUp()
                 if case == "no-mark":
                     os.unlink(os.path.join(self.work, "test-host.ok"))
-                elif case == "gpu":
-                    self._script(os.path.join(self.bin, "nvidia-smi"), "#!/bin/bash\nexit 0\n")
-                elif case == "gpu-device":
-                    self._write(os.path.join(self.dev, "nvidia0"), "")    # 命令が無くても装置があれば試験用でない
+                elif case == "research-tooling":
+                    os.makedirs(self.rlocal)                              # 研究のホストの運用の道具の置き場がある
                 else:
                     os.unlink(self.mark)                                  # 印のファイルが無いホスト（研究のホスト）
                 self.assertEqual(self.run_auto().returncode, 1)
@@ -572,12 +571,15 @@ class RcSetupTest(SetupBase):
             sl.wait()
         self.assertEqual(out.stdout.strip(), "ExecStop: no-child")
 
-    def test_setup_refuses_gpu_host_volatile_journal_and_earlier_run(self):
-        self._script(os.path.join(self.bin, "nvidia-smi"), "#!/bin/bash\nexit 0\n")
-        self.assertIn("ABORT step=gpu-present", self.run_setup().stdout)
+    def test_setup_refuses_research_host_volatile_journal_and_earlier_run(self):
+        os.makedirs(self.rlocal)                                             # 研究のホストの運用の道具の置き場
+        self.assertIn("ABORT step=research-tooling", self.run_setup().stdout)
+        os.rmdir(self.rlocal)
+        self._script(os.path.join(self.bin, "nvidia-smi"), "#!/bin/bash\nexit 0\n")   # GPU は止める理由にしない（指示その 35）
+        self._write(os.path.join(self.dev, "nvidia0"), "")
+        self.fk("rc-count", "2")                       # ホストの検査を越えて、次の検査（サーバの数）で止まる＝GPU では止まらない
+        self.assertIn("ABORT step=rc-servers-many", self.run_setup().stdout)
         os.unlink(os.path.join(self.bin, "nvidia-smi"))
-        self._write(os.path.join(self.dev, "nvidia0"), "")                  # 命令が無くても、装置があれば止める
-        self.assertIn("ABORT step=gpu-device", self.run_setup().stdout)
         os.unlink(os.path.join(self.dev, "nvidia0"))
         self.fk("rc-count", "2")                                             # サーバが 2 つ以上（指示の会話のほかにもある）
         self.assertIn("ABORT step=rc-servers-many", self.run_setup().stdout)

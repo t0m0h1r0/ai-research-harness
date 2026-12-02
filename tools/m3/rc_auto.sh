@@ -17,7 +17,7 @@
 # - セッションの識別は <WORK>/private（root の 0700）にだけ置き、結果には「同じ・違う」と数だけを書く。
 #
 # 試験のための差し替え（既定は実機の物）：M5_BOOT_ID_FILE、M3_BOOT_EPOCH、M3_POLL（秒）、M3_LIMIT（待ちの見回りの
-# 上限の回数）、M3_DEV_DIR（/dev。GPU の装置の検査）、M3_HOST_MARK（/etc/arh-test-host）、M3_SETTLE（起動の後に観察する見回りの回数。既定 450 × 2 秒 = 15 分）、M3_CTRL_SETTLE（対照の後の
+# 上限の回数）、M3_RESEARCH_LOCAL（/opt/arh-tool-local。研究のホストの運用の道具の置き場）、M3_HOST_MARK（/etc/arh-test-host）、M3_SETTLE（起動の後に観察する見回りの回数。既定 450 × 2 秒 = 15 分）、M3_CTRL_SETTLE（対照の後の
 # 観察の回数。既定 150 × 2 秒 = 5 分）、M3_FAULT（試験だけ）
 set -uo pipefail
 WORK=${1:?WORK}
@@ -122,8 +122,9 @@ trap on_signal TERM INT HUP
 
 enter check
 [ -s "$WORK/test-host.ok" ] || fail check no-test-host-mark
-if command -v nvidia-smi >/dev/null 2>&1; then fail check gpu-present; fi
-if ls "${M3_DEV_DIR:-/dev}"/nvidia* >/dev/null 2>&1; then fail check gpu-device; fi
+# GPU の有無は使わない（ユーザーの指示その 35）。研究のホストの運用の道具の置き場があれば止める
+RLOCAL=${M3_RESEARCH_LOCAL:-/opt/arh-tool-local}
+if [ -e "$RLOCAL" ] || [ -L "$RLOCAL" ]; then fail check research-tooling; fi
 MARK=${M3_HOST_MARK:-/etc/arh-test-host}
 if [ ! -f "$MARK" ] || [ -L "$MARK" ]; then fail check no-test-host-mark-file; fi
 RC_UNIT=$(python3 -I "$HERE/../m5/readvar.py" "$WORK/env" RC_UNIT) || RC_UNIT=""
