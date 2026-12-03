@@ -150,6 +150,22 @@ class ShadowNoteAndRunsTests(Env):
         self.assertEqual(doc["permission_denials"], [{"tool": "Bash", "command": "gh api -X PUT x"}])
         self.assertEqual(oct(os.stat(os.path.join(d, names[0])).st_mode & 0o777), "0o640")
 
+    def test_odd_shapes_do_not_skip_the_session_save(self):
+        # C の #154 の重要 1：写しの中で想定外の形（permission_denials が数、usage が文字など）でも、record_end は
+        # 最後まで進み、会話の続きの ID を保存する
+        m = self.c["roles"]["c"]["model"]
+        lines = [json.dumps({"type": "system", "subtype": "init", "model": m, "tools": ["Read"], "mcp_servers": [],
+                             "session_id": "s-odd"}),
+                 json.dumps({"type": "assistant", "message": {"model": m, "content": []}}),
+                 json.dumps({"type": "result", "is_error": False, "result": 5, "num_turns": "x", "usage": "u",
+                             "modelUsage": {m: {}}, "permission_denials": 7, "session_id": "s-odd"})]
+        with mock.patch.object(dp, "_save_run", side_effect=TypeError("x")):
+            out = self.run_with(lines)
+        self.assertEqual(out["end_reason"], "completed")
+        self.assertEqual(dp.read_session(self.paths, "c"), "s-odd")
+        self.run_with(lines, inv="inv9", now=NOW + 50)             # 本物の _save_run でも落ちない
+        self.assertEqual(dp.read_session(self.paths, "c"), "s-odd")
+
     def test_runs_are_pruned_and_broken_output_still_recorded(self):
         with mock.patch.object(dp, "RUN_KEEP", 2):
             for k in range(3):

@@ -768,10 +768,19 @@ RUN_TEXT_MAX = 20000      # 結果の文の上限（字）
 
 def save_run(paths: Paths, r: str, invocation: str, rec: dict, last: dict, chk: dict) -> None:
     """起動ごとの結果の写しを <state>/<r>/runs/ に残す（本体の出力のファイルは次の起動で空になるため）。読めない・
-    書けない時は黙って飛ばす（記録の本体は既に書いた。写しの失敗で役割の記録を壊さない）。"""
+    書けない時・出力の形が想定外の時は黙って飛ばす（記録の本体は既に書いた。写しの失敗で、後の会話の続きの ID の
+    保存を飛ばさない：C の #154 の重要 1）。"""
+    try:
+        _save_run(paths, r, invocation, rec, last, chk)
+    except Exception:          # 想定外の形（permission_denials が数など）でも record_end を最後まで進める
+        pass
+
+
+def _save_run(paths: Paths, r: str, invocation: str, rec: dict, last: dict, chk: dict) -> None:
     res = chk.get("result") if isinstance(chk.get("result"), dict) else {}
     den = []
-    for x in res.get("permission_denials") or []:
+    pd = res.get("permission_denials")
+    for x in pd if isinstance(pd, list) else []:
         if isinstance(x, dict):
             cmd = (x.get("tool_input") or {}).get("command") if isinstance(x.get("tool_input"), dict) else None
             den.append({"tool": x.get("tool_name"), "command": str(cmd)[:500] if cmd is not None else None})
