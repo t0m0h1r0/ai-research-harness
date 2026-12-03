@@ -43,15 +43,21 @@ class PrTestTests(unittest.TestCase):
         self.clone = os.path.join(self.root, "c", "harness")
         git("clone", "-q", origin, self.clone)
         self.cfg = {"roles": {"c": {"workdir": "c"}}, "deploy": {"root": self.root},
-                    "repositories": {"harness": {"clone": True, "test_timeout": "30s", "test_argv": [
+                    "repositories": {"harness": {"clone": True, "test_timeout": "30s",
+                                                 "url": "https://github.com/t0m0h1r0/ai-research-harness.git", "test_argv": [
                         sys.executable, "-c",
                         "import os,sys; print('TOKEN', os.environ.get('GH_TOKEN')); print('PR', os.path.exists('pr.txt'));"
                         "open('made-by-test','w').close(); print('TMP', os.environ['TMPDIR'].endswith('/tmp')); sys.exit(3)"]}}}
 
-    def run_pt(self, number="7", role="c"):
+    PR_OK = "t0m0h1r0/ai-research-harness t0m0h1r0/ai-research-harness t0m0h1r0"
+
+    def run_pt(self, number="7", role="c", pr=None, gh_rc=0):
         out = io.StringIO()
+        seen = []
+        gh = lambda args: (seen.append(args), subprocess.CompletedProcess(args, gh_rc, (pr or self.PR_OK) + "\n", ""))[1]
         with mock.patch.dict(os.environ, {"GH_TOKEN": "secret-not-a-token"}):
-            rc = prtest.pr_test(self.cfg, "harness", number, role=role, out=out)
+            rc = prtest.pr_test(self.cfg, "harness", number, role=role, out=out, gh=gh)
+        self.gh_calls = seen
         return rc, out.getvalue()
 
     def assert_clean(self):
@@ -63,7 +69,8 @@ class PrTestTests(unittest.TestCase):
         refs = subprocess.run(["git", "-C", self.clone, "for-each-ref", "refs/arh-pr-test"],
                               capture_output=True, text=True).stdout
         self.assertEqual(refs, "")
-        self.assertEqual(os.listdir(os.path.join(self.root, "c", "pr-test")), [])
+        base = os.path.join(self.root, "c", "pr-test")
+        self.assertEqual(os.listdir(base) if os.path.isdir(base) else [], [])   # 流す前に止まれば、作りもしない
 
     def test_runs_pr_head_without_token_and_cleans_up(self):
         rc, out = self.run_pt()
@@ -86,6 +93,16 @@ class PrTestTests(unittest.TestCase):
         rc, out = self.run_pt()
         self.assertEqual(rc, 1)
         self.assertIn("時間切れ", out)
+        self.assert_clean()
+
+    def test_fork_other_author_or_unreadable_pr_runs_nothing(self):
+        # C の #155 の重要 2：フォークの PR・持ち主でない作者・読めない PR は、何も流さずに 2
+        for kw, frag in ((dict(pr="someone/ai-research-harness t0m0h1r0/ai-research-harness someone"), "フォーク"),
+                         (dict(pr="t0m0h1r0/ai-research-harness t0m0h1r0/ai-research-harness someone"), "持ち主でない"),
+                         (dict(gh_rc=1), "PR を読めない"), (dict(pr="x"), "形が想定と違う")):
+            rc, out = self.run_pt(**kw)
+            self.assertEqual(rc, 2, kw); self.assertIn(frag, out); self.assertNotIn("、出力", out)   # 試験を流していない
+            self.assertIn("repos/t0m0h1r0/ai-research-harness/pulls/7", self.gh_calls[0][0])
         self.assert_clean()
 
     def test_refusals_change_nothing(self):
