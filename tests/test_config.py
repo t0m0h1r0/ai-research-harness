@@ -123,6 +123,17 @@ class ValidateTests(unittest.TestCase):
         cfg = self._load_with_local('[deploy]\nroles = ["c", "f"]\n')
         self.assertEqual(cfg["dispatch"]["anomaly_role"], "f")                            # 内なら残す
 
+    def test_deploy_roles_subset_in_profile_only(self):
+        # ローカルの上書きが無い時も、プロファイルの deploy.roles で絞る
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        p = os.path.join(d, "project.toml")
+        with open(PROFILE, encoding="utf-8") as f:
+            text = f.read()
+        text = text.replace("[deploy]\n", '[deploy]\nroles = ["e"]\n', 1)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        self.assertEqual(list(config.load(p)["roles"]), ["e"])
+
     def test_deploy_roles_subset_errors(self):
         for text, frag in (('[deploy]\nroles = ["zz"]\n', "deploy.roles: zz"),
                            ('[deploy]\nroles = ["c", "c"]\n', "2 度"),
