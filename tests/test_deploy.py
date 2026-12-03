@@ -65,6 +65,17 @@ class DeployTests(Base):
         self.assertEqual(stat.S_IMODE(os.stat(self.conf("secrets")).st_mode), 0o750)
         self.assertEqual(os.listdir(self.conf("secrets")), [])  # 認証情報は作らない
 
+    def test_role_subset_deploys_only_listed_roles(self):
+        # K4（harness #20）：deploy.roles = ["c"] なら、c のほかの役割の設定・作業の場所・ホームを作らない
+        local = os.path.join(self.tmp.name, "local.toml")
+        with open(local, "w") as f:
+            f.write('[deploy]\nroles = ["c"]\n')
+        rep = dp.deploy(PROFILE, local, self.prefix, claude_home=self.home, home=self.tmp.name + "/h", run_doctor=False)
+        self.assertTrue(all(s["ok"] for s in rep["steps"]), rep["steps"])
+        self.assertEqual(os.listdir(self.conf("roles")), ["c"])
+        self.assertEqual(os.listdir(os.path.join(self.prefix, "srv/arh/basilisk-cupy")), ["c"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.prefix, "home"))), ["arh-c"])
+
     def test_second_run_changes_nothing(self):
         self.run_deploy()
         before = tree(self.prefix)
