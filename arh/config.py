@@ -97,6 +97,8 @@ QUEUE_RULE = {
     "labels_all": F(list, True, _list_of(str, _str(LABEL, "ラベル"))),
 }
 
+ALLOW_RULE = re.compile(r"^Bash\([a-z][a-z0-9-]*(?: [a-z][a-z0-9-]*)+:\*\)\Z")   # 2 語以上の頭の規則だけ
+PLAIN_CMD = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._/:=,-]*\Z")     # (g) の命令：シェルの記号（;&|$`<>"'改行）を含まない
 ROLE = {
     "title": F(str, True),
     "model": F(str, True, _model),
@@ -112,6 +114,10 @@ ROLE = {
     "priority": F(int, True),
     "gpu": F(bool, False),
     "session_name": F(str, False),                     # 現行の環境のセッションの名前（ローカルの上書きで。#4 の対応づけ）
+    # 役割の設定の permissions.allow（#128 S3d：dontAsk では、許可に無い gh などは全て拒まれる）。形は Bash の命令の頭の
+    # 規則だけ（`Bash(gh issue view:*)`）。シェルの記号は受けない。複合の命令（&&・;・|・$()・>）は、頭が当たっても
+    # Claude Code が拒む（2.1.332 の実機で確かめた）。書き込みの最後の境界は、役割のトークンの権限（細かい権限）
+    "allow": F(list, False, _list_of(str, _str(ALLOW_RULE, "Bash(<語> <語>…:*)"))),
 }
 
 RUNTIME = {
@@ -134,6 +140,12 @@ VERIFICATION = {
         "role": F(str, True),                           # どの役割の利用者・実行の環境で流すか（R-SEC-3）
         "argv": F(list, True, _list_of(str)),
         "timeout": F(str, True, _str(DURATION, "期間")),
+    },
+    "permissions": {                                   # (g) 役割の許可の一覧（#128 S3d。正・負の対照の 2 つの命令）
+        "allowed": F(str, True, _str(PLAIN_CMD, "シェルの記号の無い 1 つの命令")),   # 許可に当たる命令（読み取りだけの物）
+        "denied": F(str, True, _str(PLAIN_CMD, "シェルの記号の無い 1 つの命令")),    # 許可に当たらない命令（無害な物）
+        "timeout": F(str, True, _str(DURATION, "期間")),
+        "roles": F(list, False, _list_of(str)),         # 照らす役割。省略・空は NOT RUN
     },
     "reproduction": {                                  # (f) 固定した小さい計算の結果の一致
         "repo": F(str, True),
@@ -366,6 +378,18 @@ def validate(d: dict, public: bool = True) -> list[str]:
     for r in v.get("models", {}).get("roles", []):
         if r not in d["roles"]:
             errors.append(f"verification.models.roles: {r} が roles に無い")
+    pm = v.get("permissions")
+    for r in (pm or {}).get("roles", []):
+        if r not in d["roles"]:
+            errors.append(f"verification.permissions.roles: {r} が roles に無い")
+            continue
+        heads = [x[len("Bash("):-len(":*)")] for x in d["roles"][r].get("allow", [])]
+        hit = lambda cmd: any(cmd == h or cmd.startswith(h + " ") for h in heads)
+        # 正の対照は、その役割の許可に当たる命令。負の対照は、どの許可にも当たらない命令（対照が逆なら確かめにならない）
+        if not hit(pm["allowed"]):
+            errors.append(f"verification.permissions.allowed: 役割 {r} の allow に当たらない")
+        if hit(pm["denied"]):
+            errors.append(f"verification.permissions.denied: 役割 {r} の allow に当たる（負の対照にならない）")
     found = leak_findings(d, allow_home_paths=not public)
     if not public and em is not None and NOREPLY_EMAIL.match(em):
         # ローカルの上書きの作者の noreply の email は、置き場所として決めた物（R-SEC-8。公開の設定では上で拒む）

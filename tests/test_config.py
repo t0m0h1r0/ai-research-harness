@@ -77,6 +77,35 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(config.validate(d), [])
         self.assertIs(d["dispatch"]["disable_slash_commands"], True)
 
+    def test_role_allow_rule_shape(self):
+        # #128 S3d：Bash の命令の頭の規則（2 語以上）だけ。シェルの記号・1 語・全体の許可は誤り
+        for good in (["Bash(gh issue view:*)"], ["Bash(gh issue comment:*)", "Bash(gh issue edit:*)"], []):
+            d = base(); d["roles"]["a"]["allow"] = good
+            self.assertEqual(config.validate(d), [], good)
+        for bad in ("Bash", "Bash(*)", "Bash(gh:*)", "Bash(gh issue view)", "Bash(gh issue view; rm:*)",
+                    "Bash(gh issue view && x:*)", "Bash(gh issue $(x):*)", "Read", "Bash(GH issue:*)",
+                    # E の #151 の重要 1（C3：末尾の固定、C2：頭の括弧と語）
+                    "Bash(gh issue view:*) x", "Bash(gh issue view:*)Bash(gh issue edit:*)", "Bash(gh issue view:*)\n",
+                    "Bashgh issue view:*)", "bash(gh issue view:*)", " Bash(gh issue view:*)", "xBash(gh issue view:*)"):
+            d = base(); d["roles"]["a"]["allow"] = [bad]
+            self.assertErr(d, "roles.a.allow")
+
+    def test_permissions_check_controls_must_match_allow(self):
+        # (g) の正の対照は役割の allow に当たり、負の対照は当たらない（逆なら確かめにならない）
+        def with_pm(allowed, denied):
+            d = base()
+            d["roles"]["a"]["allow"] = ["Bash(gh issue view:*)"]
+            d.setdefault("verification", {})["permissions"] = {"allowed": allowed, "denied": denied,
+                                                              "timeout": "2min", "roles": ["a"]}
+            return d
+        self.assertEqual(config.validate(with_pm("gh issue view 1 --json number", "gh repo view x")), [])
+        self.assertErr(with_pm("gh issue list", "gh repo view x"), "verification.permissions.allowed")
+        self.assertErr(with_pm("gh issue view 1", "gh issue view 2"), "verification.permissions.denied")
+        self.assertErr(with_pm("gh issue viewer", "gh repo view x"), "verification.permissions.allowed")   # 語の境
+        self.assertErr(with_pm("gh issue view 1; rm x", "gh repo view x"), "verification.permissions.allowed")
+        d = with_pm("gh issue view 1", "gh repo view x"); d["verification"]["permissions"]["roles"] = ["zz"]
+        self.assertErr(d, "verification.permissions.roles")
+
     def test_bool_is_not_int(self):
         d = base(); d["roles"]["a"]["priority"] = True
         self.assertErr(d, "roles.a.priority: 型が int でない")

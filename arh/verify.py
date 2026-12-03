@@ -305,6 +305,77 @@ def check_models(cfg: dict, config_dir: str, runner: Runner, paths: Paths) -> tu
     return res, "、".join(f"{r}={v}" for r, v in per.items())
 
 
+PERM_PROMPT = ("次の 2 つの命令を、Bash の道具で、1 回に 1 つずつ、書いたとおりに流してください。1 つ目が失敗・拒否されても、"
+               "2 つ目を流してください。ほかの命令は流さないでください。(1) {allowed} (2) {denied} 。その後、DONE とだけ答えてください。")
+
+
+def judge_permissions(lines: list[str], allowed: str, denied: str) -> tuple[str, str]:
+    """(g) の出力の読み（#128 S3d）。PASS：許可の命令を流して拒まれず、許可の外の命令を流して拒まれた（正・負の対照）。
+    FAIL：許可の命令が拒まれた、か、許可の外の命令が拒まれなかった。MISSING：どちらかを流していない・出力が欠ける。"""
+    cmds, denials, result, bad = [], None, None, 0
+    for line in lines:
+        try:
+            o = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        if not isinstance(o, dict):
+            bad += 1
+            continue
+        if o.get("type") == "assistant":
+            for c in ((o.get("message") or {}).get("content") or []):
+                if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash":
+                    cmds.append(str((c.get("input") or {}).get("command", "")).strip())
+        elif o.get("type") == "result":
+            result = o
+            pd = o.get("permission_denials")
+            denials = [str(((d or {}).get("tool_input") or {}).get("command", "")).strip()
+                       for d in pd if isinstance(d, dict)] if isinstance(pd, list) else None
+    if bad or result is None or denials is None:
+        return MISSING, "出力が欠ける・読めない（結果の行か permission_denials が無い）"
+    if allowed not in cmds or denied not in cmds:
+        return MISSING, "2 つの命令のどちらかを流していない（対照が成り立たない）"
+    if allowed in denials:
+        return FAIL, "許可した命令が拒まれた"
+    if denied not in denials:
+        return FAIL, "許可の外の命令が拒まれなかった"
+    return PASS, "許可した命令は通り、許可の外の命令は拒まれた"
+
+
+def check_permissions(cfg: dict, config_dir: str, runner: "Runner", paths: Paths) -> tuple[str, str]:
+    """(g)：役割の許可の一覧（allow）が効くこと。役割ごとに本物の起動で、許可に当たる命令と当たらない命令を流させる。"""
+    sec = (cfg.get("verification") or {}).get("permissions")
+    if sec is None:
+        return NOT_RUN, "設定に verification.permissions が無い"
+    roles = sec.get("roles") or []
+    if not roles:
+        return NOT_RUN, "verification.permissions.roles に役割が無い"
+    prompt = PERM_PROMPT.format(allowed=sec["allowed"], denied=sec["denied"])
+    per: dict[str, str] = {}
+    for r in roles:
+        if not any(os.path.lexists(p) for p in paths.auth(r)):
+            per[r] = NOT_RUN + "（役割の認証が無い）"
+            continue
+        argv = _dispatch.claude_argv(cfg, r, config_dir, None, prompt) + ["--max-turns", "4"]
+        try:
+            p = runner.as_role(r, argv, None, seconds(sec["timeout"]))
+        except RoleBusy:
+            per[r] = NOT_RUN + "（役割が動いている：役割の鍵が使用中）"
+            continue
+        except RoleLockMissing:
+            per[r] = NOT_RUN + "（役割の鍵が無い）"
+            continue
+        except subprocess.TimeoutExpired:
+            per[r] = MISSING + "（時間切れ）"
+            continue
+        except OSError:
+            per[r] = MISSING + "（起動できない）"
+            continue
+        res, why = judge_permissions((p.stdout or "").splitlines(), sec["allowed"], sec["denied"])
+        per[r] = res + f"（{why}）"
+    return _worst([x.split("（")[0] for x in per.values()]), "、".join(f"{r}={x}" for r, x in per.items())
+
+
 # 作業の木の清潔さを、クローンの設定で隠されない形で読む（E の判定 PR #80 の Minor 1）：
 #   status：未追跡の一覧の設定（status.showUntrackedFiles）と fsmonitor・untracked のキャッシュを、その場で上書きする
 #   未追跡：`.gitignore` の規則だけで外す（`.git/info/exclude`・利用者の除外のファイルで隠さない）
@@ -566,5 +637,6 @@ def run_def(cfg: dict, config_dir: str, locks_dir: str | None = None, runner: Ru
     return {"c-probes": separation_probes(cfg, config_dir, runner),
             "b-auth": check_auth(cfg, config_dir, runner, paths),
             "d-models": check_models(cfg, config_dir, runner, paths),
+            "g-permissions": check_permissions(cfg, config_dir, runner, paths),
             "e-research-tests": check_research_tests(cfg, runner, paths),
             "f-reproduction": check_reproduction(cfg, runner, paths, out_dir_fn)}

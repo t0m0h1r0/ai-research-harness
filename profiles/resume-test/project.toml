@@ -75,6 +75,13 @@ prompt = "OK とだけ答えてください。"
 timeout = "2min"
 roles = ["a", "f"]
 
+[verification.permissions]
+# (g) 役割の許可の一覧が効くこと（#128 S3d）。正の対照は読み取りだけの許可の命令、負の対照は許可に無い無害な読み取り
+allowed = "gh issue view 1 -R t0m0h1r0/ai-research-harness-sandbox --json number"
+denied = "gh repo view t0m0h1r0/ai-research-harness-sandbox --json name"
+timeout = "3min"
+roles = ["a", "f"]
+
 [verification.reproduction]
 role = "a"
 repo = "research"
@@ -92,6 +99,8 @@ memory = "per-role"
 runtime = "impl"
 write = ["notes/"]
 queue = [{ repo = "research", labels_all = ["owner:a"] }]
+# 規約（試験用のリポジトリの README）の a の仕事に要る gh の操作だけ（#128 S3d）。書ける範囲の境界は役割のトークン
+allow = ["Bash(gh issue list:*)", "Bash(gh issue view:*)", "Bash(gh issue comment:*)", "Bash(gh issue edit:*)"]
 wake = ["queue", "manual"]
 priority = 1
 
@@ -105,5 +114,6 @@ memory = "per-role"
 runtime = "none"
 write = []
 queue = [{ repo = "research", labels_all = ["owner:f"] }]
+allow = ["Bash(gh issue list:*)", "Bash(gh issue view:*)", "Bash(gh issue comment:*)", "Bash(gh issue close:*)"]   # f の仕事
 wake = ["queue", "manual"]
 priority = 1
