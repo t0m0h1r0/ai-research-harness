@@ -6,6 +6,7 @@ import copy
 import json
 import io
 import os
+import shutil
 import tempfile
 import tomllib
 import unittest
@@ -105,6 +106,31 @@ class ValidateTests(unittest.TestCase):
         self.assertErr(with_pm("gh issue view 1; rm x", "gh repo view x"), "verification.permissions.allowed")
         d = with_pm("gh issue view 1", "gh repo view x"); d["verification"]["permissions"]["roles"] = ["zz"]
         self.assertErr(d, "verification.permissions.roles")
+
+    def _load_with_local(self, text):
+        d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
+        p = os.path.join(d, "local.toml")
+        with open(p, "w") as f:
+            f.write(text)
+        return config.load(PROFILE, p)
+
+    def test_deploy_roles_subset(self):
+        # K4（harness #20）：deploy.roles で役割を絞る。絞った外の anomaly_role は外す
+        cfg = self._load_with_local('[deploy]\nroles = ["c"]\n')
+        self.assertEqual(list(cfg["roles"]), ["c"])
+        self.assertNotIn("anomaly_role", cfg["dispatch"])
+        self.assertEqual(sorted(config.load(PROFILE)["roles"]), list("abcdefg"))      # 省略は全て
+        cfg = self._load_with_local('[deploy]\nroles = ["c", "f"]\n')
+        self.assertEqual(cfg["dispatch"]["anomaly_role"], "f")                            # 内なら残す
+
+    def test_deploy_roles_subset_errors(self):
+        for text, frag in (('[deploy]\nroles = ["zz"]\n', "deploy.roles: zz"),
+                           ('[deploy]\nroles = ["c", "c"]\n', "2 度"),
+                           ('[deploy]\nroles = ["c"]\n[verification.models]\nprompt = "x"\ntimeout = "1min"\nroles = ["a"]\n',
+                            "verification.models.roles: a が deploy.roles の外")):
+            with self.assertRaises(config.ConfigError) as cm:
+                self._load_with_local(text)
+            self.assertTrue(any(frag in e for e in cm.exception.errors), (frag, cm.exception.errors))
 
     def test_bool_is_not_int(self):
         d = base(); d["roles"]["a"]["priority"] = True

@@ -115,6 +115,18 @@ class Env(unittest.TestCase):
             return json.load(f)
 
 
+class RoleSubsetTests(Env):
+    """K4（harness #20）：deploy.roles で絞ると、判定は絞った役割だけを読み・起こす（ほかの役割の仕事があっても）。"""
+    def test_only_subset_roles_are_judged_and_launched(self):
+        from arh import config
+        self.c["deploy"]["roles"] = ["c"]
+        self.c = config.apply_role_subset(self.c)
+        rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready"), it(2, "owner:c", "status:review")))
+        self.assertEqual([j["role"] for j in rep["judge"]], ["c"])
+        self.assertEqual([x["role"] for x in rep["launched"]], ["c"])
+        self.assertTrue(all(c[c.index("--model") + 1] == self.c["roles"]["c"]["model"] for c in self.calls()))
+
+
 class AnomalyRewakeTests(Env):
     """同じラベルの不整合で、f を判定のたびに起こし直さない（#128 S3。記録の anomaly_signature を判定が書かなかった）。"""
     BAD = staticmethod(lambda n=7: it(n))          # 担当・状態のラベルが無い＝構造の不整合
