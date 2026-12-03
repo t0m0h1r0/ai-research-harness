@@ -325,7 +325,22 @@ def cmd_role_run(a: argparse.Namespace) -> int:
     paths = dispatch.Paths(a.state or cfg["deploy"]["state"])
     if a.stderr:
         os.makedirs(os.path.dirname(os.path.abspath(a.stderr)), mode=0o700, exist_ok=True)
-    return dispatch.role_body(cfg, a.role, paths, a.config_dir or cfg["deploy"]["config"], a.stderr)
+    # 役割の Claude が許可の一覧の `arh pr-test` を呼べるように、基盤の bin を PATH の先頭に足し、設定の場所を渡す（K4-1）
+    tool_bin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin")
+    extra = {"PATH": tool_bin + os.pathsep + os.environ.get("PATH", "/usr/bin:/bin"),
+             "ARH_PROFILE": os.path.abspath(a.profile), "ARH_LOCAL": os.path.abspath(a.local) if a.local else ""}
+    return dispatch.role_body(cfg, a.role, paths, a.config_dir or cfg["deploy"]["config"], a.stderr, extra_env=extra)
+
+
+def cmd_pr_test(a: argparse.Namespace) -> int:
+    """PR の試験を、役割のトークンを外して流す（役割の利用者で。設定の場所は ARH_PROFILE・ARH_LOCAL から。K4-1）。"""
+    from . import prtest
+    prof = a.profile or os.environ.get("ARH_PROFILE")
+    if not prof:
+        print("arh pr-test：設定の場所（ARH_PROFILE）が無い", file=sys.stderr)
+        return 2
+    cfg = config.load(prof, a.local or os.environ.get("ARH_LOCAL") or None)
+    return prtest.pr_test(cfg, a.repo, a.number)
 
 
 def cmd_git_credential(a: argparse.Namespace) -> int:
@@ -507,6 +522,12 @@ def main(argv: list[str] | None = None) -> int:
     rr.add_argument("--config-dir")
     rr.add_argument("--stderr", help="claude の標準エラーを足すファイル（本体の出力に混ぜない。既定は捨てる）")
     rr.set_defaults(func=cmd_role_run)
+    pt = sub.add_parser("pr-test", help="PR の試験を、役割のトークンを外して流す（役割の利用者で。K4-1）")
+    pt.add_argument("repo", help="リポジトリの鍵（設定の repositories）")
+    pt.add_argument("number", help="PR の番号")
+    pt.add_argument("--profile")
+    pt.add_argument("--local")
+    pt.set_defaults(func=cmd_pr_test)
     rc = sub.add_parser("role-record", help="前回の実行の記録を書く（init：デプロイ、start・end：unit の管理者の権限の段）")
     rc.add_argument("action", choices=["init", "start", "end", "clear-busy", "clear-handoff"])
     rc.add_argument("role")

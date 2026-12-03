@@ -170,6 +170,9 @@ SCHEMA = {
         "clone": F(bool, False),                       # 役割の作業の場所に取得するか
         # 取得の後に固定する版（コミットの SHA 40 字だけ。枝・タグ・短い SHA は受けない。#91）。無ければ default_branch の先頭
         "rev": F(str, False, _str(re.compile(r"^[0-9a-f]{40}\Z"), "コミットの SHA（小文字の 16 進 40 字）")),   # \Z：末尾の改行を受けない（C の PR #117 の軽微 1）
+        # `arh pr-test` が PR の試験として流す命令（役割のトークンを外した環境。K4-1：harness #20）と、その時間の上限
+        "test_argv": F(list, False, _list_of(str)),
+        "test_timeout": F(str, False, _str(DURATION, "期間")),
     }),
     "deploy": (True, {
         "root": F(str, True),

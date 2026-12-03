@@ -779,7 +779,7 @@ def read_reason(paths: Paths, r: str) -> str:
 
 
 def role_body(cfg: dict, r: str, paths: Paths, config_dir: str, stderr_path: str | None = None,
-              run: Callable[..., Any] = subprocess.run) -> int:
+              run: Callable[..., Any] = subprocess.run, extra_env: dict[str, str] | None = None) -> int:
     """unit の本体（役割の権限）：claude を動かすだけ。出力は標準出力（unit が out/stream.jsonl に向ける）にそのまま流す。
     記録は書かない。claude の標準エラーは出力に混ぜない（読めない行になるため。--stderr のファイルへ）。"""
     if not os.path.isfile(paths.lock(f"role-{r}")):
@@ -792,7 +792,8 @@ def role_body(cfg: dict, r: str, paths: Paths, config_dir: str, stderr_path: str
         argv = claude_argv(cfg, r, config_dir, read_session(paths, r), role_prompt(cfg, r, read_reason(paths, r)))
         err = open(stderr_path, "a") if stderr_path else subprocess.DEVNULL
         try:
-            return run(argv, stderr=err).returncode
+            env = {**os.environ, **(extra_env or {})} if extra_env else None   # 基盤の bin と設定の場所（arh pr-test）
+            return run(argv, stderr=err, env=env).returncode
         except OSError:
             return 127
         finally:

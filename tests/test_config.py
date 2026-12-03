@@ -106,6 +106,14 @@ class ValidateTests(unittest.TestCase):
         d = with_pm("gh issue view 1", "gh repo view x"); d["verification"]["permissions"]["roles"] = ["zz"]
         self.assertErr(d, "verification.permissions.roles")
 
+    def test_repository_test_argv_shape(self):
+        d = base(); d["repositories"]["harness"].update(test_argv=["python3", "-m", "unittest"], test_timeout="20min")
+        self.assertEqual(config.validate(d), [])
+        d = base(); d["repositories"]["harness"]["test_argv"] = "python3 -m unittest"
+        self.assertErr(d, "repositories.harness.test_argv")
+        d = base(); d["repositories"]["harness"]["test_timeout"] = "soon"
+        self.assertErr(d, "repositories.harness.test_timeout")
+
     def test_bool_is_not_int(self):
         d = base(); d["roles"]["a"]["priority"] = True
         self.assertErr(d, "roles.a.priority: 型が int でない")
