@@ -119,7 +119,9 @@ class ValidateTests(unittest.TestCase):
         cfg = self._load_with_local('[deploy]\nroles = ["c"]\n')
         self.assertEqual(list(cfg["roles"]), ["c"])
         self.assertNotIn("anomaly_role", cfg["dispatch"])
+        self.assertEqual(cfg["audits"], {})                                              # 監査の担当 b は外の役割
         self.assertEqual(sorted(config.load(PROFILE)["roles"]), list("abcdefg"))      # 省略は全て
+        self.assertIn("strategic", config.load(PROFILE)["audits"])
         cfg = self._load_with_local('[deploy]\nroles = ["c", "f"]\n')
         self.assertEqual(cfg["dispatch"]["anomaly_role"], "f")                            # 内なら残す
 
@@ -137,6 +139,11 @@ class ValidateTests(unittest.TestCase):
     def test_deploy_roles_subset_errors(self):
         for text, frag in (('[deploy]\nroles = ["zz"]\n', "deploy.roles: zz"),
                            ('[deploy]\nroles = ["c", "c"]\n', "2 度"),
+                           ('[deploy]\nroles = []\n', "deploy.roles: 空"),          # 空は全てに倒さない（#153 の重要 1）
+                           ('[deploy]\nroles = ["c"]\n[roles.a]\nallow = ["Bash(gh issue view:*)"]\n'
+                            '[verification.permissions]\nallowed = "gh issue view 1"\n'
+                            'denied = "gh repo view x"\ntimeout = "1min"\nroles = ["a"]\n',
+                            "verification.permissions.roles: a が deploy.roles の外"),
                            ('[deploy]\nroles = ["c"]\n[verification.models]\nprompt = "x"\ntimeout = "1min"\nroles = ["a"]\n',
                             "verification.models.roles: a が deploy.roles の外")):
             with self.assertRaises(config.ConfigError) as cm:

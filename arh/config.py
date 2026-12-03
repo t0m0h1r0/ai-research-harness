@@ -435,9 +435,11 @@ def load(profile_path: str, local_path: str | None = None) -> dict:
 def apply_role_subset(d: dict, where: str = "設定") -> dict:
     """deploy.roles があれば、roles をそれに絞る（K4：1 役ずつの適用）。絞った外の anomaly_role は外す（不整合の知らせの
     担当がいない＝起こさない）。確かめの節が絞った外の役割を指していれば誤り（黙って外さない）。"""
-    sub = d["deploy"].get("roles")
-    if not sub:
+    if "roles" not in d["deploy"]:
         return d
+    sub = d["deploy"]["roles"]
+    if not sub:     # 書かれていて空：絞る設定が壊れた時に全ての役割（広い側）に倒れない（C・E の #153 の重要 1）
+        raise ConfigError([f"{where} を重ねた設定: deploy.roles: 空（全ての役割なら、鍵を書かない）"])
     errs = [f"deploy.roles: {r} が roles に無い" for r in sub if r not in d["roles"]]
     if len(set(sub)) != len(sub):
         errs.append("deploy.roles: 同じ役割が 2 度ある")
@@ -455,6 +457,8 @@ def apply_role_subset(d: dict, where: str = "設定") -> dict:
     for name in ("research_tests", "reproduction"):
         if name in v and v[name]["role"] not in out["roles"]:
             errs.append(f"verification.{name}.role: {v[name]['role']} が deploy.roles の外")
+    if "audits" in d:    # 監査の担当も絞った内だけ（C の #153 の軽微）。外の担当の監査は外す（起こす役割がいない：anomaly_role と同じ）
+        out["audits"] = {k: a for k, a in d["audits"].items() if a.get("role") in out["roles"]}
     if errs:
         raise ConfigError([f"{where} を重ねた設定: {e}" for e in errs])
     return out
