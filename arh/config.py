@@ -114,6 +114,8 @@ ROLE = {
     "priority": F(int, True),
     "gpu": F(bool, False),
     "session_name": F(str, False),                     # 現行の環境のセッションの名前（ローカルの上書きで。#4 の対応づけ）
+    # 役割の今の段の追加の指示（K4-1 の影：「GitHub に書かない・判定の語を含めない」など。harness #20）。起動の文の最後に付く
+    "prompt_note": F(str, False, lambda v: None if v.strip() and len(v) <= 1000 else "空でなく 1000 字まで"),
     # 役割の設定の permissions.allow（#128 S3d：dontAsk では、許可に無い gh などは全て拒まれる）。形は Bash の命令の頭の
     # 規則だけ（`Bash(gh issue view:*)`）。シェルの記号は受けない。複合の命令（&&・;・|・$()・>）は、頭が当たっても
     # Claude Code が拒む（2.1.332 の実機で確かめた）。書き込みの最後の境界は、役割のトークンの権限（細かい権限）

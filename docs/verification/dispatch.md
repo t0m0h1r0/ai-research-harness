@@ -120,3 +120,6 @@ PR #60 の E の判定の後：仕事が 2・3 周に 1 回空になる 24 時�
 - **動作の確認の (b)**（その 2）：root の `doctor` の認証は使わない。判定の利用者（`arh-orch`）は、キューのリポジトリの Issue を 1 件読む（`gh api …/issues?per_page=1`）、役割は取得するリポジトリの情報を読む、をそれぞれ `systemd-run` で自分の secrets のファイルを systemd に渡させて流す（トークンは argv・出力に出さない、時間の上限 60 秒）。Claude は役割の利用者で `claude auth status` の `loggedIn`。出すのは利用者のキーと確かめの種類・終了の状態だけ。読み取りの成功に加えて、**認証されていたこと**（`gh api rate_limit` の `core.limit` が 60 より大きい）を確かめる：公開のリポジトリは認証なしでも読めるため（E の PR #134 の重要 2）。`--prefix`・dry-run では NOT RUN。
 - 出力の大きさ：`systemd-run --pipe` の出力は `run_group` が全てを読む（大きさの上限は設けていない）。取得は `git clone --quiet`、(b) は数・短い値だけを出す命令で、時間の上限（`RuntimeMaxSec` と呼び出し側）で止まる（E の PR #134 の軽微 1）。資格情報の手伝いは、同じ鍵が 2 回来たら答えない。
 - 試験：`tests/test_github_token_clone.py`（資格情報の手伝いの答える・答えない 12 通り、命令の形、取得のトークンあり・なし・形の誤り、(b) の PASS・FAIL）。変異（get 以外にも答える・ホスト・パス・改行を見ない、取得の前に形を見ない、トークンを使わない、(b) で形・Claude を見ない）でそれぞれ落ちる。**実機で 1 回確かめること**（C）：`systemd-run --uid` の一時の unit の HOME・権限・作業の場所の所有が、役割の unit と同じに働くか。
+
+## 起動ごとの結果の写し（K4-1、harness #20）
+- 終わりの記録（`record_end`）の後に、その起動の結果の写しを `<state>/<役割>/runs/<終わりの時刻>-<起動の ID の頭>.json`（root・0640）に残す：`started_at`・`ended_at`・`end_reason`・`reason`・`invocation`・`result`（結果の文、20000 字まで）・`num_turns`・`usage`・`permission_denials`（道具と命令の頭 500 字）。本体の出力のファイル（`out/stream.jsonl`）は次の起動で空になるので、影のメモ・審査の質（Q-1）・利用量（U-1）の記録はこの写しから読む。新しい順に 500 個を残し、古い物は消す。書けない時は黙って飛ばす（記録の本体は先に書く）。
