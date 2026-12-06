@@ -336,7 +336,7 @@ class PreserveTests(unittest.TestCase):
         self.assertIn("写さない場所", why["extra/sa/keep/venv-x"])
         src = {os.path.basename(s["path"]): s for s in man["sources"]}
         self.assertEqual((src["R"]["url"], src["R"]["head"]), ("https://github.com/x/R.git", "c" * 40))
-        self.assertEqual((src["S"]["url"], src["S"]["head"]), ("伏せた（認証の形）", "d" * 40))
+        self.assertEqual((src["S"]["url"], src["S"]["head"]), ("https://<伏せた>@127.0.0.1/S.git", "d" * 40))
         self.assertNotIn("pw@", json.dumps(man))
 
     def test_extra_secret_stops_everything(self):
@@ -375,8 +375,74 @@ class PreserveTests(unittest.TestCase):
         self.assertEqual(names, sorted("20261206T090000Z/" + x for x in (
             "CLAUDE.md", "claude/settings.json", "memory/MEMORY.md", "memory/a.md", "MANIFEST.json")))
         self.assertIn("書庫のファイル：~/arh-preserve-archive/20261206T090000Z.tar.gz", out)
-        with self.assertRaises(FileExistsError):                                       # 上書きしない
+        with self.assertRaises(PV.Stop):                                               # 上書きしない
             PV.archive(os.path.join(self.b.root), self.b.home, "20261206T090000Z")
+
+    def test_token_only_url_is_masked_and_manifest_is_gated(self):
+        """E 7455170485 の重要 1：利用者の情報がトークンだけの URL も伏せる。MANIFEST そのものも門を通す。"""
+        g = os.path.join(self.b.work, "ref", "T", ".git")
+        tok = "gh" + "p_" + "J" * 36
+        Box.w(os.path.join(g, "config"), '[remote "origin"]\n\turl = https://' + tok + '@github.com/x/T.git\n')
+        Box.w(os.path.join(g, "HEAD"), "e" * 40 + "\n")
+        self.assertEqual(PV.source_of(os.path.join(self.b.work, "ref", "T"))["url"], "https://<伏せた>@github.com/x/T.git")
+        from unittest import mock
+        with mock.patch.object(PV, "SOURCES_GIT", ("ref/T",)):
+            code, out = self.b.main()
+        self.assertEqual(code, 0, out)
+        man = subprocess.run(["git", "--git-dir", self.b.bare, "show", "main:snapshots/20261206T090000Z/MANIFEST.json"],
+                             capture_output=True, text=True, env=GIT_ENV, check=True).stdout
+        self.assertNotIn(tok, man)
+        # 写さない物の名にトークンの形が入る（文でない物の名）：MANIFEST の門で止まり、写しを取らない
+        with open(os.path.join(self.b.work, "bin-" + tok + ".dat"), "wb") as f:
+            f.write(b"\xff\x00")
+        self.b.calls = []
+        with mock.patch.object(PV, "EXTRA", ("bin-" + tok + ".dat",)):
+            code, out = self.b.main()
+        self.assertEqual(code, 1)
+        self.assertIn("MANIFEST.json：github-token", out)
+        self.assertNotIn(tok, out)
+        self.assertFalse(any(c[0] == "git" for c in self.b.calls))
+
+    def test_archive_place_is_checked_before_clone(self):
+        d = os.path.join(self.b.home, PV.ARCHIVE_DIR)
+        os.makedirs(d)
+        os.chmod(d, 0o755)
+        for args in ((), ("--dry-run",)):
+            self.b.calls = []
+            code, out = self.b.main(*args)
+            self.assertEqual(code, 1, args)
+            self.assertIn("書庫の場所", out)
+            self.assertFalse(any(c[0] == "git" for c in self.b.calls), args)
+        self.assertEqual(self.b.remote_files(), ["README.md"])
+
+    def test_archive_failure_after_push_is_reported_as_partial(self):
+        from unittest import mock
+        with mock.patch.object(PV, "archive", side_effect=OSError("disk full")):
+            code, out = self.b.main()
+        self.assertEqual(code, 1)
+        self.assertIn("PRESERVE PARTIAL：置き先には写した（snapshots/20261206T090000Z", out)
+        self.assertNotIn("何も写していない", out)
+        self.assertIn("snapshots/20261206T090000Z/MANIFEST.json", self.b.remote_files())
+
+    def test_extra_credential_name_stops(self):
+        from unittest import mock
+        Box.w(os.path.join(self.b.work, "sx", "app.env"), "MODE=dev\n")                # 中身は形に当たらない
+        self.b.calls = []
+        with mock.patch.object(PV, "EXTRA", ("sx",)):
+            code, out = self.b.main()
+        self.assertEqual(code, 1)
+        self.assertIn("extra/sx/app.env：名が認証の置き場の形", out)
+        self.assertFalse(any(c[0] == "git" for c in self.b.calls))
+
+    def test_extra_list_is_pinned_to_the_declarations(self):
+        """#1 の各役割の申告（A 7454847301・B 7454536104/7454844491・C 7454840250・E 7454840648）。変えるのは申告と確かめの後。"""
+        self.assertEqual(PV.EXTRA, (
+            "session-a/c195", "session-a/c3ref", "session-a/ref194", "session-a/scratch162", "session-a/scratch183",
+            "session-a/jobs/cc2_job", "session-a/jobs/cc2_resume", "session-a/jobs/cc2_out.json",
+            "session-b/blindtest2", "session-b/usage_scan.py", "session-b/CLAUDE.md.draft",
+            "session-c/tmpd/*.py", "session-c/bin", "session-e/keep",
+            "ref/bas-run", "ref/*.log", "next_session_prompt.md", "pr-step4c1-gpu.md"))
+        self.assertEqual(PV.SOURCES_GIT, ("ref/TwoPhaseFlow", "ref/basilisk-C"))
 
     def test_archive_dir_readable_by_others_stops(self):
         d = os.path.join(self.b.home, PV.ARCHIVE_DIR)

@@ -162,7 +162,9 @@ def source_of(path: str) -> dict:
         cp = configparser.ConfigParser(strict=False)
         cp.read(os.path.join(g, "config"), encoding="utf-8")
         url = cp.get('remote "origin"', "url", fallback="読めない")
-        out["url"] = "伏せた（認証の形）" if SECRET_SHAPES["url-credentials"].search(url) else url
+        # 利用者の情報（@ の前）は形を問わず伏せる（トークンだけの形も：E 7455170485 の重要 1）。ほかの認証の形も
+        url = re.sub(r"^([a-z][a-z0-9+.-]*://)[^/@\s]*@", r"\1<伏せた>@", url)
+        out["url"] = "伏せた（認証の形）" if any(rx.search(url) for rx in SECRET_SHAPES.values()) else url
         with open(os.path.join(g, "HEAD"), encoding="utf-8") as f:
             head = f.read().strip()
         if head.startswith("ref: "):
@@ -183,14 +185,22 @@ def source_of(path: str) -> dict:
     return out
 
 
-def archive(target: str, home: str, stamp: str) -> str:
-    """GitHub の外の写し：置き先に書いた木を 1 つの書庫のファイルに（場所 0700、ファイル 0600、既に在れば作らない）。"""
-    import tarfile
+def archive_place(home: str, stamp: str) -> str:
+    """書庫のファイルの場所を、置き先の写しを取る前に確かめる（C・E の軽微：push の後に止まらないように）。"""
     d = os.path.join(home, ARCHIVE_DIR)
     os.makedirs(d, mode=0o700, exist_ok=True)
     if os.path.islink(d) or stat.S_IMODE(os.lstat(d).st_mode) & 0o077:
         raise Stop("書庫の場所がリンクか、ほかの利用者が読める")
     p = os.path.join(d, f"{stamp}.tar.gz")
+    if os.path.lexists(p):
+        raise Stop(f"書庫のファイルが既に在る（{stamp}.tar.gz）")
+    return p
+
+
+def archive(target: str, home: str, stamp: str) -> str:
+    """GitHub の外の写し：置き先に書いた木を 1 つの書庫のファイルに（場所 0700、ファイル 0600、既に在れば作らない）。"""
+    import tarfile
+    p = archive_place(home, stamp)
     fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as f, tarfile.open(fileobj=f, mode="w:gz") as tar:
         tar.add(target, arcname=stamp)
@@ -322,6 +332,11 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         print(f"== 写す物：{len(items)} ファイル（記憶 {sum(r.startswith('memory/') for r, _ in items)}、"
               f"各役割の残す物 {sum(r.startswith('extra/') for r, _ in items)}、定期の起動 {int(bool(a.triggers))}）、"
               f"写さない物 {len(skipped)}、門：当たり 0", file=out)
+        mbytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        mhits = gate_bytes([("MANIFEST.json", mbytes)])         # MANIFEST も門を通す（E 7455170485 の重要 1）
+        if mhits:
+            raise Stop("認証の形の門に当たった：" + "；".join(mhits))
+        archive_place(home, stamp)                               # 書庫の場所を先に確かめる
         if a.dry_run:
             print("=== PRESERVE DRY-RUN（書いていない） ===", file=out)
             return 0
@@ -336,14 +351,14 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             os.makedirs(os.path.dirname(d), exist_ok=True)
             with open(d, "xb") as f:
                 f.write(data)
-        with open(os.path.join(target, "MANIFEST.json"), "w", encoding="utf-8") as f:
-            json.dump(manifest, f, ensure_ascii=False, indent=2)
-            f.write("\n")
+        with open(os.path.join(target, "MANIFEST.json"), "xb") as f:
+            f.write(mbytes)
         # コミットの前に、置き先に足した木をもう一度門にかけ、MANIFEST の SHA と照らす（E 7454690983 の重要 1）
         written = [(os.path.join(target, m["name"]), m["name"]) for m in manifest["files"]]
-        again, again_hits = load(written)
+        again, again_hits = load(written + [(os.path.join(target, "MANIFEST.json"), "MANIFEST.json")])
         again_hits += gate_bytes(again)
-        if again_hits or [hashlib.sha256(d).hexdigest() for _, d in again] != [m["sha256"] for m in manifest["files"]]:
+        if again_hits or [hashlib.sha256(d).hexdigest() for _, d in again[:-1]] != [m["sha256"] for m in manifest["files"]] \
+                or again[-1][1] != mbytes:
             raise Stop("置き先に書いた木が、門か MANIFEST の SHA と合わない：" + "；".join(again_hits[:5]))
         git(run, "add", "--", os.path.join("snapshots", stamp), cwd=clone)
         st = git(run, "status", "--porcelain", cwd=clone)
@@ -352,7 +367,12 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         git(run, "commit", "-q", "-m", f"保全 {stamp}（{len(items)} ファイル）", cwd=clone)
         visibility(run)                                          # push の直前にもう一度（F の条件 1）
         git(run, "push", "-q", "origin", "HEAD:main", cwd=clone)  # 早送りだけ（--force は使わない）
-        arc = archive(target, home, stamp)
+        try:
+            arc = archive(target, home, stamp)
+        except (Stop, OSError) as e:
+            print(f"=== PRESERVE PARTIAL：置き先には写した（snapshots/{stamp}、{len(items)} ファイル）。書庫のファイルだけ失敗："
+                  f"{e} ===", file=out)
+            return 1
         print(f"== 書庫のファイル：~/{ARCHIVE_DIR}/{os.path.basename(arc)}（0600）", file=out)
         print(f"=== PRESERVE DONE：snapshots/{stamp}（{len(items)} ファイル） ===", file=out)
         return 0
