@@ -1,0 +1,59 @@
+# K4-1（影の段）の設定：研究のプロファイル（project.toml）に --local で重ねる（harness #20。案 7367193597、
+# ユーザーの指示その 56、F の判断 7368908396・7369005373・7369013067）。研究のプロファイルの c の行は変えない。
+# ホストに固有の値・認証情報は入れない（展開の手順の文が、ホストの側の値だけを足す）。
+# 役割 c だけを判定から起こす。c は GitHub に一切書かない（トークンは全て読み取りだけ）。PR のコードは流さない。
+
+[deploy]
+roles = ["c"]
+
+[dependencies]
+claude_code = "2.1.332"
+[dependencies.pin_exceptions]
+"dependencies.reference_solver" = "K4-1 の役割 c は参照用のソルバーを使わない（審査の前処理だけ）"
+
+# 基盤のクローンの版を固定する（確かめの (e)(f) の値が、基盤の main の動きで変わらないように）
+[repositories.harness]
+clone = true
+rev = "24b369acab2b0e14106731efe6e0802b6e5d8fa3"
+
+[roles.c]
+runtime = "design"     # 研究の requirements/cpu.lock（CPU だけ。GPU の依存を入れない）。K4-2 で audit に戻すのは、その段の承認で
+gpu = false
+queue = [
+  { repo = "harness", labels_all = ["owner:c"] },
+  { repo = "harness", labels_all = ["needs:c"] },
+]
+prompt_note = "影の段：GitHub に一切書かない（コメント・ラベル・PR・Issue とも）。PR のコードは流さない。差分を読み、足りない点・確かめるべき点を挙げる前処理だけを行う。結果の文の先頭を【C 役割・影】にし、『判定』の語を含めない。"
+# 読む gh の 6 つだけ（C の #156 7450229389：git fetch は --upload-pack で命令を流せ、git show/diff/log は --output で
+# 手元の任意の場所に書けるので、git は全て外した。許可の規則は頭の一致なので、動詞の引数の抜け穴を持つ物は入れない）
+allow = [
+  "Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh pr diff:*)", "Bash(gh pr checks:*)",
+  "Bash(gh issue list:*)", "Bash(gh issue view:*)",
+]
+
+[verification.models]
+prompt = "OK とだけ答えてください。"
+timeout = "2min"
+roles = ["c"]
+
+[verification.permissions]
+# 正の対照：読み取りだけの許可の命令。負の対照：E の誤った書き込みの型（#128 7364073441）
+allowed = "gh issue view 1 -R t0m0h1r0/ai-research-harness --json number"
+denied = "gh api -X PUT repos/t0m0h1r0/ai-research-harness-sandbox/contents/README.md"
+timeout = "3min"
+roles = ["c"]
+
+# (e)：c の基盤のクローン（固定の版）で、基盤の試験の小さい組（設定の検査）
+[verification.research_tests]
+repo = "harness"
+role = "c"
+argv = ["python", "-m", "unittest", "discover", "-s", "tests", "-p", "test_config.py", "-q"]
+timeout = "10min"
+
+# (f)：固定の版の基盤の設定の読み込みで、研究のプロファイルを読み、その結果（JSON）の SHA-256 を照らす
+[verification.reproduction]
+repo = "harness"
+role = "c"
+argv = ["python", "-I", "-c", "import json, sys; sys.path.insert(0, '.'); from arh import config; d = config.load('profiles/basilisk-cupy/project.toml'); open(sys.argv[1], 'w', encoding='utf-8').write(json.dumps(d, sort_keys=True, ensure_ascii=False) + '\\n')", "{out}"]
+timeout = "5min"
+expect_sha256 = "a3a07f0b397ae30a09a7acb32c8c12ff8b7930364d78fa8618a408f33e34d599"
