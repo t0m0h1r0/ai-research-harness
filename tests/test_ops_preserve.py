@@ -170,6 +170,10 @@ class PreserveTests(unittest.TestCase):
         code, out = self.b.main()
         self.assertEqual((code, "UTF-8" in out), (1, True))
         os.unlink(os.path.join(self.b.mem, "bin.md"))
+        os.mkdir(os.path.join(self.b.mem, "dir.md"))                               # 通常のファイルでない
+        code, out = self.b.main()
+        self.assertEqual((code, "memory/dir.md：リンクか通常のファイルでない" in out), (1, True))
+        os.rmdir(os.path.join(self.b.mem, "dir.md"))
         shutil.rmtree(self.b.mem)
         code, out = self.b.main()
         self.assertEqual((code, "記憶の場所が無い" in out), (1, True))
