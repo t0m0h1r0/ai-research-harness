@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""v0.1 の保全（ai-research-harness #1、B 7454506851 の順 1、F 7454575507 の判断 1）：研究のホストにしか無い物を、
+非公開のリポジトリの日付つきの場所に、追記だけで写す。
+
+    python3 -I tools/ops/preserve.py [--dry-run] [--work <作業の場所>]
+
+写す物（許す一覧だけ。ほかは写さない）：
+  共通の恒久の指示   <作業の場所>/CLAUDE.md
+  記憶              ~/.claude/projects/<作業の場所の名>/memory/*.md（索引を含む。リンク・通常のファイルでない物は止める）
+  Claude の設定      ~/.claude/settings.json（許可・拒否・hook の結線。認証は入っていない作り）
+写さない物：会話の履歴、認証の置き場（~/.claude/.credentials.json・gh の設定・トークンのファイル）、ローカルの禁止の値の一覧、
+hook の本体と依存の版（GitHub に在る。MANIFEST に基盤の main の版だけを書く）。
+
+守り（F の 3 つの条件）
+  1. 置き先は DEST に固定。写す直前に毎回、API で `private` と `visibility` を読み、非公開でなければ何も写さずに止まる。
+     読んだ値は出力と MANIFEST に残す。公開の 2 つのリポジトリの名は、置き先に使えない（下で拒む）。
+  2. 門は認証の形：ファイルの名（.credentials.json・*.env・*.pem・*.key・id_rsa など）と、中身の形（GitHub・Anthropic の
+     トークン、鍵の見出し、Bearer、AWS の鍵、Slack のトークン、password・token・api_key などの代入、JWT、
+     Authorization の見出し、URL の中の user:pass@）。1 つでも当たれば何も写さない（当たったファイルと規則の名だけを
+     出す。値は出さない）。各ファイルは 1 回だけ読み（リンクはたどらない）、そのバイト列を門・SHA・書き込みに使い、
+     コミットの前に置き先に書いた木をもう一度門と SHA で照らす。門の外：40 桁の 16 進だけの古い形のトークン（記憶に多い
+     コミットの値と見分けられない）。
+  3. 追記だけ：置き先の `snapshots/<UTC の日時>/` が既に在れば止まる。消さない・上書きしない。push は早送りだけ
+     （拒まれたら止まる。--force は使わない）。
+終了の値：0 = 写した（--dry-run は確かめが全て通った）、1 = 止まった（何も写していない）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import hashlib
+import json
+import os
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+from typing import Any, Callable
+
+DEST = "t0m0h1r0/ai-research-preserve"
+PUBLIC = ("t0m0h1r0/ai-research-harness", "t0m0h1r0/basilisk-cupy")
+DENY_NAMES = re.compile(r"(^|/)(\.credentials\.json|hosts\.yml|.*\.env|.*\.pem|.*\.key|id_(rsa|ed25519|ecdsa)(\.pub)?|"
+                        r"\.netrc|\.git-credentials)$")
+SECRET_SHAPES = {
+    "github-token": re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
+    "anthropic-key": re.compile(r"\bsk-ant-[A-Za-z0-9_-]{16,}"),
+    "private-key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    "bearer": re.compile(r"[Bb]earer\s+[A-Za-z0-9._~+/=-]{20,}"),
+    "aws-key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    "slack-token": re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+    "password-assign": re.compile(r"(?i)\b(password|passwd|secret)\s*[:=]\s*['\"]?[^\s'\"]{6,}"),
+    # C 7454676115 の軽微 1
+    "token-assign": re.compile(r"(?i)\b(token|api[_-]?key|auth|cookie|credential)s?\s*[:=]\s*['\"]?[A-Za-z0-9._~+/=-]{16,}"),
+    "jwt": re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."),
+    # E 7454690983 の軽微 2。40 桁の 16 進だけの古い形のトークンは、記憶に多いコミットの値と見分けられないので門の外（説明に書く）
+    "authorization-header": re.compile(r"(?i)authorization\s*:\s*(token|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
+    "url-credentials": re.compile(r"[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@"),
+}
+
+
+class Stop(Exception):
+    pass
+
+
+def slug(work: str) -> str:
+    """Claude Code の作業の場所ごとの記憶の場所の名（パスの / を - に）。"""
+    return os.path.abspath(work).replace("/", "-")
+
+
+def sources(work: str, home: str) -> list[tuple[str, str]]:
+    """(写す元, 置き先の中の相対の名)。許す一覧だけ。"""
+    out = [(os.path.join(work, "CLAUDE.md"), "CLAUDE.md"),
+           (os.path.join(home, ".claude", "settings.json"), "claude/settings.json")]
+    mem = os.path.join(home, ".claude", "projects", slug(work), "memory")
+    if not os.path.isdir(mem) or os.path.islink(mem):
+        raise Stop("記憶の場所が無いか、リンク")
+    for n in sorted(os.listdir(mem)):
+        p = os.path.join(mem, n)
+        if not n.endswith(".md"):
+            raise Stop(f"記憶の場所に .md でない物がある：{n}")
+        out.append((p, f"memory/{n}"))
+    return out
+
+
+def load(files: list[tuple[str, str]]) -> tuple[list[tuple[str, bytes]], list[str]]:
+    """各ファイルを 1 回だけ読む（E 7454690983 の重要 1：門・SHA・書き込みは、この同じバイト列を使う）。
+    (置き先の名, バイト列) と、読めない・名の形・リンクなどの当たり。リンクは開く時にもたどらない（O_NOFOLLOW）。"""
+    out, hits = [], []
+    for src, rel in files:
+        if DENY_NAMES.search(rel) or DENY_NAMES.search(src):
+            hits.append(f"{rel}：名が認証の置き場の形")
+            continue
+        try:
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
+        except FileNotFoundError:
+            hits.append(f"{rel}：無い")
+            continue
+        except OSError:
+            hits.append(f"{rel}：リンクか通常のファイルでない")
+            continue
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                hits.append(f"{rel}：リンクか通常のファイルでない")
+                continue
+            with os.fdopen(fd, "rb") as f:
+                fd = None
+                out.append((rel, f.read()))
+        finally:
+            if fd is not None:
+                os.close(fd)
+    return out, hits
+
+
+def gate_bytes(items: list[tuple[str, bytes]]) -> list[str]:
+    """認証の形の門（読んだバイト列に）。当たったファイルの置き先の名と規則の名（値は出さない）。"""
+    hits = []
+    for rel, data in items:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            hits.append(f"{rel}：UTF-8 の文として読めない")
+            continue
+        hits += [f"{rel}：{name}" for name, rx in SECRET_SHAPES.items() if rx.search(text)]
+    return hits
+
+
+def gate(files: list[tuple[str, str]]) -> list[str]:
+    """読んで門にかける（試験と、置き先に書いた木の再検査に使う）。"""
+    items, hits = load(files)
+    return hits + gate_bytes(items)
+
+
+def visibility(run: Callable[..., Any]) -> dict:
+    if DEST in PUBLIC:
+        raise Stop("置き先が公開のリポジトリの名")
+    p = run(["gh", "api", f"repos/{DEST}", "--jq", "{private: .private, visibility: .visibility}"],
+            capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        raise Stop("置き先を読めない（無いか、権限が無い）")
+    try:
+        v = json.loads(p.stdout)
+    except ValueError:
+        raise Stop("置き先の応答を読めない") from None
+    if v.get("private") is not True or v.get("visibility") != "private":
+        raise Stop(f"置き先が非公開でない（private={v.get('private')}、visibility={v.get('visibility')}）")
+    return v
+
+
+GIT_AUTH = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]   # 研究の push と同じ渡し方
+
+
+def git(run: Callable[..., Any], *args: str, cwd: str | None = None) -> str:
+    """git を、この呼び出しだけの認証（gh の認証。値は台本に出ない）と、端末の入力待ちをしない形で呼ぶ（C 7454676115 の軽微 2）。"""
+    base = ["git", *GIT_AUTH, "-c", "commit.gpgsign=false", "-c", "user.name=arh-preserve",
+            "-c", "user.email=arh-preserve@users.noreply.github.com"]
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    p = run(base + list(args), capture_output=True, text=True, timeout=300, cwd=cwd, env=env)
+    if p.returncode != 0:
+        raise Stop(f"git {args[0]} に失敗（終了 {p.returncode}）")
+    return p.stdout
+
+
+def harness_head(run: Callable[..., Any]) -> str:
+    p = run(["gh", "api", "repos/t0m0h1r0/ai-research-harness/commits/main", "--jq", ".sha"],
+            capture_output=True, text=True, timeout=60)
+    return p.stdout.strip() if p.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", p.stdout.strip()) else "読めない"
+
+
+def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run,
+         now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc),
+         home: str | None = None, tmp_parent: str | None = None, out=sys.stdout) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--work", default=os.getcwd(), help="作業の場所（既定：今の場所。CLAUDE.md と記憶の場所の名を決める）")
+    a = ap.parse_args(argv)
+    home = home or os.path.expanduser("~")
+    tmp = None
+    try:
+        v = visibility(run)
+        print(f"== 置き先：{DEST}（private={v['private']}、visibility={v['visibility']}）", file=out)
+        files = sources(a.work, home)
+        items, hits = load(files)
+        hits += gate_bytes(items)
+        if hits:
+            raise Stop("認証の形の門に当たった：" + "；".join(hits[:20]))
+        stamp = now().strftime("%Y%m%dT%H%M%SZ")
+        manifest = {"snapshot": stamp, "dest": DEST, "visibility": v, "harness_main": harness_head(run),
+                    "files": [{"name": rel, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+                              for rel, data in items]}
+        print(f"== 写す物：{len(items)} ファイル（記憶 {sum(r.startswith('memory/') for r, _ in items)}）、門：当たり 0", file=out)
+        if a.dry_run:
+            print("=== PRESERVE DRY-RUN（書いていない） ===", file=out)
+            return 0
+        tmp = tempfile.mkdtemp(prefix="arh-preserve-", dir=tmp_parent)
+        clone = os.path.join(tmp, "dest")
+        git(run, "clone", "-q", "--depth", "1", f"https://github.com/{DEST}.git", clone)
+        target = os.path.join(clone, "snapshots", stamp)
+        if os.path.lexists(target):
+            raise Stop(f"置き先に同じ日時の場所が既に在る（snapshots/{stamp}）")
+        for rel, data in items:                                  # 門を通った同じバイト列を書く
+            d = os.path.join(target, rel)
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            with open(d, "xb") as f:
+                f.write(data)
+        with open(os.path.join(target, "MANIFEST.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+        # コミットの前に、置き先に足した木をもう一度門にかけ、MANIFEST の SHA と照らす（E 7454690983 の重要 1）
+        written = [(os.path.join(target, m["name"]), m["name"]) for m in manifest["files"]]
+        again, again_hits = load(written)
+        again_hits += gate_bytes(again)
+        if again_hits or [hashlib.sha256(d).hexdigest() for _, d in again] != [m["sha256"] for m in manifest["files"]]:
+            raise Stop("置き先に書いた木が、門か MANIFEST の SHA と合わない：" + "；".join(again_hits[:5]))
+        git(run, "add", "--", os.path.join("snapshots", stamp), cwd=clone)
+        st = git(run, "status", "--porcelain", cwd=clone)
+        if any(not ln.startswith("A  ") for ln in st.splitlines() if ln.strip()):
+            raise Stop("置き先で、足す以外の変更がある（消す・上書きの形）")
+        git(run, "commit", "-q", "-m", f"保全 {stamp}（{len(items)} ファイル）", cwd=clone)
+        visibility(run)                                          # push の直前にもう一度（F の条件 1）
+        git(run, "push", "-q", "origin", "HEAD:main", cwd=clone)  # 早送りだけ（--force は使わない）
+        print(f"=== PRESERVE DONE：snapshots/{stamp}（{len(items)} ファイル） ===", file=out)
+        return 0
+    except Stop as e:
+        print(f"=== PRESERVE STOP：{e}（何も写していない） ===", file=out)
+        return 1
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
