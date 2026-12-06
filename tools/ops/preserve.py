@@ -15,8 +15,11 @@ hook の本体と依存の版（GitHub に在る。MANIFEST に基盤の main �
   1. 置き先は DEST に固定。写す直前に毎回、API で `private` と `visibility` を読み、非公開でなければ何も写さずに止まる。
      読んだ値は出力と MANIFEST に残す。公開の 2 つのリポジトリの名は、置き先に使えない（下で拒む）。
   2. 門は認証の形：ファイルの名（.credentials.json・*.env・*.pem・*.key・id_rsa など）と、中身の形（GitHub・Anthropic の
-     トークン、鍵の見出し、Bearer、AWS の鍵、Slack のトークン、password=…）。1 つでも当たれば何も写さない（当たった
-     ファイルと規則の名だけを出す。値は出さない）。
+     トークン、鍵の見出し、Bearer、AWS の鍵、Slack のトークン、password・token・api_key などの代入、JWT、
+     Authorization の見出し、URL の中の user:pass@）。1 つでも当たれば何も写さない（当たったファイルと規則の名だけを
+     出す。値は出さない）。各ファイルは 1 回だけ読み（リンクはたどらない）、そのバイト列を門・SHA・書き込みに使い、
+     コミットの前に置き先に書いた木をもう一度門と SHA で照らす。門の外：40 桁の 16 進だけの古い形のトークン（記憶に多い
+     コミットの値と見分けられない）。
   3. 追記だけ：置き先の `snapshots/<UTC の日時>/` が既に在れば止まる。消さない・上書きしない。push は早送りだけ
      （拒まれたら止まる。--force は使わない）。
 終了の値：0 = 写した（--dry-run は確かめが全て通った）、1 = 止まった（何も写していない）。
@@ -52,16 +55,14 @@ SECRET_SHAPES = {
     # C 7454676115 の軽微 1
     "token-assign": re.compile(r"(?i)\b(token|api[_-]?key|auth|cookie|credential)s?\s*[:=]\s*['\"]?[A-Za-z0-9._~+/=-]{16,}"),
     "jwt": re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."),
+    # E 7454690983 の軽微 2。40 桁の 16 進だけの古い形のトークンは、記憶に多いコミットの値と見分けられないので門の外（説明に書く）
+    "authorization-header": re.compile(r"(?i)authorization\s*:\s*(token|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
+    "url-credentials": re.compile(r"[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@"),
 }
 
 
 class Stop(Exception):
     pass
-
-
-def _sha(path: str) -> str:
-    with open(path, "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()
 
 
 def slug(work: str) -> str:
@@ -84,29 +85,52 @@ def sources(work: str, home: str) -> list[tuple[str, str]]:
     return out
 
 
-def gate(files: list[tuple[str, str]]) -> list[str]:
-    """認証の形の門。当たったファイルの置き先の名と規則の名（値は出さない）。読めない・通常のファイルでない物も当たりとする。"""
-    hits = []
+def load(files: list[tuple[str, str]]) -> tuple[list[tuple[str, bytes]], list[str]]:
+    """各ファイルを 1 回だけ読む（E 7454690983 の重要 1：門・SHA・書き込みは、この同じバイト列を使う）。
+    (置き先の名, バイト列) と、読めない・名の形・リンクなどの当たり。リンクは開く時にもたどらない（O_NOFOLLOW）。"""
+    out, hits = [], []
     for src, rel in files:
         if DENY_NAMES.search(rel) or DENY_NAMES.search(src):
             hits.append(f"{rel}：名が認証の置き場の形")
             continue
         try:
-            st = os.lstat(src)
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)
         except FileNotFoundError:
             hits.append(f"{rel}：無い")
             continue
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        except OSError:
             hits.append(f"{rel}：リンクか通常のファイルでない")
             continue
         try:
-            with open(src, encoding="utf-8") as f:
-                text = f.read()
-        except (OSError, UnicodeDecodeError):
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                hits.append(f"{rel}：リンクか通常のファイルでない")
+                continue
+            with os.fdopen(fd, "rb") as f:
+                fd = None
+                out.append((rel, f.read()))
+        finally:
+            if fd is not None:
+                os.close(fd)
+    return out, hits
+
+
+def gate_bytes(items: list[tuple[str, bytes]]) -> list[str]:
+    """認証の形の門（読んだバイト列に）。当たったファイルの置き先の名と規則の名（値は出さない）。"""
+    hits = []
+    for rel, data in items:
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
             hits.append(f"{rel}：UTF-8 の文として読めない")
             continue
         hits += [f"{rel}：{name}" for name, rx in SECRET_SHAPES.items() if rx.search(text)]
     return hits
+
+
+def gate(files: list[tuple[str, str]]) -> list[str]:
+    """読んで門にかける（試験と、置き先に書いた木の再検査に使う）。"""
+    items, hits = load(files)
+    return hits + gate_bytes(items)
 
 
 def visibility(run: Callable[..., Any]) -> dict:
@@ -158,14 +182,15 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         v = visibility(run)
         print(f"== 置き先：{DEST}（private={v['private']}、visibility={v['visibility']}）", file=out)
         files = sources(a.work, home)
-        hits = gate(files)
+        items, hits = load(files)
+        hits += gate_bytes(items)
         if hits:
             raise Stop("認証の形の門に当たった：" + "；".join(hits[:20]))
         stamp = now().strftime("%Y%m%dT%H%M%SZ")
         manifest = {"snapshot": stamp, "dest": DEST, "visibility": v, "harness_main": harness_head(run),
-                    "files": [{"name": rel, "sha256": _sha(src),
-                               "bytes": os.path.getsize(src)} for src, rel in files]}
-        print(f"== 写す物：{len(files)} ファイル（記憶 {sum(r.startswith('memory/') for _, r in files)}）、門：当たり 0", file=out)
+                    "files": [{"name": rel, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+                              for rel, data in items]}
+        print(f"== 写す物：{len(items)} ファイル（記憶 {sum(r.startswith('memory/') for r, _ in items)}）、門：当たり 0", file=out)
         if a.dry_run:
             print("=== PRESERVE DRY-RUN（書いていない） ===", file=out)
             return 0
@@ -175,21 +200,28 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         target = os.path.join(clone, "snapshots", stamp)
         if os.path.lexists(target):
             raise Stop(f"置き先に同じ日時の場所が既に在る（snapshots/{stamp}）")
-        for src, rel in files:
+        for rel, data in items:                                  # 門を通った同じバイト列を書く
             d = os.path.join(target, rel)
             os.makedirs(os.path.dirname(d), exist_ok=True)
-            shutil.copyfile(src, d)
+            with open(d, "xb") as f:
+                f.write(data)
         with open(os.path.join(target, "MANIFEST.json"), "w", encoding="utf-8") as f:
             json.dump(manifest, f, ensure_ascii=False, indent=2)
             f.write("\n")
+        # コミットの前に、置き先に足した木をもう一度門にかけ、MANIFEST の SHA と照らす（E 7454690983 の重要 1）
+        written = [(os.path.join(target, m["name"]), m["name"]) for m in manifest["files"]]
+        again, again_hits = load(written)
+        again_hits += gate_bytes(again)
+        if again_hits or [hashlib.sha256(d).hexdigest() for _, d in again] != [m["sha256"] for m in manifest["files"]]:
+            raise Stop("置き先に書いた木が、門か MANIFEST の SHA と合わない：" + "；".join(again_hits[:5]))
         git(run, "add", "--", os.path.join("snapshots", stamp), cwd=clone)
         st = git(run, "status", "--porcelain", cwd=clone)
         if any(not ln.startswith("A  ") for ln in st.splitlines() if ln.strip()):
             raise Stop("置き先で、足す以外の変更がある（消す・上書きの形）")
-        git(run, "commit", "-q", "-m", f"保全 {stamp}（{len(files)} ファイル）", cwd=clone)
+        git(run, "commit", "-q", "-m", f"保全 {stamp}（{len(items)} ファイル）", cwd=clone)
         visibility(run)                                          # push の直前にもう一度（F の条件 1）
         git(run, "push", "-q", "origin", "HEAD:main", cwd=clone)  # 早送りだけ（--force は使わない）
-        print(f"=== PRESERVE DONE：snapshots/{stamp}（{len(files)} ファイル） ===", file=out)
+        print(f"=== PRESERVE DONE：snapshots/{stamp}（{len(items)} ファイル） ===", file=out)
         return 0
     except Stop as e:
         print(f"=== PRESERVE STOP：{e}（何も写していない） ===", file=out)

@@ -137,7 +137,9 @@ class PreserveTests(unittest.TestCase):
                   "private-key": "-----BEGIN OPENSSH " + "PRIVATE KEY-----", "bearer": "Bearer " + "C" * 30,
                   "aws-key": "AKIA" + "D" * 16, "slack-token": "xox" + "b-" + "1" * 20,
                   "password-assign": "pass" + "word = hunter2hunter2",
-                  "token-assign": "API_" + "KEY=" + "F" * 24, "jwt": "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + ".sig"}
+                  "token-assign": "API_" + "KEY=" + "F" * 24, "jwt": "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + ".sig",
+                  "authorization-header": "Authorization: " + "token " + "G" * 20,
+                  "url-credentials": "https://" + "user:" + "pw123@" + "example.invalid/x"}
         for name, value in shapes.items():
             self.b.w(os.path.join(self.b.mem, "leak.md"), f"本文 {value} おわり\n")
             self.b.calls = []
@@ -225,6 +227,51 @@ class PreserveTests(unittest.TestCase):
         self.assertIn("足す以外の変更", out)
         self.assertFalse(any(c[0] == "git" and ("commit" in c or "push" in c) for c in self.b.calls))
         self.assertEqual(self.b.remote_files(), ["README.md"])
+
+    def test_content_changed_after_reading_is_not_copied(self):
+        """E 7454690983 の重要 1 の再現：git clone の瞬間に記憶の 1 ファイルをトークンの形に替えても、写るのは門を通った中身。"""
+        real = self.b.run
+        tok = "gh" + "p_" + "H" * 36
+        a = os.path.join(self.b.mem, "a.md")
+        with open(a, "rb") as f:
+            orig = f.read()
+
+        def run(argv, **kw):
+            if argv[0] == "git" and "clone" in argv:
+                Box.w(a, f"差し替え {tok}\n")
+            return real(argv, **kw)
+        self.b.run = run
+        code, out = self.b.main()
+        self.assertEqual(code, 0, out)
+        got = subprocess.run(["git", "--git-dir", self.b.bare, "show", "main:snapshots/20261206T090000Z/memory/a.md"],
+                             capture_output=True, env=GIT_ENV, check=True).stdout
+        self.assertEqual(got, orig)
+        self.assertNotIn(tok.encode(), got)
+
+    def test_written_tree_is_checked_again_before_commit(self):
+        from unittest import mock
+        real_load = PV.load
+        n = {"c": 0}
+
+        def load(files):
+            n["c"] += 1
+            items, hits = real_load(files)
+            if n["c"] == 2:                                                           # 置き先に書いた木の読み直し
+                items = [(r, d + b" x") if r == "memory/a.md" else (r, d) for r, d in items]
+            return items, hits
+        with mock.patch.object(PV, "load", load):
+            code, out = self.b.main()
+        self.assertEqual(code, 1)
+        self.assertIn("MANIFEST の SHA と合わない", out)
+        self.assertFalse(any(c[0] == "git" and ("commit" in c or "push" in c) for c in self.b.calls))
+        self.assertEqual(self.b.remote_files(), ["README.md"])
+
+    def test_memory_dir_symlink_stops(self):
+        real = self.b.mem + "-real"
+        os.rename(self.b.mem, real)
+        os.symlink(real, self.b.mem)
+        code, out = self.b.main()
+        self.assertEqual((code, "記憶の場所が無いか、リンク" in out), (1, True))
 
     def test_dest_is_not_a_public_repository(self):
         self.assertNotIn(PV.DEST, PV.PUBLIC)
