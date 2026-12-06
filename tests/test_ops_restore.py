@@ -293,6 +293,9 @@ class BootstrapTests(unittest.TestCase):
         for guard in ("/opt/arh-tool-local", "/etc/arh-test-host", "$WORK/CLAUDE.md"):
             self.assertIn(guard, src)
         self.assertLess(src.index('rm -rf "$T"'), src.index("exec claude"))         # exec の前に一時の場所を消す
+        self.assertIn('[ "${ARH_TRIAL:-1}" = 1 ]', src)                               # 確かめの会話は既定で読むだけ
+        self.assertIn("GitHub に書かないでください", src)
+        self.assertIn("$NOTE\"", src)
         r = subprocess.run(["bash", p], capture_output=True, text=True, env={"PATH": os.environ["PATH"], "REV": "abc"})
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("step=rev", r.stdout)
