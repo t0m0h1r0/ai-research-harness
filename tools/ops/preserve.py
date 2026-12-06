@@ -30,7 +30,7 @@ GitHub の外の写し（その 68 の 5）：写した後に、同じ物を 1 �
      （拒まれたら止まる。--force は使わない）。
 同じ中身なら写さない（v0.2.0-1、#1 F の順）：置き先の最新の写しの MANIFEST と、写す物の (名, SHA-256) の組が全て同じなら、
 新しい写しも書庫のファイルも作らずに終わる（`=== PRESERVE SAME`）。MANIFEST の他の欄（読んだ日時・基盤の版・写さない物・
-出所）の違いは見ない。--triggers を渡さない時は、前の写しの triggers.json を引き継ぐ（同じく門を通す）：最新の写しだけを
+出所）の違いは見ない。--triggers を渡さない時は、無傷な一番新しい写し（最新が壊れていれば、その前の無傷な物）の triggers.json を引き継ぐ（同じく門を通す）：最新の写しだけを
 戻す復元が、定期の起動の一覧を失わないため。--dry-run は置き先を取らないので、この 2 つは本番でだけ効く。
 終了の値：0 = 写した・同じ中身で写さなかった（--dry-run は確かめが全て通った）、1 = 止まった（何も写していない）。
 """
@@ -292,11 +292,17 @@ def git(run: Callable[..., Any], *args: str, cwd: str | None = None) -> str:
 SNAP_NAME = re.compile(r"\d{8}T\d{6}Z")
 
 
-def latest_snapshot(clone: str) -> str | None:
-    """置き先の最新の写しの場所（名は日時の形だけを見る。無ければ None）。"""
+def snapshots(clone: str) -> list[str]:
+    """置き先の写しの場所を古い順に（名は日時の形だけを見る）。"""
     d = os.path.join(clone, "snapshots")
     names = sorted(n for n in os.listdir(d) if SNAP_NAME.fullmatch(n)) if os.path.isdir(d) else []
-    return os.path.join(d, names[-1]) if names else None
+    return [os.path.join(d, n) for n in names]
+
+
+def latest_snapshot(clone: str) -> str | None:
+    """置き先の最新の写しの場所（無ければ None）。"""
+    snaps = snapshots(clone)
+    return snaps[-1] if snaps else None
 
 
 def prev_files(prev: str) -> tuple[list[dict] | None, str | None]:
@@ -391,21 +397,30 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         tmp = tempfile.mkdtemp(prefix="arh-preserve-", dir=tmp_parent)
         clone = os.path.join(tmp, "dest")
         git(run, "clone", "-q", "--depth", "1", f"https://github.com/{DEST}.git", clone)
-        prev = latest_snapshot(clone)
+        snaps = snapshots(clone)
+        prev = snaps[-1] if snaps else None
         trig = "1" if a.triggers else "0"
         pfiles, broken = (prev_files(prev) if prev else (None, None))
+        src, sfiles = prev, pfiles                               # 引き継ぎ元：無傷な一番新しい写し（C の #171・#172 の軽微）
         if broken:                                               # C の #171 の重要 1・軽微 2：壊れた写しを「同じ」の相手にしない
             print(f"== 最新の写し snapshots/{os.path.basename(prev)} が MANIFEST と合わない（{broken}）："
-                  "同じと読まず、新しく写す（引き継ぎもしない）", file=out)
+                  "同じと読まず、新しく写す", file=out)
+            src, sfiles = None, None
+            for older in reversed(snaps[:-1]):
+                ofiles, obroken = prev_files(older)
+                if ofiles is not None:
+                    src, sfiles = older, ofiles
+                    break
+        if not a.triggers and sfiles is not None and any(m["name"] == "triggers.json" for m in sfiles):
+            got, ghits = load([(os.path.join(src, "triggers.json"), "triggers.json")])
+            ghits += gate_bytes(got)
+            if ghits:
+                raise Stop("前の写しの定期の起動の一覧が門に当たった：" + "；".join(ghits))
+            items = items + got
+            manifest, mbytes = build(items, os.path.basename(src))
+            trig = (f"1（前の写し {os.path.basename(src)} から引き継いだ"
+                    f"{'。最新の写しは壊れていたので、無傷な一番新しい写しから' if src != prev else ''}）")
         if pfiles is not None:
-            if not a.triggers and any(m["name"] == "triggers.json" for m in pfiles):
-                got, ghits = load([(os.path.join(prev, "triggers.json"), "triggers.json")])
-                ghits += gate_bytes(got)
-                if ghits:
-                    raise Stop("前の写しの定期の起動の一覧が門に当たった：" + "；".join(ghits))
-                items = items + got
-                manifest, mbytes = build(items, os.path.basename(prev))
-                trig = f"1（前の写し {os.path.basename(prev)} から引き継いだ）"
             report(items, trig)
             if file_set(manifest["files"]) == file_set(pfiles):
                 print(f"=== PRESERVE SAME：最新の写し snapshots/{os.path.basename(prev)} と同じ中身（{len(items)} ファイル。"
