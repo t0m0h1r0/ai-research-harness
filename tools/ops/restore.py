@@ -12,8 +12,9 @@
   memory/*.md → <ホーム>/.claude/projects/<作業の名>/memory/、extra/<相対> → <作業>/<相対>、
   triggers.json → <作業>/restore/triggers.json（定期の起動は claude.ai の側で作り直す：その時の参考）
 置く物：基盤の道具（main）を <opt>/arh-tool に、hook の本体（tools/ops/hooks の session_start.py・no_wait.py）を
-  <opt>/arh-hooks に、漏えいの検査のローカルの禁止の値の一覧の空の雛形を <opt>/arh-tool-local/leak-local.toml に（値は
-  各役割が作り直す：v0.1 の既知の制約）。
+  <opt>/arh-hooks に、漏えいの検査のローカルの禁止の値の一覧を <opt>/arh-tool-local/leak-local.toml に。一覧の値は、写しから
+  持ってこず、新しいホストの事実から作る（作業の場所・<opt>/arh-tool・<ホーム>/.claude の絶対パス：研究のホストの一覧と同じ
+  種類の 3 つ）。空の一覧は置かない（C 7456314884 の重要 1：空の一覧は投稿の前の確かめを素通りさせる）。
 作る物：役割ごとの作業の場所 <作業>/session-<役割>/ に研究のリポジトリ（c・e・f・g は基盤のリポジトリも）、共通の研究の
   クローン <作業>/basilisk-cupy と、その venv（requirements/cpu.lock。GPU は v0.1 の外）。
 守り：既に在る物は上書きしない（在れば止まる）。書庫のファイルの中の絶対パス・`..`・リンク・通常でない物は拒む。
@@ -133,7 +134,15 @@ def place(pairs: list[tuple[str, str]]) -> None:
             g.write(f.read())
 
 
-def tools(run, opt: str, dry: bool) -> list[str]:
+def local_values(work: str, opt: str, home: str) -> list[str]:
+    """ローカルの禁止の値（新しいホストの事実から。空にしない）。"""
+    vals = [os.path.abspath(work), os.path.join(os.path.abspath(opt), "arh-tool"), os.path.join(os.path.abspath(home), ".claude")]
+    if not all(vals):
+        raise Stop("ローカルの禁止の値を作れない")
+    return vals
+
+
+def tools(run, opt: str, dry: bool, work: str = "", home: str = "") -> list[str]:
     done = []
     tool = os.path.join(opt, "arh-tool")
     hooks = os.path.join(opt, "arh-hooks")
@@ -148,8 +157,10 @@ def tools(run, opt: str, dry: bool) -> list[str]:
     for h in HOOKS:
         shutil.copyfile(os.path.join(tool, "tools", "ops", "hooks", h), os.path.join(hooks, h))
     os.makedirs(os.path.dirname(local))
+    vals = local_values(work, opt, home)
     with open(local, "x", encoding="utf-8") as f:
-        f.write("# ローカルの禁止の値の一覧（v0.1 の復元で置いた空の雛形。値は各役割が作り直す）\nforbidden = []\n")
+        f.write("# ローカルの禁止の値の一覧（v0.1 の復元で、このホストの事実から作った。必要なら足す）\nforbidden = [\n"
+                + "".join(f"  {json.dumps(v, ensure_ascii=False)},\n" for v in vals) + "]\n")
     done += [f"取った：{tool}", f"置いた：{hooks}", f"置いた：{local}"]
     return done
 
@@ -202,7 +213,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         if there:
             raise Stop(f"置く先に既に在る物がある（{len(there)} 件。例：{there[0]}）。上書きしない")
         print(f"== 写し：{os.path.basename(snap)}、戻す物 {len(pairs)}（MANIFEST と全て一致）", file=out)
-        notes = tools(run, a.opt, True) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, True)
+        notes = tools(run, a.opt, True, a.work, a.home) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, True)
         if a.dry_run:
             for n in notes:
                 print("  " + n, file=out)
@@ -210,7 +221,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             return 0
         place(pairs)
         print(f"== 戻した：{len(pairs)}", file=out)
-        for n in tools(run, a.opt, False) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, False):
+        for n in tools(run, a.opt, False, a.work, a.home) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, False):
             print("  " + n, file=out)
         print("=== RESTORE DONE ===", file=out)
         return 0

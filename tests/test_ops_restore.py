@@ -100,8 +100,11 @@ class RestoreTests(unittest.TestCase):
         self.assertTrue(os.path.isfile(self.mem("a.md")))
         self.assertTrue(os.path.isfile(os.path.join(self.w.work, "session-e", "keep", "r.py")))
         self.assertTrue(os.path.isfile(os.path.join(self.w.work, "restore", "triggers.json")))
-        with open(os.path.join(self.w.opt, "arh-tool-local", "leak-local.toml")) as f:
-            self.assertIn("forbidden = []", f.read())
+        import tomllib
+        with open(os.path.join(self.w.opt, "arh-tool-local", "leak-local.toml"), "rb") as f:
+            vals = tomllib.load(f)["forbidden"]                                       # C 7456314884 の重要 1：空にしない
+        self.assertEqual(vals, [os.path.abspath(self.w.work), os.path.join(os.path.abspath(self.w.opt), "arh-tool"),
+                                os.path.join(os.path.abspath(self.w.home), ".claude")])
         for h in RS.HOOKS:
             self.assertTrue(os.path.isfile(os.path.join(self.w.opt, "arh-hooks", h)))
         clones = [c[-1] for c in self.w.calls if c[0] == "git" and "clone" in c]
