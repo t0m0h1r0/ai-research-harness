@@ -41,7 +41,7 @@ class LaunchApproved(unittest.TestCase):
         self.tree = {"sha": C, "truncated": False,
                      "tree": [{"path": p, "type": "blob", "sha": la.blob_sha(d)} for p, d in FILES.items()]
                      + [{"path": "prototypes", "type": "tree", "sha": "x"}]}
-        self.comment = {"body": OK_BODY, "author_association": "MEMBER"}
+        self.comment = {"body": OK_BODY, "author_association": "MEMBER", "issue_url": "https://api.github.com/repos/t0m0h1r0/basilisk-cupy/issues/145"}
         self.calls = []
         self._sha = la.JOB_STATE_SHA256
         la.JOB_STATE_SHA256 = hashlib.sha256(FILES["tools/ops/job_state.py"]).hexdigest()
@@ -135,8 +135,21 @@ class LaunchApproved(unittest.TestCase):
                 (OK_BODY.replace(C, "1" * 40), "MEMBER", "(p) 許可の行の commit・台本が"),
                 (OK_BODY.replace("prototypes/g1/run.py", "prototypes/g1/other.py"), "MEMBER", "(p) 許可の行の commit・台本が"),
                 (OK_BODY.replace("run.py\n", "run.py script=prototypes/g1/x.py\n"), "MEMBER", "(p) 許可の行の commit・台本が")):
-            self.comment = {"body": body, "author_association": assoc}
+            self.comment = {"body": body, "author_association": assoc, "issue_url": "https://api.github.com/repos/t0m0h1r0/basilisk-cupy/issues/145"}
             self.refused(self.base(), why)
+
+    def test_approval_place(self):                                   # F の決定：置き場は #145・#180 だけ
+        for n, ok in ((145, True), (180, True), (422, False), (1450, False)):
+            self.comment = {"body": OK_BODY, "author_association": "MEMBER",
+                            "issue_url": "https://api.github.com/repos/t0m0h1r0/basilisk-cupy/issues/%d" % n}
+            job = os.path.join(self.roots[0], "jobs", "p%d" % n)
+            if ok:
+                self.assertEqual(self.run_(self.base(job=job)), 0, n)
+            else:
+                self.refused(self.base(job=job), "(p) 許可のコメントが、許可の置き場の Issue")
+        self.comment = {"body": OK_BODY, "author_association": "MEMBER",
+                        "issue_url": "https://api.github.com/repos/t0m0h1r0/other/issues/145"}
+        self.refused(self.base(job=os.path.join(self.roots[0], "jobs", "px")), "(p) 許可のコメントが、許可の置き場の Issue")
 
     def test_working_place_must_equal_the_commit_tree(self):
         def put(rel, data=b"x"):
@@ -161,12 +174,12 @@ class LaunchApproved(unittest.TestCase):
         self.assertEqual(self.run_(self.base()), 0)
 
     def test_tree_and_job_state(self):
-        self.comment = {"body": OK_BODY.replace("run.py\n", "run.py script=prototypes/g1/nope.py\n"), "author_association": "MEMBER"}
+        self.comment = {"body": OK_BODY.replace("run.py\n", "run.py script=prototypes/g1/nope.py\n"), "author_association": "MEMBER", "issue_url": "https://api.github.com/repos/t0m0h1r0/basilisk-cupy/issues/145"}
         self.refused(self.base(scripts=("prototypes/g1/run.py", "prototypes/g1/nope.py"), cmd=[self.venv, "-m", "prototypes.g1.nope"]),
                      "(c) 台本がコミットに無い")
-        self.comment = {"body": OK_BODY.replace("prototypes/g1/run.py", "../x.py"), "author_association": "MEMBER"}
+        self.comment = {"body": OK_BODY.replace("prototypes/g1/run.py", "../x.py"), "author_association": "MEMBER", "issue_url": "https://api.github.com/repos/t0m0h1r0/basilisk-cupy/issues/145"}
         self.refused(self.base(scripts=("../x.py",), cmd=[self.venv, "../x.py"]), "(c) 台本の形が違う")
-        self.comment = {"body": OK_BODY, "author_association": "MEMBER"}
+        self.comment = {"body": OK_BODY, "author_association": "MEMBER", "issue_url": "https://api.github.com/repos/t0m0h1r0/basilisk-cupy/issues/145"}
         la.JOB_STATE_SHA256 = "0" * 64
         self.refused(self.base(), "(d) job_state.py が道具の定めた版と違う")
         la.JOB_STATE_SHA256 = hashlib.sha256(FILES["tools/ops/job_state.py"]).hexdigest()

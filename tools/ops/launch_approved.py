@@ -14,7 +14,7 @@
 **作業の場所の中の事実（git の参照・設定・遠隔の名）は信じない**（E の #157 重要 2・C の軽微 4）。作業の場所では git を
 走らせない（`.git/config` の `core.fsmonitor`・filter の設定で命令が走りうる）。照らす相手は GitHub の上の物だけ。
   (p) F の許可：`--approval` の番号の、研究のリポジトリの Issue のコメントが、OWNER・MEMBER・COLLABORATOR の書いた物で、
-      1 行目が「【F 研究執行】」で始まり、行頭から `承認：流してよい commit=<40 桁> script=<パス> [script=<パス> …]` の
+      許可の置き場の Issue（APPROVAL_ISSUES：#145・#180）の物で、1 行目が「【F 研究執行】」で始まり、行頭から `承認：流してよい commit=<40 桁> script=<パス> [script=<パス> …]` の
       1 行があり、その commit が `--commit` と同じで、script の組が `--script` の組と同じ（F の決定、E の #157 軽微 1）。
       限界：全ての担当が同じ GitHub の利用者で書くので、書き手が F の会話かは機械では分からない（F・B の判断に残す）。
   (t) 作業の場所の中身は、GitHub の上のそのコミットの木と完全に同じ：木の全てのファイルが在り、blob の SHA が同じで、
@@ -49,6 +49,7 @@ JOB_STATE = "tools/ops/job_state.py"
 JOB_STATE_SHA256 = "68890ecb24008bc997a2bc7e156c73c571d720acec35bc713bfce5caa4ebb7cb"
 MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 PEOPLE = ("OWNER", "MEMBER", "COLLABORATOR")
+APPROVAL_ISSUES = (145, 180)            # F の許可の置き場（F の決定。研究のリポジトリの Issue の番号）
 APPROVAL_LINE = re.compile(r"^承認：流してよい commit=([0-9a-f]{40})((?: script=[A-Za-z0-9_./-]+\.py)+)[ \t]*$", re.M)
 
 
@@ -113,6 +114,9 @@ def check_approval(a, api):
         return ["(p) 許可のコメントが読めない"]
     body = c.get("body") or ""
     errs = []
+    url = str(c.get("issue_url") or "")
+    if not any(url == "https://api.github.com/repos/%s/issues/%d" % (REPO, n) for n in APPROVAL_ISSUES):
+        errs.append("(p) 許可のコメントが、許可の置き場の Issue（%s）の物でない" % "・".join("#%d" % n for n in APPROVAL_ISSUES))
     if c.get("author_association") not in PEOPLE:
         errs.append("(p) 許可のコメントの書き手が、リポジトリの人でない")
     if not body.lstrip().startswith("【F 研究執行】"):
