@@ -299,6 +299,24 @@ def latest_snapshot(clone: str) -> str | None:
     return os.path.join(d, names[-1]) if names else None
 
 
+def prev_files(prev: str) -> tuple[list[dict] | None, str | None]:
+    """最新の写しの MANIFEST の files と、壊れていればその理由。置き先の写しの中に、MANIFEST の全てのファイルが在り（リンク
+    でない）、SHA-256 が合う時だけ files を返す（C の #171 の重要 1：置き先の側が欠けた写しを「同じ」の相手にしない）。"""
+    try:
+        with open(os.path.join(prev, "MANIFEST.json"), encoding="utf-8") as f:
+            files = json.load(f)["files"]
+        want = {m["name"]: m["sha256"] for m in files}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return None, f"MANIFEST を読めない：{type(e).__name__}"
+    got, hits = load([(os.path.join(prev, n), n) for n in want])
+    if hits:
+        return None, hits[0]
+    bad = [n for n, d in got if hashlib.sha256(d).hexdigest() != want[n]]
+    if bad:
+        return None, f"SHA-256 が合わない：{bad[0]}"
+    return files, None
+
+
 def file_set(files: list[dict]) -> set[tuple[str, str]]:
     return {(m["name"], m["sha256"]) for m in files}
 
@@ -375,9 +393,11 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         git(run, "clone", "-q", "--depth", "1", f"https://github.com/{DEST}.git", clone)
         prev = latest_snapshot(clone)
         trig = "1" if a.triggers else "0"
-        if prev:
-            with open(os.path.join(prev, "MANIFEST.json"), encoding="utf-8") as f:
-                pfiles = json.load(f)["files"]
+        pfiles, broken = (prev_files(prev) if prev else (None, None))
+        if broken:                                               # C の #171 の重要 1・軽微 2：壊れた写しを「同じ」の相手にしない
+            print(f"== 最新の写し snapshots/{os.path.basename(prev)} が MANIFEST と合わない（{broken}）："
+                  "同じと読まず、新しく写す（引き継ぎもしない）", file=out)
+        if pfiles is not None:
             if not a.triggers and any(m["name"] == "triggers.json" for m in pfiles):
                 got, ghits = load([(os.path.join(prev, "triggers.json"), "triggers.json")])
                 ghits += gate_bytes(got)
@@ -388,8 +408,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 trig = f"1（前の写し {os.path.basename(prev)} から引き継いだ）"
             report(items, trig)
             if file_set(manifest["files"]) == file_set(pfiles):
-                print(f"=== PRESERVE SAME：最新の写し snapshots/{os.path.basename(prev)} と同じ中身（{len(items)} ファイル）。"
-                      "写していない（書庫のファイルも作らない） ===", file=out)
+                print(f"=== PRESERVE SAME：最新の写し snapshots/{os.path.basename(prev)} と同じ中身（{len(items)} ファイル。"
+                      "置き先の写しの実在と SHA-256 も確かめた）。写していない（書庫のファイルも作らない） ===", file=out)
                 return 0
         else:
             report(items, trig)
