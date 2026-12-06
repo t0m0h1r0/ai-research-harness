@@ -273,7 +273,7 @@ class RoleTests(unittest.TestCase):
             self.assertEqual(code, 1, args)
             self.assertIn(word, out, args)
         self.assertFalse(os.path.exists(os.path.join(self.work, "session-a", "argv.txt")))
-        code, out = self.main("start", "a", claude="bin/claude")                # E の軽微 3：claude は絶対の場所
+        code, out = self.main("start", "a", claude=os.path.relpath(self.claude))  # E の軽微 3：在っても相対の場所は使わない
         self.assertEqual(code, 1)
         self.assertIn("claude が見つからない", out)
         os.rmdir(os.path.join(self.work, "session-c"))
