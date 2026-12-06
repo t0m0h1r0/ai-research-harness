@@ -118,7 +118,7 @@ class PreserveTests(unittest.TestCase):
         self.b.gh_fail, self.b.calls = True, []
         code, out = self.b.main()
         self.assertEqual(code, 1)
-        self.assertIn("読めない", out)
+        self.assertIn("置き先を読めない（無いか、権限が無い）", out)
         self.assertEqual(self.b.remote_files(), ["README.md"])
 
     def test_visibility_is_read_again_just_before_push(self):
@@ -201,6 +201,26 @@ class PreserveTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("git push に失敗", out)
         self.assertEqual(self.b.remote_files(), ["README.md", "z.md"])                # 遠くの物は消えていない
+
+    def test_gate_refuses_credential_like_names(self):
+        p = os.path.join(self.b.mem, "a.md")                                          # 中身は通る物
+        for rel in ("memory/tok.env", "claude/.credentials.json", "x/id_rsa"):
+            self.assertEqual(PV.gate([(p, rel)]), [f"{rel}：名が認証の置き場の形"], rel)
+        self.assertEqual(PV.gate([(p, "memory/a.md")]), [])
+
+    def test_non_add_change_in_dest_stops_before_commit(self):
+        real = self.b.run
+
+        def run(argv, **kw):
+            if argv[0] == "git" and "status" in argv:
+                return subprocess.CompletedProcess(argv, 0, "A  snapshots/x\n M README.md\n", "")
+            return real(argv, **kw)
+        self.b.run = run
+        code, out = self.b.main()
+        self.assertEqual(code, 1)
+        self.assertIn("足す以外の変更", out)
+        self.assertFalse(any(c[0] == "git" and ("commit" in c or "push" in c) for c in self.b.calls))
+        self.assertEqual(self.b.remote_files(), ["README.md"])
 
     def test_dest_is_not_a_public_repository(self):
         self.assertNotIn(PV.DEST, PV.PUBLIC)
