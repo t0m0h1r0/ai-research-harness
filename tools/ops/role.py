@@ -16,11 +16,12 @@
   - 作業の場所が <作業>/session-<x> の claude の処理が在る（手で起こした物も見つける）。
   - この環境で Remote Control の橋（`claude rc`・`claude remote-control`）が動いている：橋の子は作業の場所で役割を
     見分けられない（どれも <作業>）ので、混ぜると重複を見つけられない。今の研究の環境はこの形なので、start は止まる。
-記録（v0.2.0-4、(3)）：start は <作業>/session-<x>/handover/（0700）に、その起動の日時の名で 3 つを用意する。
+記録（v0.2.0-4、(3)）：start は <作業>/session-<x>/handover/（0700）に、その起動の日時の名で画面の記録を作る。
   - <日時>-screen.log（0600）：窓の画面の出力を tmux の pipe-pane で機械で残す（最初の答えを含む。画面に出た物が全て入るので、
     この環境の外へ写さない：保全の許す一覧の外）。
-  - <日時>-first.md・<日時>-handover.md：始めの文で、最初の答え（何から再開するか）と、止める前の引き継ぎを書くよう頼む（頼み。
-    GitHub には書かない）。stop は、その場所を出す。
+  - stop は、止めた後に画面の記録から機械で 2 つを作る（役割に書かせる頼みに依らない：#1 B 7460126462）。
+    <日時>-first.md：画面に出た行を、出た順に重ねずに並べた文（端末の制御を解いた物。最初の答えを含む）。
+    <日時>-handover.md：止めた時の事実（日時・番号・信号・名指しの仕事）と、最後の画面。どちらも 0600、既に在れば上書きしない。
 止める（stop）：印の処理を、番号で止める（SIGTERM、--kill の時は SIGKILL）。番号と起動の時刻と作業の場所が印と合う時だけ。
   止まったのを確かめてから印を消す。名でまとめて止めない。印の無い処理（手で起こした物）は番号を出すだけで止めない。
 状態（status）：役割ごとに、印・生きているか・窓・作業の場所が合う claude の処理・橋の有無。読むだけ。壊れた印は、その役割の行に
@@ -36,8 +37,10 @@ import datetime as _dt
 import json
 import os
 import shlex
+import re
 import shutil
 import signal
+import unicodedata
 import subprocess
 import sys
 import time
@@ -106,7 +109,7 @@ class Tmux:
         return out
 
 
-def start_text(role: str, work: str, task: str | None, trial: bool, rec: dict[str, str] | None = None) -> str:
+def start_text(role: str, work: str, task: str | None, trial: bool) -> str:
     t = (f"あなたは役割 {role.upper()}。{work}/CLAUDE.md と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の自分の行を"
          f"読み、自分のキュー（GitHub の owner:{role}・needs:{role}、PR を含む）から始めてください。")
     if task:
@@ -114,10 +117,144 @@ def start_text(role: str, work: str, task: str | None, trial: bool, rec: dict[st
     if trial:
         t += ("これは確かめの起動です。GitHub に書かないでください（コメント・ラベル・Issue・PR・push をしない）。"
               "読んで、何から再開するかを答えるだけにしてください。")
-    if rec:
-        t += (f"最初の答え（何から再開するか、その理由）を {rec['first']} に、止める前に引き継ぎ（どこまで進んだか・次の一歩）を "
-              f"{rec['handover']} に書いてください（この環境の中のファイル。GitHub には書かない）。")
     return t
+
+
+_ESC = re.compile(r"\x1b(?:\[([0-?]*)([ -/]*)([@-~])|[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)?|[()#%][0-9A-Za-z@]|([0-9=><@-Z\\`-~]))")
+MAX_LINES = 5000
+
+
+def screen_text(data: bytes) -> tuple[list[str], list[str]]:
+    """画面の記録（tmux pipe-pane の生の出力）を、小さな端末の写しで解く。返す物：(画面に出た行を、出た順に重ねずに並べた物、
+    最後の画面の行)。Claude Code の画面は語の間を空白でなく桁の移動（ESC [ n G・C）で描き、描き直しのたびに同じ行が出るので、
+    制御の符号を消すだけでは語がつながり、行が重なる（実物の記録で確かめた）。幅の広い字（全角）は 2 桁。"""
+    text = data.decode("utf-8", "replace")
+    grid: dict[int, dict[int, str]] = {}
+    row = col = 0
+    saved = (0, 0)
+    seen: dict[str, None] = {}
+    last: list[str] = []
+
+    def snap() -> None:
+        nonlocal last
+        lines = []
+        for r_ in sorted(grid):
+            cells = grid[r_]
+            if not cells:
+                continue
+            line = "".join(cells.get(c, " ") for c in range(max(cells) + 1)).replace("\0", "").rstrip()
+            if line.strip():
+                lines.append(line)
+                if len(seen) < MAX_LINES:
+                    seen.setdefault(line, None)
+        if lines:
+            last = lines
+
+    def put(ch: str) -> None:
+        nonlocal col
+        w = 2 if unicodedata.east_asian_width(ch) in "WF" else 0 if unicodedata.combining(ch) else 1
+        if w == 0:
+            return
+        cells = grid.setdefault(row, {})
+        cells[col] = ch
+        if w == 2:
+            cells[col + 1] = "\0"                                # 全角の右半分（行を作る時に消す）
+        col += w
+
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\x1b":
+            m = _ESC.match(text, i)
+            if not m:
+                i += 1
+                continue
+            i = m.end()
+            if m.group(4) == "7":                                # カーソルを覚える・戻す
+                saved = (row, col)
+            elif m.group(4) == "8":
+                row, col = saved
+            if m.group(3) is None:
+                continue
+            ps_, fin = m.group(1), m.group(3)
+            nums = [int(x) if x.isdigit() else 0 for x in ps_.lstrip("?").split(";")] if ps_ else []
+            a = nums[0] if nums and nums[0] else 1
+            if fin in "Hf":
+                row = (nums[0] or 1) - 1 if nums else 0
+                col = (nums[1] or 1) - 1 if len(nums) > 1 else 0
+            elif fin == "A":
+                row = max(0, row - a)
+            elif fin == "B":
+                row += a
+            elif fin == "C":
+                col += a
+            elif fin == "D":
+                col = max(0, col - a)
+            elif fin == "G":
+                col = a - 1
+            elif fin == "d":
+                row = a - 1
+            elif fin == "K":
+                cells = grid.get(row, {})
+                k = nums[0] if nums else 0
+                for c in [c for c in cells if (k == 0 and c >= col) or (k == 1 and c <= col) or k == 2]:
+                    del cells[c]
+            elif fin == "J":
+                k = nums[0] if nums else 0
+                if k in (2, 3):
+                    snap()
+                    grid.clear()
+                elif k == 0:
+                    for r_ in [r_ for r_ in grid if r_ > row]:
+                        del grid[r_]
+                    for c in [c for c in grid.get(row, {}) if c >= col]:
+                        del grid[row][c]
+            elif fin == "h" and ps_ == "?25":                       # 描き終わり（カーソルを出す）：その時の画面を取る
+                snap()
+            continue
+        i += 1
+        if ch == "\r":
+            col = 0
+        elif ch == "\n":
+            row += 1
+        elif ch == "\b":
+            col = max(0, col - 1)
+        elif ch == "\t":
+            col = (col // 8 + 1) * 8
+        elif ch >= " " and ch != "\x7f":
+            put(ch)
+    snap()
+    return list(seen), last
+
+
+def write_new(path: str, text: str) -> bool:
+    """新しく作る（0600、リンクをたどらない）。既に在れば書かない。"""
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        return False
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+    return True
+
+
+def extract(rec: dict[str, str], facts: list[str]) -> list[str]:
+    """止めた後に、画面の記録から first（画面の文）と handover（止めた時の事実と最後の画面）を作る。作った物の名を返す。"""
+    try:
+        fd = os.open(rec["screen"], os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return []
+    with os.fdopen(fd, "rb") as f:
+        data = f.read()
+    seen, last = screen_text(data)
+    made = []
+    head = f"<!-- 画面の記録 {os.path.basename(rec['screen'])}（{len(data)} バイト）から role.py が機械で取り出した -->\n"
+    if write_new(rec["first"], head + "# 画面に出た行（出た順、重ねない）\n\n" + "\n".join(seen) + "\n"):
+        made.append("first")
+    if write_new(rec["handover"], head + "# 止めた時の事実\n\n" + "\n".join("- " + x for x in facts) +
+                 "\n\n# 最後の画面\n\n" + "\n".join(last) + "\n"):
+        made.append("handover")
+    return made
 
 
 def records(place: str, stamp: str) -> dict[str, str]:
@@ -289,7 +426,7 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
     except Stop:
         os.remove(lock_path(work, role))                          # 窓を作る前：取った印を返す
         raise
-    argv = [claude, start_text(role, work, task, trial, rec)]
+    argv = [claude, start_text(role, work, task, trial)]
     has = tm("has-session", "-t", SESSION).returncode == 0
     p = (tm("new-window", "-d", "-t", SESSION + ":", "-n", f"role-{role}", "-c", place, "--", *argv) if has else
          tm("new-session", "-d", "-s", SESSION, "-n", f"role-{role}", "-c", place, "--", *argv))
@@ -308,12 +445,14 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
           f"{'、名指し ' + task if task else ''}{'、確かめ（書かない頼み）' if trial else ''}", file=out)
     print(f"== 見る：tmux {' '.join(tm.base[1:]) + ' ' if len(tm.base) > 1 else ''}attach -t {SESSION}（窓を替える：Ctrl-b の後に窓の番号）。"
           f"止める：role.py stop {role}", file=out)
-    print(f"== 記録：{rec['screen']}（画面）・{rec['first']}（最初の答え）・{rec['handover']}（引き継ぎ）", file=out)
+    print(f"== 記録：{rec['screen']}（画面）。止める時に、ここから {os.path.basename(rec['first'])}（画面の文）と "
+          f"{os.path.basename(rec['handover'])}（止めた時の事実と最後の画面）を作る", file=out)
     return 0
 
 
 def stop(work: str, role: str, kill: bool, ps: list[dict[str, Any]], out,
-         wait: Callable[[float], None] = time.sleep) -> int:
+         wait: Callable[[float], None] = time.sleep,
+         now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc)) -> int:
     lk = read_lock(work, role)
     place = os.path.join(work, f"session-{role}")
     others = [p["pid"] for p in ps if p["cwd"] == place and (not lk or p["pid"] != lk.get("pid"))]
@@ -342,6 +481,10 @@ def stop(work: str, role: str, kill: bool, ps: list[dict[str, Any]], out,
     print(f"== 役割 {role} を止めた（番号 {pid}、{'SIGKILL' if kill else 'SIGTERM'}）。印を消した", file=out)
     rec = lk.get("records") or {}
     if rec:
+        made = extract(rec, [f"止めた：{now().strftime('%Y-%m-%dT%H:%M:%SZ')}", f"番号：{pid}",
+                             f"信号：{'SIGKILL' if kill else 'SIGTERM'}", f"起こした：{lk.get('started')}",
+                             f"名指しの仕事：{lk.get('task') or 'なし'}", f"確かめの形：{'はい' if lk.get('trial') else 'いいえ'}"])
+        print(f"== 画面の記録から作った：{'・'.join(made) if made else 'なし（画面の記録が無いか、既に在る）'}", file=out)
         have = [k for k in ("screen", "first", "handover") if os.path.isfile(rec.get(k, "")) and os.path.getsize(rec[k])]
         print(f"== 記録：{os.path.dirname(rec['screen'])}（中身の在る物：{'・'.join(have) if have else 'なし'}）", file=out)
     if others:
@@ -377,7 +520,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             code = status(work, tm, ps, out)
             return queue(run, out) if a.queue else code
         if a.cmd == "stop":
-            return stop(work, a.role, a.kill, ps, out, wait)
+            return stop(work, a.role, a.kill, ps, out, wait, now)
         claude = a.claude or shutil.which("claude") or os.path.join(os.path.expanduser("~"), ".local", "bin", "claude")
         if not (os.path.isabs(claude) and os.access(claude, os.X_OK)):
             raise Stop(f"claude が見つからない（{claude}）")

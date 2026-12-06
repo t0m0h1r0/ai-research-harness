@@ -390,8 +390,10 @@ printf '%s' "$1" > "$PWD/argv.txt"
 while :; do echo "偽の最初の答え"; sleep 0.2; done
 """
 
-    def test_records_screen_and_asks_for_first_and_handover(self):
-        code, out = self.main("start", "a", "--trial", claude=self.fake("echo", self.FAKE_ECHO))
+    def test_stop_extracts_first_and_handover_from_the_screen(self):
+        """#1 B 7460126462：最初の答えと引き継ぎは、役割に書かせる頼みに依らず、止める時に画面の記録から機械で作る。"""
+        code, out = self.main("start", "a", "--trial", "--task", "t0m0h1r0/ai-research-harness#20",
+                              claude=self.fake("echo", self.FAKE_ECHO))
         self.assertEqual(code, 0, out)
         hd = os.path.join(self.work, "session-a", "handover")
         stamp = "20261206T160000Z"
@@ -400,10 +402,11 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
                                (("screen", ".log"), ("first", ".md"), ("handover", ".md"))})
         self.assertEqual(os.stat(hd).st_mode & 0o777, 0o700)
         self.assertEqual(os.stat(rec["screen"]).st_mode & 0o777, 0o600)
-        self.assertIn(f"== 記録：{rec['screen']}（画面）・{rec['first']}（最初の答え）・{rec['handover']}（引き継ぎ）", out)
+        self.assertIn(f"== 記録：{rec['screen']}（画面）。止める時に、ここから {stamp}-first.md（画面の文）と "
+                      f"{stamp}-handover.md（止めた時の事実と最後の画面）を作る", out)
         text = self.wait_argv("a")
-        self.assertIn(f"最初の答え（何から再開するか、その理由）を {rec['first']} に", text)
-        self.assertIn(f"引き継ぎ（どこまで進んだか・次の一歩）を {rec['handover']} に書いてください", text)
+        self.assertNotIn("handover", text)                                   # 役割に書かせる頼みはもう無い
+        self.assertFalse(os.path.exists(rec["first"]) or os.path.exists(rec["handover"]))
         for _ in range(50):                                                  # 画面の出力が機械で残る
             with open(rec["screen"], encoding="utf-8", errors="replace") as f:
                 if "偽の最初の答え" in f.read():
@@ -411,11 +414,55 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
             time.sleep(0.1)
         else:
             self.fail("画面の記録に出力が入らない")
-        with open(rec["first"], "w") as f:
-            f.write("最初の答え\n")
+        pid = self.lock("a")["pid"]
         code, out = self.main("stop", "a")
         self.assertEqual(code, 0, out)
-        self.assertIn(f"== 記録：{hd}（中身の在る物：screen・first）", out)
+        self.assertIn("== 画面の記録から作った：first・handover", out)
+        self.assertIn(f"== 記録：{hd}（中身の在る物：screen・first・handover）", out)
+        with open(rec["first"], encoding="utf-8") as f:
+            first = f.read()
+        self.assertIn("偽の最初の答え", first)
+        self.assertEqual(first.count("偽の最初の答え\n"), 1)                    # 重ねない
+        with open(rec["handover"], encoding="utf-8") as f:
+            hand = f.read()
+        for want in ("- 止めた：2026-12-06T16:00:00Z", f"- 番号：{pid}", "- 信号：SIGTERM", "- 起こした：2026-12-06T16:00:00Z",
+                     "- 名指しの仕事：t0m0h1r0/ai-research-harness#20", "- 確かめの形：はい", "# 最後の画面", "偽の最初の答え"):
+            self.assertIn(want, hand)
+        for k in ("first", "handover"):
+            self.assertEqual(os.stat(rec[k]).st_mode & 0o777, 0o600)
+
+    def test_extraction_does_not_overwrite(self):
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        rec = self.lock("a")["records"]
+        with open(rec["first"], "w") as f:
+            f.write("人が書いた\n")
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("== 画面の記録から作った：handover", out)
+        with open(rec["first"]) as f:
+            self.assertEqual(f.read(), "人が書いた\n")
+
+    def test_screen_text_on_a_real_claude_screen(self):
+        """実物の画面の記録（Claude Code 2.1.332 を tmux の pipe-pane で取った物。会話の識別は 0 に替えた）：語は空白でなく桁の
+        移動で描かれ、描き直しで同じ行が何度も出る。"""
+        with open(os.path.join(HERE, "fixtures", "claude_screen_2.1.332.log"), "rb") as f:
+            data = f.read()
+        self.assertIn(b"\x1b[32G#20\x1b[36G", data)                       # 素材が実物の形である事（桁の移動で語を置く）
+        seen, last = RL.screen_text(data)
+        self.assertIn("● キューを読んで再開する仕事は #20 です", seen)
+        self.assertIn("● キューを読んで再開する仕事は #20 です", last)
+        self.assertIn("❯ これは画面の記録の形を取る試しです。道具を使わず、『キューを読んで再開する仕事は #20", seen)
+        self.assertTrue(any("toughest coding tasks." in x for x in seen))
+        self.assertFalse([x for x in seen if "\x1b" in x or "tmux;" in x or x.strip() in ("55", "78")])
+        self.assertEqual(len(seen), len(set(seen)))
+        self.assertLess(len(seen), 60)
+
+    def test_screen_text_small_cases(self):
+        self.assertEqual(RL.screen_text("あい\x1b[6Gう".encode())[0], ["あい う"])        # 全角は 2 桁
+        self.assertEqual(RL.screen_text(b"abc\x1b7\r\x1b[1BX\x1b8d")[0], ["abcd", "X"])   # 覚える・戻す
+        self.assertEqual(RL.screen_text(b"one\x1b[?25h\r\x1b[Ktwo\x1b[?25h")[0], ["one", "two"])
+        self.assertEqual(RL.screen_text(b"a\x1b]0;title\x07b\x1bPtmux;x\x1b\\c")[0], ["abc"])
 
     def test_same_second_restart_gets_a_new_record_name(self):
         self.assertEqual(self.main("start", "a")[0], 0)
