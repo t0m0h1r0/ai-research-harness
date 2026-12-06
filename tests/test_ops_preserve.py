@@ -260,7 +260,7 @@ class PreserveTests(unittest.TestCase):
         def load(files):
             n["c"] += 1
             items, hits = real_load(files)
-            if n["c"] == 2:                                                           # 置き先に書いた木の読み直し
+            if any(os.sep + "snapshots" + os.sep in src for src, _ in files):          # 置き先に書いた木の読み直し
                 items = [(r, d + b" x") if r == "memory/a.md" else (r, d) for r, d in items]
             return items, hits
         with mock.patch.object(PV, "load", load):
@@ -276,6 +276,122 @@ class PreserveTests(unittest.TestCase):
         os.symlink(real, self.b.mem)
         code, out = self.b.main()
         self.assertEqual((code, "記憶の場所が無いか、リンク" in out), (1, True))
+
+    # ---- 版 2（その 68）：各役割の残す物・出所・定期の起動・書庫のファイル ----
+    def _extra_world(self):
+        from unittest import mock
+        w = self.b.work
+        Box.w(os.path.join(w, "sa", "keep", "a.py"), "print(1)\n")
+        Box.w(os.path.join(w, "sa", "keep", "sub", "b.txt"), "b\n")
+        with open(os.path.join(w, "sa", "keep", "bin.dat"), "wb") as f:
+            f.write(b"\x00\xff\xfe")
+        os.makedirs(os.path.join(w, "sa", "keep", ".git"))
+        Box.w(os.path.join(w, "sa", "keep", ".git", "config"), "x\n")
+        os.makedirs(os.path.join(w, "sa", "keep", "venv-x"))
+        os.symlink(os.path.join(self.b.home, ".claude", "settings.json"), os.path.join(w, "sa", "keep", "ln.md"))
+        os.symlink(os.path.join(self.b.home, ".claude", "settings.json"), os.path.join(w, "toplink.md"))
+        Box.w(os.path.join(w, "sc", "t", "m.py"), "x = 1\n")
+        Box.w(os.path.join(w, "sc", "t", "m.txt"), "not matched\n")
+        Box.w(os.path.join(w, "top.md"), "始め\n")
+        with open(os.path.join(w, "big.log"), "wb") as f:
+            f.write(b"a" * (PV.MAX_FILE + 1))
+        g = os.path.join(w, "ref", "R", ".git")
+        Box.w(os.path.join(g, "config"), '[remote "origin"]\n\turl = https://github.com/x/R.git\n')
+        Box.w(os.path.join(g, "HEAD"), "ref: refs/heads/main\n")
+        Box.w(os.path.join(g, "refs", "heads", "main"), "c" * 40 + "\n")
+        g2 = os.path.join(w, "ref", "S", ".git")
+        Box.w(os.path.join(g2, "config"), '[remote "origin"]\n\turl = https://u:' + 'pw@' + '127.0.0.1/S.git\n')
+        Box.w(os.path.join(g2, "HEAD"), "ref: refs/heads/dev\n")
+        Box.w(os.path.join(g2, "packed-refs"), "# pack\n" + "d" * 40 + " refs/heads/dev\n")
+        return [mock.patch.object(PV, "EXTRA", ("sa/keep", "sc/t/*.py", "top.md", "big.log", "gone", "toplink.md")),
+                mock.patch.object(PV, "SOURCES_GIT", ("ref/R", "ref/S"))]
+
+    def _with(self, patches, fn):
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return fn()
+
+    def test_extra_copies_text_and_lists_what_is_skipped(self):
+        code, out = self._with(self._extra_world(), self.b.main)
+        self.assertEqual(code, 0, out)
+        base = "snapshots/20261206T090000Z/"
+        got = self.b.remote_files()
+        for x in ("extra/sa/keep/a.py", "extra/sa/keep/sub/b.txt", "extra/sc/t/m.py", "extra/top.md"):
+            self.assertIn(base + x, got)
+        for x in ("extra/sa/keep/bin.dat", "extra/sa/keep/ln.md", "extra/sc/t/m.txt", "extra/big.log",
+                  "extra/sa/keep/.git/config"):
+            self.assertNotIn(base + x, got)
+        man = json.loads(subprocess.run(["git", "--git-dir", self.b.bare, "show", f"main:{base}MANIFEST.json"],
+                                        capture_output=True, text=True, env=GIT_ENV, check=True).stdout)
+        why = {s["name"]: s["reason"] for s in man["skipped"]}
+        names = {f["name"] for f in man["files"]}
+        self.assertFalse([n for n in names if "/.git/" in n or "/venv" in n or n.endswith("toplink.md")], names)
+        self.assertIn("リンク", why["extra/toplink.md"])
+        self.assertIn("文でない", why["extra/sa/keep/bin.dat"])
+        self.assertIn("リンク", why["extra/sa/keep/ln.md"])
+        self.assertIn("大きい", why["extra/big.log"])
+        self.assertEqual(why["extra/gone"], "無い")
+        self.assertIn("写さない場所", why["extra/sa/keep/.git"])
+        self.assertIn("写さない場所", why["extra/sa/keep/venv-x"])
+        src = {os.path.basename(s["path"]): s for s in man["sources"]}
+        self.assertEqual((src["R"]["url"], src["R"]["head"]), ("https://github.com/x/R.git", "c" * 40))
+        self.assertEqual((src["S"]["url"], src["S"]["head"]), ("伏せた（認証の形）", "d" * 40))
+        self.assertNotIn("pw@", json.dumps(man))
+
+    def test_extra_secret_stops_everything(self):
+        patches = self._extra_world()
+        Box.w(os.path.join(self.b.work, "sc", "t", "leak.py"), "TOKEN = '" + "gh" + "p_" + "Z" * 36 + "'\n")
+        code, out = self._with(patches, self.b.main)
+        self.assertEqual(code, 1)
+        self.assertIn("extra/sc/t/leak.py：github-token", out)
+        self.assertFalse(any(c[0] == "git" for c in self.b.calls))                     # 置き先の写しを取る前に止まる
+        self.assertEqual(self.b.remote_files(), ["README.md"])
+
+    def test_triggers_file_is_gated_and_copied(self):
+        tf = os.path.join(self.b.root, "triggers.json")
+        Box.w(tf, json.dumps([{"name": "F", "cron": "17 */2 * * *", "prompt": "確かめる"}], ensure_ascii=False))
+        out = io.StringIO()
+        code = PV.main(["--work", self.b.work, "--triggers", tf], run=self.b.run, now=lambda: NOW, home=self.b.home,
+                       tmp_parent=self.b.root, out=out)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("snapshots/20261206T090000Z/triggers.json", self.b.remote_files())
+        Box.w(tf, json.dumps([{"prompt": "Bearer " + "Q" * 30}]))
+        out = io.StringIO()
+        code = PV.main(["--work", self.b.work, "--triggers", tf], run=self.b.run,
+                       now=lambda: NOW + dt.timedelta(seconds=1), home=self.b.home, tmp_parent=self.b.root, out=out)
+        self.assertEqual(code, 1)
+        self.assertIn("triggers.json：bearer", out.getvalue())
+
+    def test_archive_file_outside_github(self):
+        import tarfile
+        code, out = self.b.main()
+        self.assertEqual(code, 0, out)
+        d = os.path.join(self.b.home, PV.ARCHIVE_DIR)
+        p = os.path.join(d, "20261206T090000Z.tar.gz")
+        self.assertEqual((os.stat(d).st_mode & 0o777, os.stat(p).st_mode & 0o777), (0o700, 0o600))
+        with tarfile.open(p) as tar:
+            names = sorted(m.name for m in tar.getmembers() if m.isfile())
+        self.assertEqual(names, sorted("20261206T090000Z/" + x for x in (
+            "CLAUDE.md", "claude/settings.json", "memory/MEMORY.md", "memory/a.md", "MANIFEST.json")))
+        self.assertIn("書庫のファイル：~/arh-preserve-archive/20261206T090000Z.tar.gz", out)
+        with self.assertRaises(FileExistsError):                                       # 上書きしない
+            PV.archive(os.path.join(self.b.root), self.b.home, "20261206T090000Z")
+
+    def test_archive_dir_readable_by_others_stops(self):
+        d = os.path.join(self.b.home, PV.ARCHIVE_DIR)
+        os.makedirs(d, mode=0o755)
+        os.chmod(d, 0o755)
+        with self.assertRaises(PV.Stop):
+            PV.archive(self.b.root, self.b.home, "x")
+
+    def test_total_size_limit(self):
+        from unittest import mock
+        with mock.patch.object(PV, "MAX_TOTAL", 10):
+            code, out = self.b.main()
+        self.assertEqual(code, 1)
+        self.assertIn("合計が", out)
+        self.assertEqual(self.b.remote_files(), ["README.md"])
 
     def test_dest_is_not_a_public_repository(self):
         self.assertNotIn(PV.DEST, PV.PUBLIC)
