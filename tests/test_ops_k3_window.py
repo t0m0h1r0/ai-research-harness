@@ -102,6 +102,29 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("--since", err.getvalue())
 
+    def test_open_item_not_updated_since_is_still_replayed(self):
+        """E 7453506395 の穴 1：--since より前から更新の無い、開いたままの項目（保留の PR など）も、いま開いている一覧から候補に入る。"""
+        old = issue(5, "2026-12-01T00:00:00Z", ["needs:c"])
+        research_all = [issue(11, "2026-12-06T01:00:00Z", ["owner:c", "status:review"])]   # since の後の一覧に r#5 は無い
+        events = {"5": [ev("labeled", "2026-12-01T00:00:00Z", "needs:c")],
+                  "11": [ev("labeled", "2026-12-06T01:00:00Z", "owner:c"), ev("labeled", "2026-12-06T01:00:00Z", "status:review")]}
+        fake = FakeGH(research_all, [old, research_all[0]], events)
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(KW.main(["--profile", PROFILE, "2026-12-06T02:00:00Z..2026-12-06T02:10:00Z"], run=fake), 0)
+        doc = json.loads(out.getvalue())
+        self.assertEqual(doc["和"]["c"], ["r5", "r11"])
+        self.assertEqual(doc["終わりの時刻の仕事"]["c"], ["r5", "r11"])
+
+    def test_default_since_is_the_first_start_day_across_days(self):
+        """E 7453506395 の穴 2：日をまたぐ区間でも、既定の --since は最初の区間の始めの日の 0 時。"""
+        fake = data_one_short_pr()
+        with redirect_stdout(io.StringIO()):
+            KW.main(["--profile", PROFILE, "2026-12-07T01:00:00Z..2026-12-07T01:05:00Z",
+                     "2026-12-05T23:50:00Z..2026-12-06T00:10:00Z"], run=fake)
+        sinces = {c[3].split("since=")[1].split("&")[0] for c in fake.calls if "since=" in c[3]}
+        self.assertEqual(sinces, {"2026-12-05T00:00:00Z"})
+
     def test_read_failure_stops_without_partial_output(self):
         fake = data_one_short_pr()
         fake.fail = ("repos/t0m0h1r0/basilisk-cupy/issues/10/events",)
