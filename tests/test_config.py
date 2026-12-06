@@ -205,6 +205,12 @@ class ValidateTests(unittest.TestCase):
             self.assertIn("resources", str(cm.exception))
             self.assertEqual(config._outside_subset_dropped({"deploy": {"roles": "c"}}, ["roles.a.gpu: x"]),
                              ["roles.a.gpu: x"])                    # deploy.roles が list でなければ何も除かない
+            # E 7452598563 の試験の穴 3 件
+            drop = config._outside_subset_dropped
+            self.assertEqual(drop({"deploy": {"roles": []}}, ["roles.a.gpu: x"]), ["roles.a.gpu: x"])        # 空の list
+            self.assertEqual(drop({"deploy": {"roles": ["c", 1]}}, ["roles.a.gpu: x"]), ["roles.a.gpu: x"])  # 文字列でない要素
+            self.assertEqual(drop({"deploy": {"roles": ["a"]}}, ["roles.b.gpu: x", "roles.bb: y", "roles: z"]),
+                             ["roles.bb: y", "roles: z"])          # roles.<名> の後ろの「.」が無い誤りは除かない
 
     def test_bool_is_not_int(self):
         d = base(); d["roles"]["a"]["priority"] = True
