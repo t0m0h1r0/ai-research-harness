@@ -291,6 +291,32 @@ class AdminTests(unittest.TestCase):
         again = self.admin(dry=True)
         self.assertEqual([a for s in again["stages"] if s["stage"] == "os-users" for a in s["actions"]], [])
 
+    def test_role_claude_dir_with_only_owner_or_only_group_wrong_is_fixed(self):
+        # E 7453483829 の穴 1：権限は 0700 のまま、所有だけ（root）・群だけ（別の群）が違う物も直す
+        self.assertTrue(self.admin()["ok"])
+        ua, uc = self.sys.users["arh-a"], self.sys.users["arh-c"]
+        os.chown(self._claude("a"), os.getuid(), ua.pw_gid)               # 所有だけが違う
+        os.chown(self._claude("c"), uc.pw_uid, os.getgid())               # 群だけが違う
+        for r in ("a", "c"):
+            self.assertEqual(stat.S_IMODE(os.lstat(self._claude(r)).st_mode), 0o700)
+        acts = [a for s in self.admin(dry=True)["stages"] if s["stage"] == "os-users" for a in s["actions"]]
+        self.assertIn(f"arh-a の ~/.claude を arh-a の 0700 にする（今は uid {os.getuid()}・0o700）", acts)
+        self.assertIn(f"arh-c の ~/.claude を arh-c の 0700 にする（今は uid {uc.pw_uid}・0o700）", acts)
+        self.assertEqual(os.lstat(self._claude("a")).st_uid, os.getuid())     # dry-run は変えない
+        self.assertTrue(self.admin()["ok"])
+        for r, u in (("a", ua), ("c", uc)):
+            s = os.lstat(self._claude(r))
+            self.assertEqual((s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode)), (u.pw_uid, u.pw_gid, 0o700), r)
+        self.assertEqual([a for s in self.admin(dry=True)["stages"] if s["stage"] == "os-users" for a in s["actions"]], [])
+
+    def test_dry_run_does_not_create_a_missing_role_claude_dir(self):
+        # E 7453483829 の穴 2：無い時の dry-run は作らず、計画だけを書く
+        self.assertTrue(self.admin()["ok"])
+        os.rmdir(self._claude("c"))
+        acts = [a for s in self.admin(dry=True)["stages"] if s["stage"] == "os-users" for a in s["actions"]]
+        self.assertIn("arh-c の ~/.claude を 0700 で作る", acts)
+        self.assertFalse(os.path.lexists(self._claude("c")))
+
     def test_role_claude_link_or_file_is_refused_and_not_followed(self):
         self.assertTrue(self.admin()["ok"])
         target = self.p("/srv/elsewhere")
@@ -320,6 +346,16 @@ class AdminTests(unittest.TestCase):
         with self.assertRaises(ad.AdminError) as cm:
             ad._claude_dir(self.sys, "arh-rel", True, ad.Plan())
         self.assertIn("絶対パスでない", cm.exception.problems[0])
+
+    def test_fix_dir_refuses_a_regular_file(self):
+        # E 7453483829 の穴 3：lstat の後にファイルへ差し替えられても、O_DIRECTORY で開けずに止まり、ファイルを変えない
+        f = self.p("/srv/plain")
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        open(f, "w").close()
+        os.chmod(f, 0o644)
+        with self.assertRaises(ad.AdminError):
+            ad._fix_dir(f, 12345, 12345, "arh-x")
+        self.assertEqual((os.lstat(f).st_uid, stat.S_IMODE(os.lstat(f).st_mode)), (os.getuid(), 0o644))
 
     def test_fix_dir_does_not_follow_a_link(self):
         target = self.p("/srv/t2")
