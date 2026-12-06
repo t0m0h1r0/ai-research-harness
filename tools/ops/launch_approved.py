@@ -17,11 +17,12 @@
       1 行目が「【F 研究執行】」で始まり、本文に「流してよい」と、40 桁の `--commit` と、各 `--script` のパスがある（F の決定）。
   (t) 作業の場所の中身は、GitHub の上のそのコミットの木と完全に同じ：木の全てのファイルが在り、blob の SHA が同じで、
       木に無いファイル（変更・追跡していない・無視された・`__pycache__`・`*.pyc` を含む）が 1 つも無い（`.git` を除く）。
-      置かれた `json.py`・偽の `.pyc` で、台本や標準のモジュールを差し替えられない（C の #157 重要 2）。
+      置かれた `json.py`・偽の `.pyc`・ディレクトリへの記号リンク（`json -> 偽のパッケージ`）で、台本や標準のモジュールを
+      差し替えられない（C の #157 重要 2・7451466903）。記号リンクは、リンク先の文字を blob と照らす（降りない）。
   (c) `--script` は 1 つ以上、全てその木に在る。
   (d) その木の `tools/ops/job_state.py` の SHA-256 は、この道具の定数 JOB_STATE_SHA256 と同じ。
   (e) 命令は `<python> -m <モジュール>` か `<python> <台本>` だけ。モジュール・台本は `--script` に挙げた物。
-      python は PYTHONS の絶対パスに完全に一致する物だけ（C・E の #157 重要 1）。道具は `-B -E` を付けて流し、
+      python は PYTHONS の絶対パスに完全に一致する物だけ（C・E の #157 重要 1）。道具は `-B -E -s` を付けて流し、
       呼び手の `PYTHON*` の環境の変数を外す（バイトコードを書かず・読まず、環境で import の先を変えさせない）。
   (f) 環境の変数は ENV_NAMES の名だけで、値は 1〜3 桁の数。
   (g) 作業の場所と仕事の置き場は ROOTS の下。仕事の置き場は、まだ無い（か空の）場所。
@@ -143,7 +144,9 @@ def check_tree(a, cwd, api):
         if rel_top == ".":
             dirs[:] = [d for d in dirs if d != ".git"]
             files = [f for f in files if f != ".git"]
-        for f in files:
+        links = [d for d in dirs if os.path.islink(os.path.join(top, d))]   # C 7451466903：ディレクトリへの記号リンク
+        dirs[:] = [d for d in dirs if d not in links]                       # は降りず、ファイルとして照らす
+        for f in files + links:
             rel = f if rel_top == "." else os.path.join(rel_top, f)
             full = os.path.join(top, f)
             e = blobs.get(rel)
@@ -213,7 +216,7 @@ def main(argv=None, api=gh_api, roots=None, pythons=None, run=subprocess.run):
         return 2
     job = os.path.abspath(a["job"])
     # job_state には --commit・--script を渡さない（渡すと job_state が作業の場所で git を走らせる）。照らした事は下の記録に
-    full = ["/usr/bin/python3", "-I", "-B", JOB_STATE, "launch", job, "--", cmd[0], "-B", "-E", *cmd[1:]]
+    full = ["/usr/bin/python3", "-I", "-B", JOB_STATE, "launch", job, "--", cmd[0], "-B", "-E", "-s", *cmd[1:]]
     base = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
     base["PYTHONDONTWRITEBYTECODE"] = "1"
     code = run(full, cwd=cwd, env=dict(base, **env)).returncode

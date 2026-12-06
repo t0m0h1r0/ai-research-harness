@@ -85,7 +85,7 @@ class LaunchApproved(unittest.TestCase):
         cmd, cwd, env = self.calls[-1]
         self.assertEqual(cmd[:5], ["/usr/bin/python3", "-I", "-B", "tools/ops/job_state.py", "launch"])
         self.assertNotIn("--commit", cmd)                         # job_state に git を走らせない
-        self.assertEqual(cmd[cmd.index("--") + 1:], [self.venv, "-B", "-E", "-m", "prototypes.g1.run", "out.json"])
+        self.assertEqual(cmd[cmd.index("--") + 1:], [self.venv, "-B", "-E", "-s", "-m", "prototypes.g1.run", "out.json"])
         self.assertEqual(cwd, self.wt)
         self.assertEqual((env["OMP_NUM_THREADS"], env["WORKERS"], env["PYTHONDONTWRITEBYTECODE"]), ("1", "4", "1"))
         self.assertNotIn("PYTHONPATH", env)                       # 呼び手の PYTHON* は外す
@@ -181,3 +181,23 @@ class LaunchApproved(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DirectorySymlinks(LaunchApproved):
+    """C 7451466903：作業の場所に json -> 偽の json パッケージ を置くと、os.walk が降りずに照合をすり抜けた。"""
+
+    def test_directory_symlink_not_in_tree_is_refused(self):
+        evil = os.path.join(self.root, "evil_json")
+        os.makedirs(evil)
+        with open(os.path.join(evil, "__init__.py"), "w") as f:
+            f.write("x = 1\n")
+        os.symlink(evil, os.path.join(self.wt, "json"))
+        self.refused(self.base(), "(t) コミットに無いファイルがある：json")
+
+    def test_directory_symlink_in_tree_is_compared_by_target(self):
+        os.symlink("g1", os.path.join(self.wt, "prototypes", "g1link"))
+        self.tree["tree"].append({"path": "prototypes/g1link", "type": "blob", "sha": la.blob_sha(b"g1")})
+        self.assertEqual(self.run_(self.base()), 0)
+        os.remove(os.path.join(self.wt, "prototypes", "g1link"))
+        os.symlink("..", os.path.join(self.wt, "prototypes", "g1link"))
+        self.refused(self.base(job=os.path.join(self.roots[0], "jobs", "j3")), "(t) コミットと中身が違う：prototypes/g1link")
