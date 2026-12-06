@@ -554,6 +554,7 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
         self.assertEqual(RL.screen_text("あい\x1b[6Gう".encode())[0], ["あい う"])        # 全角は 2 桁
         self.assertEqual(RL.screen_text(b"abc\x1b7\r\x1b[1BX\x1b8d")[0], ["abcd", "X"])   # 覚える・戻す
         self.assertEqual(RL.screen_text(b"one\x1b[?25h\r\x1b[Ktwo\x1b[?25h")[0], ["one", "two"])
+        self.assertEqual(RL.screen_text(b"\x1b[1;1Habc\x1b[?25h\x1b[1;1Hxyz\x1b[?25h")[0], ["abc", "xyz"])   # 消さずに上書き
         self.assertEqual(RL.screen_text(b"a\x1b]0;title\x07b\x1bPtmux;x\x1b\\c")[0], ["abc"])
 
     def test_same_second_restart_gets_a_new_record_name(self):
