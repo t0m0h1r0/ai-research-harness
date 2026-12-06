@@ -403,6 +403,27 @@ class PreserveTests(unittest.TestCase):
         self.assertNotIn(tok, out)
         self.assertFalse(any(c[0] == "git" for c in self.b.calls))
 
+    def test_url_with_a_secret_elsewhere_is_masked_whole(self):
+        g = os.path.join(self.b.work, "ref", "U", ".git")
+        Box.w(os.path.join(g, "config"), '[remote "origin"]\n\turl = https://github.com/x/U.git?t=' + "gh" + "p_" + "K" * 36 + "\n")
+        Box.w(os.path.join(g, "HEAD"), "f" * 40 + "\n")
+        self.assertEqual(PV.source_of(os.path.join(self.b.work, "ref", "U"))["url"], "伏せた（認証の形）")
+
+    def test_written_manifest_is_checked_again(self):
+        from unittest import mock
+        real_load = PV.load
+
+        def load(files):
+            items, hits = real_load(files)
+            if any(os.sep + "snapshots" + os.sep in src for src, _ in files):
+                items = [(r, d + b" " if r == "MANIFEST.json" else d) for r, d in items]
+            return items, hits
+        with mock.patch.object(PV, "load", load):
+            code, out = self.b.main()
+        self.assertEqual(code, 1)
+        self.assertIn("MANIFEST の SHA と合わない", out)
+        self.assertEqual(self.b.remote_files(), ["README.md"])
+
     def test_archive_place_is_checked_before_clone(self):
         d = os.path.join(self.b.home, PV.ARCHIVE_DIR)
         os.makedirs(d)
