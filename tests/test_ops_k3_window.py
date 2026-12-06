@@ -120,8 +120,8 @@ class WindowTests(unittest.TestCase):
         """E 7453506395 の穴 2：日をまたぐ区間でも、既定の --since は最初の区間の始めの日の 0 時。"""
         fake = data_one_short_pr()
         with redirect_stdout(io.StringIO()):
-            KW.main(["--profile", PROFILE, "2026-12-07T01:00:00Z..2026-12-07T01:05:00Z",
-                     "2026-12-05T23:50:00Z..2026-12-06T00:10:00Z"], run=fake)
+            KW.main(["--profile", PROFILE, "2026-12-07T01:00:00Z..2026-12-07T01:05:00Z",          # 最も早い区間を真ん中に
+                     "2026-12-05T23:50:00Z..2026-12-06T00:10:00Z", "2026-12-06T05:00:00Z..2026-12-06T05:05:00Z"], run=fake)
         sinces = {c[3].split("since=")[1].split("&")[0] for c in fake.calls if "since=" in c[3]}
         self.assertEqual(sinces, {"2026-12-05T00:00:00Z"})
 
