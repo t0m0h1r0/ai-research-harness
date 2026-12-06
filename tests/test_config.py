@@ -166,10 +166,9 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual((c["runtime"], c["gpu"]), ("design", False))
         self.assertEqual(c["queue"], [{"repo": "harness", "labels_all": ["owner:c"]},
                                       {"repo": "harness", "labels_all": ["needs:c"]}])
-        heads = [x[len("Bash("):-len(":*)")] for x in c["allow"]]
-        for bad in ("gh api", "gh issue comment", "gh issue edit", "gh pr comment", "gh pr edit", "gh pr merge",
-                    "git push", "arh pr-test", "python3", "pytest"):
-            self.assertFalse(any(h == bad or h.startswith(bad + " ") or bad.startswith(h + " ") for h in heads), bad)
+        # 許可は完全一致で固定する（C の #156 7450229389 軽微 3：禁止の一覧では、列挙しない頭や引数の抜け穴を見ない）
+        self.assertEqual(sorted(c["allow"]), sorted("Bash(%s:*)" % h for h in (
+            "gh pr list", "gh pr view", "gh pr diff", "gh pr checks", "gh issue list", "gh issue view")))
         self.assertIn("GitHub に一切書かない", c["prompt_note"])
         self.assertIn("PR のコードは流さない", c["prompt_note"])
         self.assertNotIn("判定：", c["prompt_note"])

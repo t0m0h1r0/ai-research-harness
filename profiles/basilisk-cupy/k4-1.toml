@@ -24,10 +24,11 @@ queue = [
   { repo = "harness", labels_all = ["needs:c"] },
 ]
 prompt_note = "影の段：GitHub に一切書かない（コメント・ラベル・PR・Issue とも）。PR のコードは流さない。差分を読み、足りない点・確かめるべき点を挙げる前処理だけを行う。結果の文の先頭を【C 役割・影】にし、『判定』の語を含めない。"
+# 読む gh の 6 つだけ（C の #156 7450229389：git fetch は --upload-pack で命令を流せ、git show/diff/log は --output で
+# 手元の任意の場所に書けるので、git は全て外した。許可の規則は頭の一致なので、動詞の引数の抜け穴を持つ物は入れない）
 allow = [
   "Bash(gh pr list:*)", "Bash(gh pr view:*)", "Bash(gh pr diff:*)", "Bash(gh pr checks:*)",
   "Bash(gh issue list:*)", "Bash(gh issue view:*)",
-  "Bash(git fetch:*)", "Bash(git show:*)", "Bash(git diff:*)", "Bash(git log:*)",
 ]
 
 [verification.models]
