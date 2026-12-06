@@ -157,6 +157,32 @@ class ValidateTests(unittest.TestCase):
                 self._load_with_local(text)
             self.assertTrue(any(frag in e for e in cm.exception.errors), (frag, cm.exception.errors))
 
+    def test_k4_1_stage_settings(self):
+        # K4-1（harness #20）：研究のプロファイルに k4-1.toml を重ねる。c だけ・書かない・PR のコードを流さない
+        local = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "k4-1.toml")
+        cfg = config.load(PROFILE, local)
+        self.assertEqual(list(cfg["roles"]), ["c"])
+        c = cfg["roles"]["c"]
+        self.assertEqual((c["runtime"], c["gpu"]), ("design", False))
+        self.assertEqual(c["queue"], [{"repo": "harness", "labels_all": ["owner:c"]},
+                                      {"repo": "harness", "labels_all": ["needs:c"]}])
+        heads = [x[len("Bash("):-len(":*)")] for x in c["allow"]]
+        for bad in ("gh api", "gh issue comment", "gh issue edit", "gh pr comment", "gh pr edit", "gh pr merge",
+                    "git push", "arh pr-test", "python3", "pytest"):
+            self.assertFalse(any(h == bad or h.startswith(bad + " ") or bad.startswith(h + " ") for h in heads), bad)
+        self.assertIn("GitHub に一切書かない", c["prompt_note"])
+        self.assertIn("PR のコードは流さない", c["prompt_note"])
+        self.assertNotIn("判定：", c["prompt_note"])
+        v = cfg["verification"]
+        self.assertEqual([v["models"]["roles"], v["permissions"]["roles"]], [["c"], ["c"]])
+        self.assertIn("contents/README.md", v["permissions"]["denied"])            # E の誤りの型が負の対照
+        self.assertEqual((v["research_tests"]["repo"], v["reproduction"]["repo"]), ("harness", "harness"))
+        self.assertRegex(cfg["repositories"]["harness"]["rev"], r"^[0-9a-f]{40}$")  # (e)(f) の版を固定
+        self.assertEqual(config.unpinned(cfg), ["dependencies.reference_solver"])
+        self.assertIn("dependencies.reference_solver", cfg["dependencies"]["pin_exceptions"])
+        self.assertNotIn("anomaly_role", cfg["dispatch"])
+        self.assertEqual(cfg["audits"], {})
+
     def test_bool_is_not_int(self):
         d = base(); d["roles"]["a"]["priority"] = True
         self.assertErr(d, "roles.a.priority: 型が int でない")
