@@ -52,7 +52,11 @@ def setUpModule():
     def no_def(*a, **k):
         raise AssertionError("本物の動作の確認の (d)(e)(f) に届いた（試験は偽物を渡す）")
     no_def.net = True
-    for target, attr, fn in ((dp, "_run_admin", no_admin), (ad.subprocess, "run", no_run), (dp, "_run_def", no_def)):
+    def no_repos(*a, **k):
+        raise AssertionError("本物の repositories・dependencies の段（git・pip）に届いた")
+    no_repos.net = True
+    for target, attr, fn in ((dp, "_run_admin", no_admin), (ad.subprocess, "run", no_run), (dp, "_run_def", no_def),
+                             (dp, "_run_repos", no_repos)):
         n = mock.patch.object(target, attr, fn)
         n.start()
         _nets.append(n)
@@ -76,6 +80,24 @@ class NetTests(unittest.TestCase):
         with self.assertRaises(AssertionError):
             dp._run_admin({}, False, "/")
         self.assertTrue(getattr(ad.subprocess.run, "net", False))
+
+
+class FakeRepos:
+    """記録するだけの repositories・dependencies の段。"""
+
+    def __init__(self, fail=None):
+        self.calls, self.fail = [], fail
+
+    def __call__(self, cfg, root, dry, locks):
+        self.calls.append((dry, locks))
+        out = []
+        for st in ("repositories", "dependencies"):
+            failed = self.fail == st
+            out.append({"stage": st, "status": "failed" if failed else ("planned" if dry else "done"),
+                        "actions": ["x"], "same": 0, "not_installed": [], "problems": ["偽の失敗"] if failed else []})
+            if failed:
+                break
+        return out
 
 
 class FakeDef:
@@ -119,6 +141,7 @@ class SystemBase(unittest.TestCase):
     def run_system(self, apply=False, homes=(), **kw):
         kw.setdefault("admin_fn", FakeAdmin())
         kw.setdefault("verify_fn", FakeDef())
+        kw.setdefault("repos_fn", FakeRepos())
         return dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=apply,
                          system_root=self.root, homes_fn=lambda: list(homes), **kw)
 
@@ -279,8 +302,39 @@ class SingleEntryTests(SystemBase):
         self.assertIn("本物の管理者の段", str(cm.exception))
         with self.assertRaises(AssertionError) as cm:                     # (d)(e)(f) の既定も本物（網が止める）
             dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=True,
-                      system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin())
+                      system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin(), repos_fn=FakeRepos())
         self.assertIn("動作の確認の (d)(e)(f)", str(cm.exception))
+        with self.assertRaises(AssertionError) as cm:                     # repositories・dependencies の既定も本物
+            dp.deploy(PROFILE, None, None, claude_home=self.home, run_doctor=False, system=True, apply=True,
+                      system_root=self.root, homes_fn=lambda: [], admin_fn=FakeAdmin(), verify_fn=FakeDef())
+        self.assertIn("repositories・dependencies", str(cm.exception))
+
+    def test_repos_run_after_admin_before_def_and_failure_stops(self):
+        fr = FakeRepos()
+        self.run_system(repos_fn=fr)                                    # 新しいホストの dry-run は呼ばない
+        self.assertEqual(fr.calls, [])
+        order = []
+        fa, fr, fd = FakeAdmin(), FakeRepos(), FakeDef()
+        rep = self.run_system(apply=True, admin_fn=lambda *a, **k: (order.append("admin"), fa(*a, **k))[1],
+                              repos_fn=lambda *a: (order.append("repos"), fr(*a))[1],
+                              verify_fn=lambda *a: (order.append("def"), fd(*a))[1])
+        self.assertEqual(order, ["admin", "repos", "def"])
+        self.assertEqual(fr.calls, [(False, os.path.join(self.root, "var/lib/arh/basilisk-cupy/locks"))])
+        st = {x["stage"]: x["status"] for x in rep["stages"]}
+        self.assertEqual((st["repositories"], st["dependencies"]), ("done", "done"))
+        for which in ("repositories", "dependencies"):
+            fd = FakeDef()
+            with self.assertRaises(dp.DeployError) as cm:
+                self.run_system(apply=True, repos_fn=FakeRepos(fail=which), verify_fn=fd)
+            self.assertEqual(cm.exception.step, which)
+            self.assertEqual(fd.calls, [])                              # 失敗したら確認に進まない
+        fr = FakeRepos()
+        with self.assertRaises(dp.DeployError):                         # 管理者の段が失敗したら呼ばない
+            self.run_system(apply=True, admin_fn=FakeAdmin(ok=False), repos_fn=fr)
+        self.assertEqual(fr.calls, [])
+        fr = FakeRepos()
+        self.run_system(repos_fn=fr)                                    # 展開の後の dry-run は dry で呼ぶ
+        self.assertEqual([c[0] for c in fr.calls], [True])
 
     def test_def_runs_once_after_admin_only_on_apply(self):
         order = []
