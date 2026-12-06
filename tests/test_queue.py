@@ -99,9 +99,9 @@ class WakeTests(unittest.TestCase):
 
     def test_needs_label_counts_for_every_role_even_without_owner_or_status(self):
         """K3（F 7452920152 の (1)）：needs:<役割> だけの PR（担当・状態のラベル無し）も、その役割の仕事に数える。"""
-        for r in "abcdefg":
-            pr = it("research", 7, f"needs:{r}", kind="pr")
-            doc = J(reads([pr]))
+        for r, repo in [(r, repo) for r in "abcdefg" for repo in ("research", "harness")]:
+            pr = it(repo, 7, f"needs:{r}", kind="pr")
+            doc = J(reads([pr]) if repo == "research" else reads(harness=[pr]))
             w = role(doc, r)
             self.assertEqual([x["number"] for x in w["work"]], [7], r)
             self.assertEqual(w["work"][0]["status"], f"needs:{r}（状態のラベルが無い）")
@@ -112,6 +112,11 @@ class WakeTests(unittest.TestCase):
             # ほかの役割の仕事にはならない
             for o in "abcdeg".replace(r, ""):
                 self.assertEqual(role(doc, o)["work"], [], (r, o))
+
+    def test_needs_label_without_status_ranks_as_review(self):
+        doc = J(reads([it("research", 1, "owner:c", "status:ready"), it("research", 2, "needs:c", kind="pr"),
+                       it("research", 3, "owner:c", "status:doing")]))
+        self.assertEqual([x["number"] for x in role(doc, "c")["work"]], [3, 2, 1])   # doing → review → ready
 
     def test_needs_label_with_other_owner_keeps_its_status_rank(self):
         doc = J(reads([it("research", 4, "owner:a", "owner:b", "status:ready", "needs:e", kind="pr")],
