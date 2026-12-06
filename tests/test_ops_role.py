@@ -292,5 +292,97 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(out.count("\n| "), 9)                                 # 見出し 2 行 + 7 役割
 
 
+    # v0.2.0-3：キューの一覧と、#172 の軽微
+    ITEMS = {"t0m0h1r0/basilisk-cupy": [                                     # gh api repos/R/issues の実物の形（鍵の名）から
+        {"number": 575, "title": "案 A′ 段 1b の台本", "labels": [{"name": "owner:a"}, {"name": "status:review"},
+                                                                   {"name": "needs:c"}, {"name": "needs:e"}],
+         "pull_request": {"url": "x"}},
+        {"number": 442, "title": "判断待ち", "labels": [{"name": "owner:b"}, {"name": "status:blocked"}]}],
+        "t0m0h1r0/ai-research-harness": [
+        {"number": 20, "title": "M4", "labels": [{"name": "owner:g"}, {"name": "status:doing"}]}]}
+
+    def qrun(self, fail=None):
+        def run(argv, **kw):
+            if argv[0] == "gh":
+                self.assertEqual(argv[:3], ["gh", "api", "--paginate"])              # 読むだけ
+                repo = argv[3].split("/issues")[0][len("repos/"):]
+                if repo == fail:
+                    return subprocess.CompletedProcess(argv, 1, "", "HTTP 404")
+                return subprocess.CompletedProcess(argv, 0, json.dumps(self.ITEMS[repo]), "")
+            return subprocess.run(argv, **kw)
+        return run
+
+    def qmain(self, *args, fail=None):
+        out = io.StringIO()
+        code = RL.main(["--work", self.work, "--tmux-socket", self.sock, *args], run=self.qrun(fail), out=out,
+                       proc=self.fproc, now=lambda: NOW)
+        return code, out.getvalue()
+
+    def test_queue_lists_owner_and_needs_per_role(self):
+        code, out = self.qmain("status", "--queue")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| a | 1 | 0 |", out)
+        self.assertIn("| c | 0 | 1 |", out)
+        self.assertIn("| e | 0 | 1 |", out)
+        self.assertIn("| g | 1 | 0 |", out)
+        self.assertIn("| f | 0 | 0 |", out)
+        self.assertIn("  a owner：basilisk-cupy#575（PR） review 案 A′ 段 1b の台本", out)
+        self.assertIn("  c needs：basilisk-cupy#575（PR） review", out)
+        self.assertIn("  b owner：basilisk-cupy#442 blocked 判断待ち", out)
+        self.assertIn("  g owner：ai-research-harness#20 doing M4", out)
+        self.assertNotIn("キュー", self.qmain("status")[1])                     # --queue なしは読まない
+
+    def test_queue_read_failure_is_reported(self):
+        code, out = self.qmain("status", "--queue", fail="t0m0h1r0/ai-research-harness")
+        self.assertEqual(code, 1)
+        self.assertIn("キューを読めない：t0m0h1r0/ai-research-harness（gh の終了 1）", out)
+        self.assertIn("| a | 1 | 0 |", out)                                     # 読めた方は出す
+
+    def _lockfile(self, r, data):
+        d = os.path.join(self.work, ".arh-roles")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        with open(os.path.join(d, f"{r}.json"), "w") as f:
+            f.write(data if isinstance(data, str) else json.dumps(data))
+
+    def test_status_goes_on_past_a_broken_lock(self):
+        self._lockfile("a", "{壊れ")
+        self._lockfile("b", {"pid": 1, "starttime": "0"})
+        code, out = self.main("status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| a | 読めない | 役割 a の印を読めない（JSONDecodeError）", out)
+        self.assertIn("| b | 読めない | 役割 b の印の番号が正しくない（1）", out)
+        self.assertIn("| c | なし | ― | なし | なし |", out)
+
+    def test_bad_pid_in_lock_is_not_used(self):
+        for pid in (1, 0, -5, "123", 1.5, True):
+            with self.subTest(pid=pid):
+                self._lockfile("a", {"pid": pid, "starttime": "0"})
+                for cmd in (["stop", "a"], ["start", "a"]):
+                    code, out = self.main(*cmd)
+                    self.assertEqual(code, 1, cmd)
+                    self.assertIn("印の番号が正しくない", out)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "session-a", "argv.txt")))
+
+    def test_stop_with_pid_less_lock_and_a_hand_process(self):
+        """番号なしの印と、手で起こした処理が並んでも、stop は落ちずに断る（前の版は int(None) で落ちた）。"""
+        p = self.hand("a")
+        self.see(p.pid)
+        self._lockfile("a", {"pid": None})
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 1)
+        self.assertIn("印が番号なし", out)
+        self.assertIsNone(p.poll())
+
+    def test_leftover_tmp_is_moved_aside(self):
+        d = os.path.join(self.work, ".arh-roles")
+        os.makedirs(d, mode=0o700)
+        with open(os.path.join(d, ".a.json.tmp"), "w") as f:
+            f.write("前の残り")
+        code, out = self.main("start", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIsNotNone(self.lock("a")["pid"])
+        self.assertTrue([n for n in os.listdir(d) if n.startswith(".a.json.tmp.stale-")])
+
+
 if __name__ == "__main__":
     unittest.main()
