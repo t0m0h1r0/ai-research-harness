@@ -2,7 +2,9 @@
 
 段（全て冪等。確かめてから変える。既にある物は信じない）
   os-users   役割の利用者 arh-<r> と判定の利用者 arh-orch。既にあれば、管理者の群に無いことを確かめる（無ければ作る）。
-             役割の利用者の linger を有効にする（利用者の systemd。ジョブ）。
+             役割の利用者の linger を有効にする（利用者の systemd。ジョブ）。役割の利用者の記憶の場所 ~/.claude を、その利用者の
+             所有・0700 のディレクトリにする（無ければ作る。権限・所有が違えば直す。リンク・ディレクトリでなければ止める）。
+             確かめの (c) の条件と同じ（K4-1 R2：展開の中の Claude Code が既定の 755 で作り、(c) が FAIL した。#20 7453269390）。
   ownership  状態の場所の所有と権限を設計 0.6 の表にする。<state> とその上の階層は root の所有で、ほかの利用者が書けないこと
              を確かめる（書ければ止める：名前の付け替えで下の場所を置き換えられるため。PR #36 の E の Minor 1）。
   units      役割の unit（arh-role@.service）と、役割ごとの drop-in（作業の場所）を置く。変われば daemon-reload。
@@ -151,6 +153,53 @@ def stage_users(cfg: dict, sysx: Sys, dry: bool, plan: Plan) -> None:
             plan.ok.append(f"linger {name}")
         else:
             _cmd(sysx, ["loginctl", "enable-linger", name], dry, plan, f"linger {name} を有効にする")
+    for r in sorted(cfg["roles"]):
+        _claude_dir(sysx, role_user(r), dry, plan)
+
+
+def _claude_dir(sysx: Sys, name: str, dry: bool, plan: Plan) -> None:
+    """役割の利用者の ~/.claude を、その利用者の所有・0700 にする。ホームは利用者が書ける場所なので、リンクはたどらない
+    （作る時は mkdir、直す時は O_NOFOLLOW で開いた記述子に fchown・fchmod。差し替えられても root がリンクの先を変えない）。"""
+    u = sysx.user(name)
+    if u is None:
+        if not dry:
+            raise AdminError([f"利用者 {name} が無い（~/.claude を作れない）"])
+        plan.actions.append(f"{name} の ~/.claude を 0700 で作る（利用者は上で作る）")
+        return
+    home = getattr(u, "pw_dir", "") or ""
+    if not home.startswith("/"):
+        raise AdminError([f"利用者 {name} のホームが絶対パスでない"])
+    p = sysx.path(os.path.join(home, ".claude"))
+    uid, gid = sysx.uid_gid(name)
+    try:
+        s = os.lstat(p)
+    except FileNotFoundError:
+        plan.actions.append(f"{name} の ~/.claude を 0700 で作る")
+        if not dry:
+            os.mkdir(p, 0o700)                 # 在れば（リンクでも）FileExistsError で止まる
+            _fix_dir(p, uid, gid, name)
+        return
+    if stat.S_ISLNK(s.st_mode) or not stat.S_ISDIR(s.st_mode):
+        plan.problems.append(f"{name} の ~/.claude がリンクかディレクトリでない（たどらない・変えない）")
+        raise AdminError(plan.problems)
+    if (s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode)) == (uid, gid, 0o700):
+        plan.ok.append(f"{name} の ~/.claude")
+        return
+    plan.actions.append(f"{name} の ~/.claude を {name} の 0700 にする（今は uid {s.st_uid}・{oct(stat.S_IMODE(s.st_mode))}）")
+    if not dry:
+        _fix_dir(p, uid, gid, name)
+
+
+def _fix_dir(p: str, uid: int, gid: int, name: str) -> None:
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        raise AdminError([f"{name} の ~/.claude を開けない（リンク・ディレクトリでない）"]) from None
+    try:
+        os.fchown(fd, uid, gid)
+        os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
 
 
 # ---------------------------------------------------------------- ownership
