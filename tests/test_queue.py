@@ -141,6 +141,19 @@ class WakeTests(unittest.TestCase):
         self.assertEqual(role(doc, "a")["excluded_anomalous"], 1)
         self.assertEqual([x["number"] for x in role(doc, "c")["work"]], [8])
 
+    def test_k4_1_shadow_c_reads_research_needs_c_prs_only(self):
+        """B 7454097631 の (a)：K4-1 の影の c は、基盤の owner:c・needs:c と、研究の needs:c の PR を仕事に数える。"""
+        from arh import config
+        c41 = config.load(PROFILE, os.path.join(HERE, "..", "profiles", "basilisk-cupy", "k4-1.toml"))
+        doc = q.judge(c41, reads([it("research", 518, "needs:c", kind="pr"),                    # 状態のラベル無し：数える
+                                  it("research", 483, "needs:c", "status:blocked", kind="pr"),  # 保留：除く
+                                  it("research", 600, "needs:c"),                               # Issue：数えない
+                                  it("research", 601, "owner:c", "status:review", kind="pr"),   # 研究の owner:c：数えない
+                                  it("research", 602, "needs:e", kind="pr")],
+                                 [it("harness", 20, "owner:g", "status:doing", "needs:c")]), IDLE, now=NOW)
+        self.assertEqual([r["role"] for r in doc["roles"]], ["c"])
+        self.assertEqual([(w["repo"], w["number"]) for w in role(doc, "c")["work"]], [("harness", 20), ("research", 518)])
+
     def test_blocked_and_epic_are_not_work(self):
         doc = J(reads([it("research", 5, "owner:a", "status:blocked", "needs:c", kind="pr")],
                       [it("harness", 1, "owner:f", "type:epic")]))
