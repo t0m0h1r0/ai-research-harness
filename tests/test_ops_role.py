@@ -466,8 +466,51 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
             seen, last = RL.screen_text(seq + b"\r\nok")
             self.assertTrue(all(len(x) <= RL.MAX_COL + 1 for x in seen), seq[:20])
         self.assertLess(time.time() - t0, 10)
-        seen, _ = RL.screen_text(b"\x1b[4090Gabcdefgh")
-        self.assertEqual(len(seen[0]), RL.MAX_COL)                          # 上限の桁を越えた字は捨てる
+        seen, _ = RL.screen_text(b"\x1b[995Gabcdefgh\x1b[?25h")
+        self.assertEqual(seen, [" " * 994 + "abcdef"])                         # 上限の桁（1000）を越えた字は捨てる
+        seen, _ = RL.screen_text(b"\x1b[99999999Cx\x1b[?25h")                # E の #178 の軽微：1 億字の行を作らない
+        self.assertEqual(seen, [])
+
+    def _long_record(self, size):
+        """E の #178 の再現の形：200 行の出力の後に「2 行上へ・描き終わり」を繰り返す（実物の描き方と同じ種類の制御）。"""
+        parts, k, n = [], 0, 0
+        while n < size:
+            block = "".join(f"出力 {k}-{j}\r\n" for j in range(200)) + "\x1b[2A\x1b[?25h"
+            parts.append(block)
+            n += len(block.encode())
+            k += 1
+        return "".join(parts).encode(), k
+
+    def test_long_record_is_linear_and_last_screen_is_a_screen(self):
+        data, blocks = self._long_record(4 << 20)
+        t0 = time.time()
+        seen, last = RL.screen_text(data)
+        took = time.time() - t0
+        self.assertLess(took, 30, took)                                     # E の測りで 79 秒（2 乗の形）
+        self.assertLessEqual(len(last), RL.HEIGHT)                          # 最後の画面は画面の高さまで
+        self.assertIn(f"出力 {blocks - 1}-199", last)
+        self.assertEqual(len(seen), RL.MAX_LINES)                           # 行の数の上限
+        self.assertEqual(seen[:3], ["出力 0-0", "出力 0-1", "出力 0-2"])        # はみ出した上の行も文に移る（先頭から順に）
+
+    def test_scrolled_out_lines_are_kept_in_order(self):
+        data = "".join(f"行 {j}\r\n" for j in range(RL.HEIGHT * 3)).encode() + b"\x1b[?25h"
+        seen, last = RL.screen_text(data)
+        self.assertEqual(seen, [f"行 {j}" for j in range(RL.HEIGHT * 3)])
+        self.assertEqual(last[-1], f"行 {RL.HEIGHT * 3 - 1}")
+        self.assertEqual(len(last), RL.HEIGHT - 1)
+
+    def test_record_bigger_than_head_and_tail(self):
+        real_head, real_tail = RL.HEAD, RL.TAIL
+        RL.HEAD, RL.TAIL = 4000, 2000
+        self.addCleanup(setattr, RL, "HEAD", real_head)
+        self.addCleanup(setattr, RL, "TAIL", real_tail)
+        data = b"".join(f"r{j}\r\n".encode() for j in range(3000)) + b"\x1b[?25h"
+        seen, last = RL.screen_text(data)
+        self.assertIn(f"画面の記録 {len(data)} バイトのうち、先頭 4000 バイトだけを解いた", seen[0])
+        self.assertEqual(seen[1], "r0")
+        self.assertNotIn("r2999", seen)
+        self.assertEqual(last[0], "（末尾 2000 バイトから写した画面）")
+        self.assertEqual(last[-1], "r2999")
 
     def test_stop_survives_a_bad_screen_and_extraction_failure(self):
         """止めた後の補助（記録から作る）が失敗しても、止めた事は終了 0 で伝える。大きな移動の記録でも数秒で終わる。"""

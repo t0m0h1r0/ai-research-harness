@@ -122,113 +122,161 @@ def start_text(role: str, work: str, task: str | None, trial: bool) -> str:
 
 _ESC = re.compile(r"\x1b(?:\[([0-?]*)([ -/]*)([@-~])|[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)?|[()#%][0-9A-Za-z@]|([0-9=><@-Z\\`-~]))")
 MAX_LINES = 5000
-MAX_COL, MAX_ROW = 4096, 100000                                  # C の #178 の重要：大きな移動の数で資源を食わない
+MAX_COL = 1000                    # 桁の上限（端末の幅より広い。C・E の #178：大きな移動の数で幅の大きい行を作らない）
+HEIGHT = 200                      # 写しの高さ（端末の行数より高い。はみ出した上の行は、文に移してから捨てる：E の #178）
+HEAD, TAIL = 8 << 20, 1 << 20     # 読む大きさ：先頭 8 MB（最初の答え。1 分 37 KB の実物の割合で約 3.6 時間）と末尾 1 MB（最後の画面）
+
+
+class _Screen:
+    """小さな端末の写し。高さ HEIGHT・幅 MAX_COL。描き終わりの時に、変わった行だけを文に足す（全行を組み直さない）。"""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[int, str]] = [{} for _ in range(HEIGHT)]
+        self.dirty: set[int] = set()
+        self.row = self.col = 0
+        self.saved = (0, 0)
+        self.seen: dict[str, None] = {}
+
+    @staticmethod
+    def line(cells: dict[int, str]) -> str:
+        if not cells:
+            return ""
+        return "".join(cells.get(c, " ") for c in range(max(cells) + 1)).replace("\0", "").rstrip()
+
+    def keep(self, text: str) -> None:
+        if text.strip() and len(self.seen) < MAX_LINES:
+            self.seen.setdefault(text, None)
+
+    def snap(self) -> None:
+        for r in sorted(self.dirty):
+            self.keep(self.line(self.rows[r]))
+        self.dirty.clear()
+
+    def scroll(self) -> None:                                     # 最下の行から下へ：上の行を文に移して捨てる
+        if 0 in self.dirty:
+            self.keep(self.line(self.rows[0]))
+        self.rows.pop(0)
+        self.rows.append({})
+        self.dirty = {r - 1 for r in self.dirty if r > 0}
+
+    def down(self, n: int) -> None:
+        for _ in range(min(n, HEIGHT)):
+            if self.row == HEIGHT - 1:
+                self.scroll()
+            else:
+                self.row += 1
+
+    def put(self, ch: str) -> None:
+        if self.col >= MAX_COL:
+            return
+        w = 2 if unicodedata.east_asian_width(ch) in "WF" else 0 if unicodedata.combining(ch) else 1
+        if w == 0:
+            return
+        cells = self.rows[self.row]
+        cells[self.col] = ch
+        if w == 2:
+            cells[self.col + 1] = "\0"                           # 全角の右半分（行を作る時に消す）
+        self.dirty.add(self.row)
+        self.col += w
+
+    def erase(self, rows: range, cond=lambda c: True) -> None:
+        for r in rows:
+            cells = self.rows[r]
+            gone = [c for c in cells if cond(c)]
+            if gone:
+                self.keep(self.line(cells)) if r in self.dirty else None
+                for c in gone:
+                    del cells[c]
+                self.dirty.add(r)
+
+    def feed(self, text: str) -> None:
+        i, n = 0, len(text)
+        while i < n:
+            ch = text[i]
+            if ch == "\x1b":
+                m = _ESC.match(text, i)
+                if not m:
+                    i += 1
+                    continue
+                i = m.end()
+                if m.group(4) == "7":                            # カーソルを覚える・戻す
+                    self.saved = (self.row, self.col)
+                elif m.group(4) == "8":
+                    self.row, self.col = self.saved
+                if m.group(3) is None:
+                    continue
+                self.csi(m.group(1), m.group(3))
+                continue
+            i += 1
+            if ch == "\r":
+                self.col = 0
+            elif ch == "\n":
+                self.down(1)
+            elif ch == "\b":
+                self.col = max(0, self.col - 1)
+            elif ch == "\t":
+                self.col = min((self.col // 8 + 1) * 8, MAX_COL)
+            elif ch >= " " and ch != "\x7f":
+                self.put(ch)
+
+    def csi(self, ps_: str, fin: str) -> None:
+        nums = [int(x) if x.isdigit() else 0 for x in ps_.lstrip("?").split(";")] if ps_ else []
+        a = min(nums[0] if nums and nums[0] else 1, 1 << 20)
+        if fin in "Hf":
+            self.row = (nums[0] or 1) - 1 if nums else 0
+            self.col = (nums[1] or 1) - 1 if len(nums) > 1 else 0
+        elif fin == "A":
+            self.row -= a
+        elif fin == "B":
+            self.row += a
+        elif fin == "C":
+            self.col += a
+        elif fin == "D":
+            self.col -= a
+        elif fin == "G":
+            self.col = a - 1
+        elif fin == "d":
+            self.row = a - 1
+        elif fin == "K":
+            k = nums[0] if nums else 0
+            col = self.col
+            self.erase(range(self.row, self.row + 1),
+                       lambda c: (k == 0 and c >= col) or (k == 1 and c <= col) or k == 2)
+        elif fin == "J":
+            k = nums[0] if nums else 0
+            if k in (2, 3):
+                self.snap()
+                self.rows = [{} for _ in range(HEIGHT)]
+            elif k == 0:
+                col = self.col
+                self.erase(range(self.row, self.row + 1), lambda c: c >= col)
+                self.erase(range(self.row + 1, HEIGHT))
+        elif fin == "h" and ps_ == "?25":                          # 描き終わり（カーソルを出す）：変わった行を取る
+            self.snap()
+        self.row = min(max(self.row, 0), HEIGHT - 1)
+        self.col = min(max(self.col, 0), MAX_COL)
+
+    def screen(self) -> list[str]:
+        return [x for x in (self.line(c) for c in self.rows) if x.strip()]
 
 
 def screen_text(data: bytes) -> tuple[list[str], list[str]]:
     """画面の記録（tmux pipe-pane の生の出力）を、小さな端末の写しで解く。返す物：(画面に出た行を、出た順に重ねずに並べた物、
     最後の画面の行)。Claude Code の画面は語の間を空白でなく桁の移動（ESC [ n G・C）で描き、描き直しのたびに同じ行が出るので、
-    制御の符号を消すだけでは語がつながり、行が重なる（実物の記録で確かめた）。幅の広い字（全角）は 2 桁。"""
-    text = data.decode("utf-8", "replace")
-    grid: dict[int, dict[int, str]] = {}
-    row = col = 0
-    saved = (0, 0)
-    seen: dict[str, None] = {}
-    last: list[str] = []
-
-    def snap() -> None:
-        nonlocal last
-        lines = []
-        for r_ in sorted(grid):
-            cells = grid[r_]
-            if not cells:
-                continue
-            line = "".join(cells.get(c, " ") for c in range(max(cells) + 1)).replace("\0", "").rstrip()
-            if line.strip():
-                lines.append(line)
-                if len(seen) < MAX_LINES:
-                    seen.setdefault(line, None)
-        if lines:
-            last = lines
-
-    def put(ch: str) -> None:
-        nonlocal col
-        if col >= MAX_COL:
-            return
-        w = 2 if unicodedata.east_asian_width(ch) in "WF" else 0 if unicodedata.combining(ch) else 1
-        if w == 0:
-            return
-        cells = grid.setdefault(row, {})
-        cells[col] = ch
-        if w == 2:
-            cells[col + 1] = "\0"                                # 全角の右半分（行を作る時に消す）
-        col += w
-
-    i, n = 0, len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "\x1b":
-            m = _ESC.match(text, i)
-            if not m:
-                i += 1
-                continue
-            i = m.end()
-            if m.group(4) == "7":                                # カーソルを覚える・戻す
-                saved = (row, col)
-            elif m.group(4) == "8":
-                row, col = saved
-            if m.group(3) is None:
-                continue
-            ps_, fin = m.group(1), m.group(3)
-            nums = [int(x) if x.isdigit() else 0 for x in ps_.lstrip("?").split(";")] if ps_ else []
-            a = nums[0] if nums and nums[0] else 1
-            if fin in "Hf":
-                row = (nums[0] or 1) - 1 if nums else 0
-                col = (nums[1] or 1) - 1 if len(nums) > 1 else 0
-            elif fin == "A":
-                row = max(0, row - a)
-            elif fin == "B":
-                row += a
-            elif fin == "C":
-                col += a
-            elif fin == "D":
-                col = max(0, col - a)
-            elif fin == "G":
-                col = a - 1
-            elif fin == "d":
-                row = a - 1
-            elif fin == "K":
-                cells = grid.get(row, {})
-                k = nums[0] if nums else 0
-                for c in [c for c in cells if (k == 0 and c >= col) or (k == 1 and c <= col) or k == 2]:
-                    del cells[c]
-            elif fin == "J":
-                k = nums[0] if nums else 0
-                if k in (2, 3):
-                    snap()
-                    grid.clear()
-                elif k == 0:
-                    for r_ in [r_ for r_ in grid if r_ > row]:
-                        del grid[r_]
-                    for c in [c for c in grid.get(row, {}) if c >= col]:
-                        del grid[row][c]
-            elif fin == "h" and ps_ == "?25":                       # 描き終わり（カーソルを出す）：その時の画面を取る
-                snap()
-            row, col = min(row, MAX_ROW), min(col, MAX_COL)
-            continue
-        i += 1
-        if ch == "\r":
-            col = 0
-        elif ch == "\n":
-            row = min(row + 1, MAX_ROW)
-        elif ch == "\b":
-            col = max(0, col - 1)
-        elif ch == "\t":
-            col = min((col // 8 + 1) * 8, MAX_COL)
-        elif ch >= " " and ch != "\x7f":
-            put(ch)
-    snap()
-    return list(seen), last
+    制御の符号を消すだけでは語がつながり、行が重なる（実物の記録で確かめた）。幅の広い字（全角）は 2 桁。
+    記録の大きさに比例する時間で解く（変わった行だけを取る）。HEAD + TAIL より大きい記録は、先頭 HEAD（画面の文）と末尾 TAIL
+    （最後の画面）だけを解き、省いた事を文の頭に書く。"""
+    sc = _Screen()
+    if len(data) > HEAD + TAIL:
+        sc.feed(data[:HEAD].decode("utf-8", "replace"))
+        sc.snap()
+        seen = [f"（画面の記録 {len(data)} バイトのうち、先頭 {HEAD} バイトだけを解いた。中と末尾は省いた）"] + list(sc.seen)
+        tail = _Screen()
+        tail.feed(data[-TAIL:].decode("utf-8", "replace"))
+        return seen, [f"（末尾 {TAIL} バイトから写した画面）"] + tail.screen()
+    sc.feed(data.decode("utf-8", "replace"))
+    sc.snap()
+    return list(sc.seen), sc.screen()
 
 
 def write_new(path: str, text: str) -> bool:
