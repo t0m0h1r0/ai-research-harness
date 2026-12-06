@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """研究用の計算の起動だけを通す、許可の規則のための起動の道具（ユーザーの判断その 61 の 3、#145 B 7451155311）。
+**限界（先に）：全ての担当が同じ GitHub の利用者で書くので、F の許可のコメントが F の会話の物かは機械では分からない
+（同じアカウントの文面だけの承認）。B・F の判断に残る（B 7451543142）。**
 
 研究のホストの利用者の設定に置く許可の 1 行は、この道具の頭の一致だけ（`Bash(python3 -I <置き場>/arh-launch.py:*)`）。
 道具は、次の全てを確かめた時だけ、作業の場所の `tools/ops/job_state.py launch <仕事の置き場> -- <命令>` を流し、照らした事を
-仕事の置き場の `launch_approved.json` に書く（job_state に `--commit` を渡すと、job_state が作業の場所で git を走らせるので渡さない）。
+仕事の置き場の `job.json` の `launch_approved` の鍵に書く（job_state に `--commit` を渡すと、job_state が作業の場所で git を走らせるので渡さない）。
 1 つでも外れたら、何も作らず、何も流さず、理由を書いて終了の値 2 で終わる。
 
   python3 -I arh-launch.py --approval <F の許可のコメントの番号> --cwd <作業の場所> --job <仕事の置き場>
@@ -136,6 +138,7 @@ def check_tree(a, cwd, api):
     if not isinstance(t, dict) or t.get("truncated") or not isinstance(t.get("tree"), list):
         return ["(t) コミットの木が GitHub から読めない（無いか、大きすぎる）"]
     blobs = {e["path"]: e for e in t["tree"] if e.get("type") == "blob"}
+    trees = {e["path"] for e in t["tree"] if e.get("type") == "tree"}
     errs = []
     for s in a["script"]:
         if not s.endswith(".py") or s.startswith("/") or ".." in s.split("/"):
@@ -152,6 +155,10 @@ def check_tree(a, cwd, api):
             files = [f for f in files if f != ".git"]
         links = [d for d in dirs if os.path.islink(os.path.join(top, d))]   # C 7451466903：ディレクトリへの記号リンク
         dirs[:] = [d for d in dirs if d not in links]                       # は降りず、ファイルとして照らす
+        for d in dirs:                                                      # E 7451543130：木に無いディレクトリ（空も）
+            rel_d = d if rel_top == "." else os.path.join(rel_top, d)
+            if rel_d not in trees:
+                errs.append("(t) コミットに無いディレクトリがある：%s" % rel_d)
         for f in files + links:
             rel = f if rel_top == "." else os.path.join(rel_top, f)
             full = os.path.join(top, f)
@@ -230,10 +237,18 @@ def main(argv=None, api=gh_api, roots=None, pythons=None, run=subprocess.run):
     base = {k: v for k, v in os.environ.items() if not k.startswith("PYTHON")}
     base["PYTHONDONTWRITEBYTECODE"] = "1"
     code = run(full, cwd=cwd, env=dict(base, **env)).returncode
-    if code == 0:
-        with open(os.path.join(job, "launch_approved.json"), "w", encoding="utf-8") as f:
-            json.dump({"approval": a["approval"], "commit": a["commit"], "scripts": a["script"], "cwd": cwd,
-                       "tree": "GitHub のコミットの木と一致", "tool_job_state_sha256": JOB_STATE_SHA256}, f, ensure_ascii=False)
+    if code == 0:                         # B 7451543142 (i)：照らした許可のコメントの番号を job.json に残す（F が K3 で照らす）
+        meta_path = os.path.join(job, "job.json")
+        try:
+            with open(meta_path, encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            meta = {}
+        meta["launch_approved"] = {"approval_comment": int(a["approval"]), "commit": a["commit"], "scripts": a["script"],
+                                   "tree": "GitHub のコミットの木と一致", "job_state_sha256": JOB_STATE_SHA256}
+        with open(meta_path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+        os.replace(meta_path + ".tmp", meta_path)
     return code
 
 

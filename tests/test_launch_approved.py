@@ -40,7 +40,7 @@ class LaunchApproved(unittest.TestCase):
         self.pythons = (self.venv, "/usr/bin/python3")
         self.tree = {"sha": C, "truncated": False,
                      "tree": [{"path": p, "type": "blob", "sha": la.blob_sha(d)} for p, d in FILES.items()]
-                     + [{"path": "prototypes", "type": "tree", "sha": "x"}]}
+                     + [{"path": d, "type": "tree", "sha": "x"} for d in ("prototypes", "prototypes/g1", "tools", "tools/ops")]}
         self.comment = {"body": OK_BODY, "author_association": "MEMBER", "issue_url": "https://api.github.com/repos/t0m0h1r0/basilisk-cupy/issues/145"}
         self.calls = []
         self._sha = la.JOB_STATE_SHA256
@@ -57,7 +57,10 @@ class LaunchApproved(unittest.TestCase):
     def run_(self, argv):
         def fake(cmd, cwd=None, env=None):
             self.calls.append((cmd, cwd, env))
-            os.makedirs(cmd[cmd.index("launch") + 1], exist_ok=True)
+            jd = cmd[cmd.index("launch") + 1]
+            os.makedirs(jd, exist_ok=True)
+            with open(os.path.join(jd, "job.json"), "w") as f:          # job_state が書く記録（形だけ）
+                json.dump({"cmd": cmd[cmd.index("--") + 1:], "pid": 1}, f)
             return la.subprocess.CompletedProcess(cmd, 0)
         return la.main(argv, api=self.api, roots=self.roots, pythons=self.pythons, run=fake)
 
@@ -89,8 +92,10 @@ class LaunchApproved(unittest.TestCase):
         self.assertEqual(cwd, self.wt)
         self.assertEqual((env["OMP_NUM_THREADS"], env["WORKERS"], env["PYTHONDONTWRITEBYTECODE"]), ("1", "4", "1"))
         self.assertNotIn("PYTHONPATH", env)                       # 呼び手の PYTHON* は外す
-        rec = json.load(open(os.path.join(self.job, "launch_approved.json")))
-        self.assertEqual((rec["approval"], rec["commit"]), ("123", C))
+        with open(os.path.join(self.job, "job.json")) as f:
+            rec = json.load(f)
+        self.assertEqual((rec["launch_approved"]["approval_comment"], rec["launch_approved"]["commit"], rec["pid"]),
+                         (123, C, 1))                                  # job_state の記録を保ち、許可の番号を足す
         self.assertEqual(self.run_(self.base(cmd=["/usr/bin/python3", "prototypes/g1/run.py"],
                                              job=os.path.join(self.roots[0], "jobs", "j2"))), 0)
 
@@ -165,6 +170,11 @@ class LaunchApproved(unittest.TestCase):
             p = put(rel)
             self.refused(self.base(), why)
             os.remove(p)
+            if "__pycache__" in rel:                                       # 空のディレクトリも残さない
+                os.rmdir(os.path.dirname(p))
+        os.makedirs(os.path.join(self.wt, "empty_dir"))                    # E 7451543130：木に無い空のディレクトリ
+        self.refused(self.base(), "(t) コミットに無いディレクトリがある：empty_dir")
+        os.rmdir(os.path.join(self.wt, "empty_dir"))
         put("prototypes/g1/run.py", b"print(2)\n")
         self.refused(self.base(), "(t) コミットと中身が違う：prototypes/g1/run.py")
         put("prototypes/g1/run.py", FILES["prototypes/g1/run.py"])
