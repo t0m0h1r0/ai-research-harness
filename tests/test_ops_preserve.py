@@ -470,6 +470,26 @@ class PreserveTests(unittest.TestCase):
                              capture_output=True, text=True, env=GIT_ENV, check=True).stdout
         self.assertIn("新しい", got)
 
+    def test_triggers_carried_from_the_newest_intact_snapshot(self):
+        """C の #171・#172 の軽微：最新の写しが壊れていれば、無傷な一番新しい写しから一覧を引き継ぐ。"""
+        tf = os.path.join(self.b.root, "triggers.json")
+        Box.w(tf, json.dumps([{"name": "F", "prompt": "古い写しの一覧"}], ensure_ascii=False))
+        self.assertEqual(self._at(0, "--triggers", tf)[0], 0)
+        Box.w(os.path.join(self.b.work, "CLAUDE.md"), "# 変えた\n")
+        self.assertEqual(self._at(60)[0], 0)                                             # 090100Z：引き継いで写した
+        self._edit_remote(lambda d: os.remove(os.path.join(d, "snapshots", "20261206T090100Z", "CLAUDE.md")))
+        code, out = self._at(120)
+        self.assertEqual(code, 0, out)
+        self.assertIn("最新の写し snapshots/20261206T090100Z が MANIFEST と合わない", out)
+        self.assertIn("前の写し 20261206T090000Z から引き継いだ。最新の写しは壊れていたので、無傷な一番新しい写しから", out)
+        base = "snapshots/20261206T090200Z/"
+        man = json.loads(subprocess.run(["git", "--git-dir", self.b.bare, "show", f"main:{base}MANIFEST.json"],
+                                        capture_output=True, text=True, env=GIT_ENV, check=True).stdout)
+        self.assertEqual(man["triggers_from"], "20261206T090000Z")
+        got = subprocess.run(["git", "--git-dir", self.b.bare, "show", f"main:{base}triggers.json"],
+                             capture_output=True, text=True, env=GIT_ENV, check=True).stdout
+        self.assertIn("古い写しの一覧", got)
+
     def test_carried_triggers_are_gated(self):
         seed = os.path.join(self.b.root, "plant")
         subprocess.run(["git", "clone", "-q", self.b.bare, seed], check=True, env=GIT_ENV)
