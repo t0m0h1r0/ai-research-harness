@@ -428,10 +428,26 @@ def load(profile_path: str, local_path: str | None = None) -> dict:
     if "secrets" in local and any(isinstance(v, dict) and "value" in v for v in local["secrets"].values()):
         raise ConfigError([f"{local_path}: secrets に値を書かない（置き場所の名前だけ）"])
     merged = merge(prof, local)
-    errs = validate(merged, public=False)
+    errs = _outside_subset_dropped(merged, validate(merged, public=False))
     if errs:
         raise ConfigError([f"{local_path} を重ねた設定: {e}" for e in errs])
     return apply_role_subset(merged, local_path)
+
+
+def _outside_subset_dropped(d: dict, errs: list[str]) -> list[str]:
+    """deploy.roles で絞る時、絞った外の役割（roles.<r>.…）の検査の誤りは除く（その役割は展開・判定から外れる）。
+    例：試験用のホストで resources.gpus = 0 にすると、外の役割 a の gpu = true が食い違う（#20 段 0a）。
+    絞った内の役割の誤りと、役割の外の欄の誤りは残す。deploy.roles が list でなければ何も除かない。"""
+    sub = (d.get("deploy") or {}).get("roles")
+    if not isinstance(sub, list) or not sub or not all(isinstance(r, str) for r in sub):
+        return errs
+    out = []
+    for e in errs:
+        m = re.match(r"roles\.([A-Za-z0-9_-]+)\.", e)
+        if m and m.group(1) not in sub:
+            continue
+        out.append(e)
+    return out
 
 
 def apply_role_subset(d: dict, where: str = "設定") -> dict:

@@ -6,6 +6,11 @@
 [deploy]
 roles = ["c"]
 
+# 試験用のホストに置く（#20 B 7451928850）。試験用のホストから GPU は見えない（段 0a の前提の検査：nvidia-smi が無い）。
+# c は gpu = false なので、GPU の枚数を 0 に上書きする（arh/doctor.py の check_gpu は 0 なら PASS）
+[resources]
+gpus = 0
+
 [dependencies]
 claude_code = "2.1.332"
 [dependencies.pin_exceptions]

@@ -164,6 +164,7 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(list(cfg["roles"]), ["c"])
         c = cfg["roles"]["c"]
         self.assertEqual((c["runtime"], c["gpu"]), ("design", False))
+        self.assertEqual(cfg["resources"]["gpus"], 0)                     # 試験用のホスト（GPU が見えない。#20 段 0a）
         self.assertEqual(c["queue"], [{"repo": "harness", "labels_all": ["owner:c"]},
                                       {"repo": "harness", "labels_all": ["needs:c"]}])
         # 許可は完全一致で固定する（C の #156 7450229389 軽微 3：禁止の一覧では、列挙しない頭や引数の抜け穴を見ない）
@@ -181,6 +182,29 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("dependencies.reference_solver", cfg["dependencies"]["pin_exceptions"])
         self.assertNotIn("anomaly_role", cfg["dispatch"])
         self.assertEqual(cfg["audits"], {})
+
+    def test_role_subset_drops_only_outside_role_errors(self):
+        """#20 段 0a：deploy.roles で絞る時、外の役割の検査の誤り（gpu = true と resources.gpus = 0 の食い違い）は除く。
+        内の役割の誤りと、絞らない時の誤りは残す。"""
+        local = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "k4-1.toml")
+        self.assertEqual(config.load(PROFILE, local)["resources"]["gpus"], 0)
+        with tempfile.TemporaryDirectory() as d:
+            def load(text):
+                p = os.path.join(d, "l.toml")
+                with open(p, "w", encoding="utf-8") as f:
+                    f.write(text)
+                return config.load(PROFILE, p)
+            with self.assertRaises(config.ConfigError) as cm:       # 絞らない：外の役割は無いので誤りは残る
+                load("[resources]\ngpus = 0\n")
+            self.assertIn("roles.a.gpu", str(cm.exception))
+            with self.assertRaises(config.ConfigError) as cm:       # 絞った内に gpu = true の役割 a：残る
+                load('[deploy]\nroles = ["a"]\n[resources]\ngpus = 0\n')
+            self.assertIn("roles.a.gpu", str(cm.exception))
+            with self.assertRaises(config.ConfigError) as cm:       # 役割の外の欄の誤りは、絞っても残る
+                load('[deploy]\nroles = ["c"]\n[resources]\ngpus = "x"\n[roles.c]\ngpu = false\n')
+            self.assertIn("resources", str(cm.exception))
+            self.assertEqual(config._outside_subset_dropped({"deploy": {"roles": "c"}}, ["roles.a.gpu: x"]),
+                             ["roles.a.gpu: x"])                    # deploy.roles が list でなければ何も除かない
 
     def test_bool_is_not_int(self):
         d = base(); d["roles"]["a"]["priority"] = True
