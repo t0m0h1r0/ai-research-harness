@@ -11,7 +11,10 @@ null（不明のため起こさない）の 3 つ。null も起こさない。
 項目の扱い（上から順）
   Q1 `type:epic` → 除く（親タスク）
   Q2 構造の不整合（担当のラベルが無い・複数、状態のラベルが無い・複数・未知）→ どの役割の根拠にもしない。
-     anomalies に出し、dispatch.anomaly_role（F）に知らせる（R-ORC-12）
+     anomalies に出し、dispatch.anomaly_role（F）に知らせる（R-ORC-12）。
+     **例外（K3、F 7452920152 の (1)）**：役割の `needs:<役割>` の札で当たった項目は、担当・状態のラベルの不整合で
+     その役割から除かない（判定を頼まれた側の仕事。担当が別でも数える）。状態のラベルが無ければ review の順位で数える。
+     未知の状態だけの物は除く（確かめられない）。anomalies には今までどおり出す
   Q3 `status:blocked`・`status:backlog` → 除く（待ち）
   Q4 `status:doing`(1)・`status:decision`(2)・`status:review`(3)・`status:ready`(4) → 仕事。
      並びは（状態の順、優先度 p0→p1→p2→なし、リポジトリ、番号）。規約の 6 節（doing → review → ready、優先度の高い順）
@@ -251,12 +254,19 @@ def judge(cfg: dict, reads: dict[str, RepoRead], sessions: dict[str, dict] | Non
             for it in rd.items:
                 if not any(_matches(it, q) for q in role["queue"]):
                     continue
-                if (it.repo, it.number) in structural:
+                via_needs = f"needs:{role_key}" in it.labels   # 判定の札（K3 の (1)）
+                if (it.repo, it.number) in structural and not via_needs:
                     excluded_anom += 1
                     continue
                 rank, why, _ = classify_item(it)
+                if rank is None and via_needs and EPIC not in it.labels \
+                        and not any(l.startswith("status:") for l in it.labels):
+                    rank, why = STATUS_RANK["status:review"], f"needs:{role_key}（状態のラベルが無い）"
                 if rank is None:
-                    excluded += 1
+                    if (it.repo, it.number) in structural and not (why.startswith("待ち") or why == "親タスク"):
+                        excluded_anom += 1
+                    else:
+                        excluded += 1
                     continue
                 pr = priority_of(it)
                 key = (rank, PRIORITY_RANK.get(f"priority:{pr}", 9), it.repo, it.number)

@@ -79,6 +79,7 @@ triggers = ["phase_transition", "adoption", "candidate_limit", "p0_stalled", "da
 
 # ---- 役割 ----
 # queue：起こす条件のキュー（どれか 1 つに当たれば仕事がある）。状態による除外（blocked・backlog・epic）は判定の道具の規則（#5）。
+# どの役割も needs:<役割>（判定・確かめを頼まれた札）を、担当が別の物も含めて仕事に数える（K3、F 7452920152 の (1)）。
 [roles.a]
 title = "A 推進"
 model = "claude-opus-5-5"
@@ -88,7 +89,11 @@ workdir = "a"
 memory = "per-role"
 runtime = "impl"
 write = ["basilisk_cupy/", "cases/", "tests/", "docs/notes/", "README.md"]
-queue = [{ repo = "research", labels_all = ["owner:a"] }]
+queue = [
+  { repo = "research", labels_all = ["owner:a"] },
+  { repo = "research", labels_all = ["needs:a"] },
+  { repo = "harness", labels_all = ["needs:a"] },
+]
 wake = ["queue", "job_done", "resume_after_limit", "manual"]
 priority = 2
 gpu = true
@@ -105,6 +110,8 @@ write = ["docs/operations.md", "docs/notes/111_new_policy_r0_r4.md"]
 queue = [
   { repo = "research", labels_all = ["owner:b", "status:decision"] },
   { repo = "harness", labels_all = ["owner:b", "status:decision"] },
+  { repo = "research", labels_all = ["needs:b"] },
+  { repo = "harness", labels_all = ["needs:b"] },
 ]
 wake = ["queue", "manual"]             # heartbeat なし（仕事の有無の確認だけで起こさない）
 priority = 1
@@ -137,7 +144,11 @@ workdir = "d"
 memory = "per-role"
 runtime = "design"
 write = ["design/"]
-queue = [{ repo = "research", labels_all = ["owner:d"] }]
+queue = [
+  { repo = "research", labels_all = ["owner:d"] },
+  { repo = "research", labels_all = ["needs:d"] },
+  { repo = "harness", labels_all = ["needs:d"] },
+]
 wake = ["queue", "manual"]             # heartbeat なし
 priority = 2
 
@@ -172,6 +183,8 @@ write = ["tools/ops/"]
 queue = [
   { repo = "research", labels_all = ["owner:f"] },
   { repo = "harness", labels_all = ["owner:f"] },
+  { repo = "research", labels_all = ["needs:f"] },
+  { repo = "harness", labels_all = ["needs:f"] },
 ]
 wake = ["queue", "resume_after_limit", "manual", "heartbeat"]
 heartbeat = "1h"                       # 規約の 6 節の定期の確認
@@ -186,6 +199,10 @@ workdir = "g"
 memory = "per-role"
 runtime = "none"
 write = []                             # 基盤のリポジトリだけに書く
-queue = [{ repo = "harness", labels_all = ["owner:g"] }]
+queue = [
+  { repo = "harness", labels_all = ["owner:g"] },
+  { repo = "research", labels_all = ["needs:g"] },
+  { repo = "harness", labels_all = ["needs:g"] },
+]
 wake = ["queue", "resume_after_limit", "manual"]
 priority = 3
