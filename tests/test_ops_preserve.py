@@ -470,6 +470,46 @@ class PreserveTests(unittest.TestCase):
                              capture_output=True, text=True, env=GIT_ENV, check=True).stdout
         self.assertIn("新しい", got)
 
+    def _remote_text(self, path):
+        return subprocess.run(["git", "--git-dir", self.b.bare, "show", f"main:{path}"],
+                              capture_output=True, text=True, env=GIT_ENV, check=True).stdout
+
+    def test_triggers_carried_from_the_newest_intact_snapshot(self):
+        """C の #171・#172 の軽微：最新の写しが壊れていれば、無傷な一番新しい写しから一覧を引き継ぐ。"""
+        tf = os.path.join(self.b.root, "triggers.json")
+        Box.w(tf, json.dumps([{"name": "F", "prompt": "一の一覧"}], ensure_ascii=False))
+        self.assertEqual(self._at(0, "--triggers", tf)[0], 0)                            # 090000Z：一
+        Box.w(tf, json.dumps([{"name": "F", "prompt": "二の一覧"}], ensure_ascii=False))
+        Box.w(os.path.join(self.b.work, "CLAUDE.md"), "# 二\n")
+        self.assertEqual(self._at(60, "--triggers", tf)[0], 0)                           # 090100Z：二
+        Box.w(os.path.join(self.b.work, "CLAUDE.md"), "# 三\n")
+        self.assertEqual(self._at(120)[0], 0)                                             # 090200Z：二を引き継ぐ
+        self._edit_remote(lambda d: os.remove(os.path.join(d, "snapshots", "20261206T090200Z", "CLAUDE.md")))
+        code, out = self._at(180)                                                         # 最新が壊れた：二（一ではない）
+        self.assertEqual(code, 0, out)
+        self.assertIn("最新の写し snapshots/20261206T090200Z が MANIFEST と合わない", out)
+        self.assertIn("前の写し 20261206T090100Z から引き継いだ。最新の写しは壊れていたので、無傷な一番新しい写しから", out)
+        man = json.loads(self._remote_text("snapshots/20261206T090300Z/MANIFEST.json"))
+        self.assertEqual(man["triggers_from"], "20261206T090100Z")
+        self.assertIn("二の一覧", self._remote_text("snapshots/20261206T090300Z/triggers.json"))
+        for stamp in ("20261206T090300Z", "20261206T090100Z"):                            # 090300Z・090100Z も壊す：一
+            self._edit_remote(lambda d, st=stamp: os.remove(os.path.join(d, "snapshots", st, "CLAUDE.md")))
+        code, out = self._at(240)
+        self.assertEqual(code, 0, out)
+        self.assertIn("前の写し 20261206T090000Z から引き継いだ", out)
+        self.assertIn("一の一覧", self._remote_text("snapshots/20261206T090400Z/triggers.json"))
+
+    def test_no_intact_snapshot_no_carry(self):
+        """無傷な写しが 1 つも無ければ、壊れた写しからは引き継がない（一覧なしで写す）。"""
+        tf = os.path.join(self.b.root, "triggers.json")
+        Box.w(tf, json.dumps([{"name": "F", "prompt": "壊れた写しの一覧"}], ensure_ascii=False))
+        self.assertEqual(self._at(0, "--triggers", tf)[0], 0)
+        self._edit_remote(lambda d: os.remove(os.path.join(d, "snapshots", "20261206T090000Z", "CLAUDE.md")))
+        code, out = self._at(60)
+        self.assertEqual(code, 0, out)
+        self.assertIn("定期の起動 0", out)
+        self.assertNotIn("snapshots/20261206T090100Z/triggers.json", self.b.remote_files())
+
     def test_carried_triggers_are_gated(self):
         seed = os.path.join(self.b.root, "plant")
         subprocess.run(["git", "clone", "-q", self.b.bare, seed], check=True, env=GIT_ENV)
