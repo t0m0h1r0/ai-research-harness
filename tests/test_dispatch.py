@@ -115,6 +115,87 @@ class Env(unittest.TestCase):
             return json.load(f)
 
 
+class ShadowNoteAndRunsTests(Env):
+    """K4-1（harness #20）：役割の追加の指示（prompt_note）と、起動ごとの結果の写し（runs/）。"""
+    def test_prompt_note_is_appended_only_when_set(self):
+        self.assertNotIn("追加の指示", dp.role_prompt(self.c, "c", "r"))
+        self.c["roles"]["c"]["prompt_note"] = "GitHub に書かない。結果の文の先頭を【C 役割・影】にする。"
+        p = dp.role_prompt(self.c, "c", "r")
+        self.assertTrue(p.endswith("この役割の今の段の追加の指示（規約より先に守る）：GitHub に書かない。結果の文の先頭を【C 役割・影】にする。"))
+        self.assertNotIn("追加の指示", dp.role_prompt(self.c, "a", "r"))
+        self.c["roles"]["c"]["prompt_note"] = "影の指示。"
+        self.run_dispatch(reads(it(2, "owner:c", "status:review")))
+        argv = self.calls()[0]
+        self.assertIn("影の指示。", argv[argv.index("-p") + 1])       # 判定の起動の文に届く
+
+    def run_with(self, lines, inv="inv1", now=NOW):
+        dp.record_start(self.paths, "c", inv, now)
+        return dp.record_end(self.c, self.paths, "c", inv, lines, 0, False, now + 5)
+
+    def test_each_run_is_kept_with_result_turns_usage_denials(self):
+        m = self.c["roles"]["c"]["model"]
+        lines = [json.dumps({"type": "system", "subtype": "init", "model": m, "tools": ["Read"], "mcp_servers": []}),
+                 json.dumps({"type": "assistant", "message": {"model": m, "content": []}}),
+                 json.dumps({"type": "result", "is_error": False, "result": "【C 役割・影】メモ", "num_turns": 3,
+                             "usage": {"input_tokens": 10}, "modelUsage": {m: {}},
+                             "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "gh api -X PUT x"}}]})]
+        self.run_with(lines)
+        d = self.paths.runs("c")
+        names = os.listdir(d)
+        self.assertEqual(len(names), 1)
+        with open(os.path.join(d, names[0])) as f:
+            doc = json.load(f)
+        self.assertEqual((doc["result"], doc["num_turns"], doc["usage"], doc["end_reason"]),
+                         ("【C 役割・影】メモ", 3, {"input_tokens": 10}, "completed"))
+        self.assertEqual(doc["permission_denials"], [{"tool": "Bash", "command": "gh api -X PUT x"}])
+        self.assertEqual(oct(os.stat(os.path.join(d, names[0])).st_mode & 0o777), "0o640")
+
+    def test_runs_limits_permissions_and_names(self):
+        # E の #154 の重要 1（R1〜R4）：場所の権限 0750、結果の文 20000 字・拒否の命令 500 字で切る、名前は無害化
+        m = self.c["roles"]["c"]["model"]
+        lines = [json.dumps({"type": "system", "subtype": "init", "model": m, "tools": ["Read"], "mcp_servers": []}),
+                 json.dumps({"type": "assistant", "message": {"model": m, "content": []}}),
+                 json.dumps({"type": "result", "is_error": False, "result": "あ" * 30000, "modelUsage": {m: {}},
+                             "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "x" * 900}}]})]
+        self.run_with(lines, inv="../../evil/x")
+        d = self.paths.runs("c")
+        self.assertEqual(oct(os.stat(d).st_mode & 0o777), "0o750")                        # R1
+        names = os.listdir(d)
+        self.assertEqual(len(names), 1)
+        self.assertRegex(names[0], r"^[0-9TZ]+-[0-9A-Za-z]{1,16}\.json$")                 # R4：外に書かない
+        self.assertFalse(os.path.exists(os.path.join(self.paths.state, "evil")))
+        with open(os.path.join(d, names[0])) as f:
+            doc = json.load(f)
+        self.assertEqual(len(doc["result"]), 20000)                                         # R2
+        self.assertEqual(len(doc["permission_denials"][0]["command"]), 500)                 # R3
+
+    def test_odd_shapes_do_not_skip_the_session_save(self):
+        # C の #154 の重要 1：写しの中で想定外の形（permission_denials が数、usage が文字など）でも、record_end は
+        # 最後まで進み、会話の続きの ID を保存する
+        m = self.c["roles"]["c"]["model"]
+        lines = [json.dumps({"type": "system", "subtype": "init", "model": m, "tools": ["Read"], "mcp_servers": [],
+                             "session_id": "s-odd"}),
+                 json.dumps({"type": "assistant", "message": {"model": m, "content": []}}),
+                 json.dumps({"type": "result", "is_error": False, "result": 5, "num_turns": "x", "usage": "u",
+                             "modelUsage": {m: {}}, "permission_denials": 7, "session_id": "s-odd"})]
+        with mock.patch.object(dp, "_save_run", side_effect=TypeError("x")):
+            out = self.run_with(lines)
+        self.assertEqual(out["end_reason"], "completed")
+        self.assertEqual(dp.read_session(self.paths, "c"), "s-odd")
+        self.run_with(lines, inv="inv9", now=NOW + 50)             # 本物の _save_run でも落ちない
+        self.assertEqual(dp.read_session(self.paths, "c"), "s-odd")
+
+    def test_runs_are_pruned_and_broken_output_still_recorded(self):
+        with mock.patch.object(dp, "RUN_KEEP", 2):
+            for k in range(3):
+                self.run_with(["not json"], inv=f"inv{k}", now=NOW + 100 * k)
+                os.unlink(self.paths.hold("c"))       # 読めない出力は保留になる：次の回のために運用者の戻し方で消す
+        names = sorted(os.listdir(self.paths.runs("c")))
+        self.assertEqual(len(names), 2)
+        self.assertTrue(names[-1].endswith("inv2.json"))
+        with open(os.path.join(self.paths.runs("c"), names[-1])) as f:
+            doc = json.load(f)
+        self.assertEqual((doc["result"], doc["end_reason"]), (None, "failed"))
 class RoleSubsetTests(Env):
     """K4（harness #20）：deploy.roles で絞ると、判定は絞った役割だけを読み・起こす（ほかの役割の仕事があっても）。"""
     def test_only_subset_roles_are_judged_and_launched(self):

@@ -107,6 +107,13 @@ class ValidateTests(unittest.TestCase):
         d = with_pm("gh issue view 1", "gh repo view x"); d["verification"]["permissions"]["roles"] = ["zz"]
         self.assertErr(d, "verification.permissions.roles")
 
+    def test_prompt_note_shape(self):
+        d = base(); d["roles"]["c"]["prompt_note"] = "影の段：GitHub に書かない。"
+        self.assertEqual(config.validate(d), [])
+        for bad in ("", "   ", "x" * 1001):
+            d = base(); d["roles"]["c"]["prompt_note"] = bad
+            self.assertErr(d, "roles.c.prompt_note")
+
     def _load_with_local(self, text):
         d = tempfile.mkdtemp(); self.addCleanup(shutil.rmtree, d)
         p = os.path.join(d, "local.toml")
