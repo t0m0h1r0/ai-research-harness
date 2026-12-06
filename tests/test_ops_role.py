@@ -458,6 +458,55 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
         self.assertEqual(len(seen), len(set(seen)))
         self.assertLess(len(seen), 60)
 
+    def test_huge_moves_do_not_eat_memory(self):
+        """C の #178 の重要：ESC [ <大きい数> C・G・H の後の 1 字で、幅の大きい行を作らない（列・行に上限）。"""
+        t0 = time.time()
+        for seq in (b"\x1b[2000000000Cx", b"\x1b[2000000000Gx", b"\x1b[2000000000;2000000000Hx", b"\x1b[2000000000Bx",
+                    b"\t" * 100000 + b"x", b"\n" * 300000 + b"x"):
+            seen, last = RL.screen_text(seq + b"\r\nok")
+            self.assertTrue(all(len(x) <= RL.MAX_COL + 1 for x in seen), seq[:20])
+        self.assertLess(time.time() - t0, 10)
+        seen, _ = RL.screen_text(b"\x1b[4090Gabcdefgh")
+        self.assertEqual(len(seen[0]), RL.MAX_COL)                          # 上限の桁を越えた字は捨てる
+
+    def test_stop_survives_a_bad_screen_and_extraction_failure(self):
+        """止めた後の補助（記録から作る）が失敗しても、止めた事は終了 0 で伝える。大きな移動の記録でも数秒で終わる。"""
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        rec = self.lock("a")["records"]
+        with open(rec["screen"], "ab") as f:
+            f.write(b"\x1b[2000000000;2000000000Hx\r\n\x1b[2000000000Cy\x1b[?25h")
+        t0 = time.time()
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 0, out)
+        self.assertLess(time.time() - t0, 15)
+        self.assertIn("== 画面の記録から作った：first・handover", out)
+        self.assertEqual(self.main("start", "b")[0], 0)
+        self.wait_argv("b")
+        real = RL.screen_text
+        RL.screen_text = lambda data: (_ for _ in ()).throw(MemoryError())
+        self.addCleanup(setattr, RL, "screen_text", real)
+        code, out = self.main("stop", "b")
+        self.assertEqual(code, 0, out)
+        self.assertIn("== 役割 b を止めた", out)
+        self.assertIn("== 画面の記録から作れなかった（MemoryError）。役割は止めた", out)
+
+    def test_records_outside_handover_are_not_used(self):
+        """C の #178 の軽微：印の記録の場所が handover/ の下でなければ、作らない。"""
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        p = os.path.join(self.work, ".arh-roles", "a.json")
+        with open(p) as f:
+            lk = json.load(f)
+        elsewhere = os.path.join(self.root, "elsewhere.md")
+        lk["records"]["first"] = elsewhere
+        with open(p, "w") as f:
+            json.dump(lk, f)
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("の下でない：画面の記録から作らない", out)
+        self.assertFalse(os.path.exists(elsewhere))
+
     def test_screen_text_small_cases(self):
         self.assertEqual(RL.screen_text("あい\x1b[6Gう".encode())[0], ["あい う"])        # 全角は 2 桁
         self.assertEqual(RL.screen_text(b"abc\x1b7\r\x1b[1BX\x1b8d")[0], ["abcd", "X"])   # 覚える・戻す

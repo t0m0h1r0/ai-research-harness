@@ -122,6 +122,7 @@ def start_text(role: str, work: str, task: str | None, trial: bool) -> str:
 
 _ESC = re.compile(r"\x1b(?:\[([0-?]*)([ -/]*)([@-~])|[\]P^_][^\x07\x1b]*(?:\x07|\x1b\\)?|[()#%][0-9A-Za-z@]|([0-9=><@-Z\\`-~]))")
 MAX_LINES = 5000
+MAX_COL, MAX_ROW = 4096, 100000                                  # C の #178 の重要：大きな移動の数で資源を食わない
 
 
 def screen_text(data: bytes) -> tuple[list[str], list[str]]:
@@ -152,6 +153,8 @@ def screen_text(data: bytes) -> tuple[list[str], list[str]]:
 
     def put(ch: str) -> None:
         nonlocal col
+        if col >= MAX_COL:
+            return
         w = 2 if unicodedata.east_asian_width(ch) in "WF" else 0 if unicodedata.combining(ch) else 1
         if w == 0:
             return
@@ -211,16 +214,17 @@ def screen_text(data: bytes) -> tuple[list[str], list[str]]:
                         del grid[row][c]
             elif fin == "h" and ps_ == "?25":                       # 描き終わり（カーソルを出す）：その時の画面を取る
                 snap()
+            row, col = min(row, MAX_ROW), min(col, MAX_COL)
             continue
         i += 1
         if ch == "\r":
             col = 0
         elif ch == "\n":
-            row += 1
+            row = min(row + 1, MAX_ROW)
         elif ch == "\b":
             col = max(0, col - 1)
         elif ch == "\t":
-            col = (col // 8 + 1) * 8
+            col = min((col // 8 + 1) * 8, MAX_COL)
         elif ch >= " " and ch != "\x7f":
             put(ch)
     snap()
@@ -480,11 +484,18 @@ def stop(work: str, role: str, kill: bool, ps: list[dict[str, Any]], out,
     os.remove(lock_path(work, role))
     print(f"== 役割 {role} を止めた（番号 {pid}、{'SIGKILL' if kill else 'SIGTERM'}）。印を消した", file=out)
     rec = lk.get("records") or {}
+    hd = os.path.join(place, "handover")
+    if rec and not all(isinstance(rec.get(k), str) and os.path.dirname(rec[k]) == hd for k in ("screen", "first", "handover")):
+        print(f"== 印の記録の場所が {hd} の下でない：画面の記録から作らない", file=out)   # C の #178 の軽微
+        rec = {}
     if rec:
-        made = extract(rec, [f"止めた：{now().strftime('%Y-%m-%dT%H:%M:%SZ')}", f"番号：{pid}",
-                             f"信号：{'SIGKILL' if kill else 'SIGTERM'}", f"起こした：{lk.get('started')}",
-                             f"名指しの仕事：{lk.get('task') or 'なし'}", f"確かめの形：{'はい' if lk.get('trial') else 'いいえ'}"])
-        print(f"== 画面の記録から作った：{'・'.join(made) if made else 'なし（画面の記録が無いか、既に在る）'}", file=out)
+        try:
+            made = extract(rec, [f"止めた：{now().strftime('%Y-%m-%dT%H:%M:%SZ')}", f"番号：{pid}",
+                                 f"信号：{'SIGKILL' if kill else 'SIGTERM'}", f"起こした：{lk.get('started')}",
+                                 f"名指しの仕事：{lk.get('task') or 'なし'}", f"確かめの形：{'はい' if lk.get('trial') else 'いいえ'}"])
+            print(f"== 画面の記録から作った：{'・'.join(made) if made else 'なし（画面の記録が無いか、既に在る）'}", file=out)
+        except Exception as e:                                    # noqa: BLE001 -- 止めた後の補助が、止めた事を壊さない
+            print(f"== 画面の記録から作れなかった（{type(e).__name__}）。役割は止めた", file=out)
         have = [k for k in ("screen", "first", "handover") if os.path.isfile(rec.get(k, "")) and os.path.getsize(rec[k])]
         print(f"== 記録：{os.path.dirname(rec['screen'])}（中身の在る物：{'・'.join(have) if have else 'なし'}）", file=out)
     if others:
