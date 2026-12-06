@@ -104,7 +104,11 @@ def plan(snap: str, work: str, home: str) -> list[tuple[str, str]]:
         if name.startswith("/") or ".." in name.split("/"):
             raise Stop(f"MANIFEST に許さない名がある（{name[:80]}）")
         src = os.path.join(snap, name)
-        with open(src, "rb") as f:
+        try:
+            fd = os.open(src, os.O_RDONLY | os.O_NOFOLLOW)     # 写しの中のリンクはたどらない（E 7456326040 の軽微 4）
+        except OSError:
+            raise Stop(f"写しの中に読めない物かリンクがある（{name}）") from None
+        with os.fdopen(fd, "rb") as f:
             if hashlib.sha256(f.read()).hexdigest() != m["sha256"]:
                 raise Stop(f"写しの中身が MANIFEST と合わない（{name}）")
         if name == "CLAUDE.md":
@@ -130,8 +134,15 @@ def place(pairs: list[tuple[str, str]]) -> None:
         raise Stop(f"置く先に既に在る物がある（{len(there)} 件。例：{there[0]}）。上書きしない")
     for src, dst in pairs:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        with open(src, "rb") as f, open(dst, "xb") as g:
+        claude = f"{os.sep}.claude{os.sep}" in dst
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600 if claude else 0o644)
+        with open(src, "rb") as f, os.fdopen(fd, "wb") as g:
             g.write(f.read())
+    for src, dst in pairs:                                       # ~/.claude の下の場所は 0700（E 7456326040 の軽微 2）
+        if f"{os.sep}.claude{os.sep}" in dst:
+            d = dst.split(f"{os.sep}.claude{os.sep}")[0] + f"{os.sep}.claude"
+            for root, dirs, _ in os.walk(d):
+                os.chmod(root, 0o700)
 
 
 def local_values(work: str, opt: str, home: str) -> list[str]:
@@ -206,6 +217,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         print("=== RESTORE STOP：--roles は a〜g の文字 ===", file=out)
         return 1
     tmp = tempfile.mkdtemp(prefix="arh-restore-")
+    placed = False
     try:
         snap = fetch_snapshot(run, tmp, a.from_archive)
         pairs = plan(snap, a.work, a.home)
@@ -220,13 +232,20 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             print("=== RESTORE DRY-RUN（何も置いていない） ===", file=out)
             return 0
         place(pairs)
-        print(f"== 戻した：{len(pairs)}", file=out)
+        placed = True
+        print(f"== 戻した：{len(pairs)}（~/.claude の下は 0600・場所は 0700）", file=out)
         for n in tools(run, a.opt, False, a.work, a.home) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, False):
             print("  " + n, file=out)
+        print(f"== ローカルの禁止の値：このホストの事実から {len(local_values(a.work, a.opt, a.home))} 個（作業の場所・道具・"
+              "Claude の設定の場所の絶対パス）。ほかに伏せる値があれば足す", file=out)
         print("=== RESTORE DONE ===", file=out)
         return 0
     except (Stop, OSError, ValueError, KeyError, tarfile.TarError) as e:
         print(f"=== RESTORE STOP：{e} ===", file=out)
+        if placed:                                               # 途中で止まった：残った物と消し方（E 7456326040 の軽微 5）
+            print(f"== 写しは置いた後に止まった。もう一度流す前に、置いた物を退けるか消す：{a.work}/CLAUDE.md・"
+                  f"{a.work}/session-*・{a.work}/basilisk-cupy・{a.home}/.claude/settings.json・{a.home}/.claude/projects・"
+                  f"{a.opt}/arh-tool・{a.opt}/arh-hooks・{a.opt}/arh-tool-local（中身を確かめてから）", file=out)
         return 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

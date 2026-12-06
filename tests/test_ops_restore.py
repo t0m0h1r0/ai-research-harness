@@ -63,7 +63,7 @@ class World:
                 dst = args[-1]
                 os.makedirs(dst)
                 if args[-2].endswith(RS._pv.DEST + ".git"):                      # 置き先：写しを 2 つ
-                    shutil.copytree(self.snap, os.path.join(dst, "snapshots", STAMP))
+                    shutil.copytree(self.snap, os.path.join(dst, "snapshots", STAMP), symlinks=True)   # git はリンクをリンクのまま
                     os.makedirs(os.path.join(dst, "snapshots", "20261205T000000Z"))
                 elif args[-2] == RS.HARNESS:
                     for h in RS.HOOKS:
@@ -223,6 +223,65 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual((code, "非公開でない" in out), (1, True))
 
 
+class RestoreLightTests(unittest.TestCase):
+    """E 7456326040 の軽微：権限・写しの中のリンク・途中で止まった時の手引き・hook の名・一時の場所。"""
+
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(self.w.close)
+
+    def test_permissions_under_dot_claude(self):
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "a", "--no-venv")
+        self.assertEqual(code, 0, out)
+        c = os.path.join(self.w.home, ".claude")
+        self.assertEqual(os.stat(c).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(os.path.join(c, "settings.json")).st_mode & 0o777, 0o600)
+        mem = os.path.join(c, "projects", RS._pv.slug(self.w.work), "memory")
+        self.assertEqual((os.stat(mem).st_mode & 0o777, os.stat(os.path.join(mem, "a.md")).st_mode & 0o777), (0o700, 0o600))
+
+    def test_link_in_repo_snapshot_stops(self):
+        os.unlink(os.path.join(self.w.snap, "CLAUDE.md"))
+        other = os.path.join(self.w.root, "other.md")
+        with open(other, "wb") as f:
+            f.write(b"# common\n")                                                  # SHA は合う
+        os.symlink(other, os.path.join(self.w.snap, "CLAUDE.md"))
+        code, out = self.w.main("--roles", "a", "--no-venv")                        # 置き先から取る経路
+        self.assertEqual((code, "リンクがある" in out), (1, True))
+        self.assertFalse(os.path.exists(os.path.join(self.w.work, "CLAUDE.md")))
+
+    def test_failure_after_placing_prints_cleanup_guide(self):
+        real = self.w.run
+
+        def run(argv, **kw):
+            if argv[0] == "git" and "clone" in argv and argv[-2] == RS.RESEARCH:
+                return subprocess.CompletedProcess(argv, 128, "", "network")
+            return real(argv, **kw)
+        self.w.run = run
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "a", "--no-venv")
+        self.assertEqual(code, 1)
+        self.assertIn("写しは置いた後に止まった", out)
+        self.assertTrue(os.path.isfile(os.path.join(self.w.work, "CLAUDE.md")))
+
+    def test_hook_names_are_pinned(self):
+        self.assertEqual(RS.HOOKS, ("session_start.py", "no_wait.py"))
+
+    def test_temp_dir_is_removed(self):
+        from unittest import mock
+        made = []
+        real = tempfile.mkdtemp
+
+        def mk(*a, **k):
+            k["dir"] = self.w.root
+            d = real(*a, **k)
+            made.append(d)
+            return d
+        with mock.patch.object(RS.tempfile, "mkdtemp", mk):
+            code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "a", "--no-venv")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(made), 1)
+        self.assertFalse(os.path.exists(made[0]))
+
+
 class BootstrapTests(unittest.TestCase):
     def test_bootstrap_parses_and_guards(self):
         p = os.path.join(HERE, "..", "tools", "ops", "bootstrap.sh")
@@ -233,6 +292,7 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn('CLAUDE_VERSION=2.1.332', src)
         for guard in ("/opt/arh-tool-local", "/etc/arh-test-host", "$WORK/CLAUDE.md"):
             self.assertIn(guard, src)
+        self.assertLess(src.index('rm -rf "$T"'), src.index("exec claude"))         # exec の前に一時の場所を消す
         r = subprocess.run(["bash", p], capture_output=True, text=True, env={"PATH": os.environ["PATH"], "REV": "abc"})
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("step=rev", r.stdout)

@@ -63,4 +63,6 @@ python3 -I "$T/h/tools/ops/restore.py" --work "$WORK" --home "$RHOME" --opt "$OP
 echo "== 6 役割 $ROLE の会話を開く。ログインを済ませ、役割が GitHub から自分のキューを読み、未完了の仕事を 1 つ再開するのを見る"
 echo "== 止め方：会話の中で /exit。全ての役割の起こし方は v0.1 の文書の起動の表"
 cd "$WORK/session-$ROLE"
+trap - EXIT
+rm -rf "$T"                                                     # exec の後は trap が走らないので先に消す（E 7456326040 の軽微 1）
 exec claude "あなたは役割 $(echo "$ROLE" | tr a-g A-G)。$WORK/CLAUDE.md と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の自分の行を読み、自分のキュー（GitHub の owner:$ROLE・needs:$ROLE、PR を含む）から始めてください。これは新しい環境への復元の後の最初の会話です。"
