@@ -60,7 +60,10 @@ class Box:
             v = self.vis.pop(0) if len(self.vis) > 1 else self.vis[0]
             return subprocess.CompletedProcess(argv, 0, json.dumps(v), "")
         assert argv[0] == "git" and "--force" not in argv and "-f" not in argv
+        assert argv[1:5] == PV.GIT_AUTH and kw.get("env", {}).get("GIT_TERMINAL_PROMPT") == "0"   # C の軽微 2
         argv = [self.bare if a == f"https://github.com/{PV.DEST}.git" else a for a in argv]
+        argv = [a for i, a in enumerate(argv) if not (1 <= i <= 4)]                           # 手元の bare には認証が要らない
+        kw.pop("env", None)
         return subprocess.run(argv, env=GIT_ENV, **kw)
 
     def main(self, *args):
@@ -133,7 +136,8 @@ class PreserveTests(unittest.TestCase):
         shapes = {"github-token": "gh" + "p_" + "A" * 36, "anthropic-key": "sk-" + "ant-" + "B" * 30,
                   "private-key": "-----BEGIN OPENSSH " + "PRIVATE KEY-----", "bearer": "Bearer " + "C" * 30,
                   "aws-key": "AKIA" + "D" * 16, "slack-token": "xox" + "b-" + "1" * 20,
-                  "password-assign": "pass" + "word = hunter2hunter2"}
+                  "password-assign": "pass" + "word = hunter2hunter2",
+                  "token-assign": "API_" + "KEY=" + "F" * 24, "jwt": "eyJ" + "a" * 12 + ".eyJ" + "b" * 12 + ".sig"}
         for name, value in shapes.items():
             self.b.w(os.path.join(self.b.mem, "leak.md"), f"本文 {value} おわり\n")
             self.b.calls = []

@@ -49,6 +49,9 @@ SECRET_SHAPES = {
     "aws-key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     "slack-token": re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
     "password-assign": re.compile(r"(?i)\b(password|passwd|secret)\s*[:=]\s*['\"]?[^\s'\"]{6,}"),
+    # C 7454676115 の軽微 1
+    "token-assign": re.compile(r"(?i)\b(token|api[_-]?key|auth|cookie|credential)s?\s*[:=]\s*['\"]?[A-Za-z0-9._~+/=-]{16,}"),
+    "jwt": re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."),
 }
 
 
@@ -122,10 +125,15 @@ def visibility(run: Callable[..., Any]) -> dict:
     return v
 
 
+GIT_AUTH = ["-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential"]   # 研究の push と同じ渡し方
+
+
 def git(run: Callable[..., Any], *args: str, cwd: str | None = None) -> str:
-    base = ["git", "-c", "commit.gpgsign=false", "-c", "user.name=arh-preserve",
+    """git を、この呼び出しだけの認証（gh の認証。値は台本に出ない）と、端末の入力待ちをしない形で呼ぶ（C 7454676115 の軽微 2）。"""
+    base = ["git", *GIT_AUTH, "-c", "commit.gpgsign=false", "-c", "user.name=arh-preserve",
             "-c", "user.email=arh-preserve@users.noreply.github.com"]
-    p = run(base + list(args), capture_output=True, text=True, timeout=300, cwd=cwd)
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    p = run(base + list(args), capture_output=True, text=True, timeout=300, cwd=cwd, env=env)
     if p.returncode != 0:
         raise Stop(f"git {args[0]} に失敗（終了 {p.returncode}）")
     return p.stdout
