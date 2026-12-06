@@ -124,17 +124,35 @@ def read_lock(work: str, role: str) -> dict[str, Any] | None:
 
 
 def alive(lock: dict[str, Any]) -> bool:
-    return start_time(int(lock["pid"])) == lock.get("starttime")
+    return lock.get("pid") is not None and start_time(int(lock["pid"])) == lock.get("starttime")
 
 
-def write_lock(work: str, role: str, data: dict[str, Any]) -> None:
+def _lockdir(work: str) -> str:
     d = os.path.join(work, LOCKDIR)
     os.makedirs(d, mode=0o700, exist_ok=True)
     if os.path.islink(d):
         raise Stop("印の場所がリンク")
-    fd = os.open(lock_path(work, role), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    return d
+
+
+def take_lock(work: str, role: str, data: dict[str, Any]) -> None:
+    """窓を作る前に、番号なしの印を O_EXCL で先に取る（E の #172 の軽微 1：同時の 2 つの start の片方だけが進む）。"""
+    _lockdir(work)
+    try:
+        fd = os.open(lock_path(work, role), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        raise Stop(f"役割 {role} の印が既に在る（同時に別の start が走ったか）") from None
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False)
+
+
+def fill_lock(work: str, role: str, data: dict[str, Any]) -> None:
+    """取った印に、起こした処理の番号を書く（同じ場所に書いてから置き換える）。"""
+    tmp = os.path.join(_lockdir(work), f".{role}.json.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+    os.replace(tmp, lock_path(work, role))
 
 
 def status(work: str, tm: Tmux, ps: list[dict[str, Any]], out) -> int:
@@ -146,7 +164,9 @@ def status(work: str, tm: Tmux, ps: list[dict[str, Any]], out) -> int:
     for r in ROLES:
         lk = read_lock(work, r)
         here = [p["pid"] for p in ps if p["cwd"] == os.path.join(work, f"session-{r}")]
-        print(f"| {r} | {lk['pid'] if lk else 'なし'} | {('生きている' if alive(lk) else '生きていない（古い印）') if lk else '―'} | "
+        state = ("―" if not lk else "起こしている途中か、途中で止まった（番号なし）" if lk.get("pid") is None else
+                 "生きている" if alive(lk) else "生きていない（古い印）")
+        print(f"| {r} | {lk['pid'] if lk and lk.get('pid') is not None else 'なし'} | {state} | "
               f"{'在る（番号 %d）' % wins['role-' + r] if 'role-' + r in wins else 'なし'} | "
               f"{'・'.join(map(str, here)) if here else 'なし'} |", file=out)
     if br:
@@ -165,6 +185,9 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
         raise Stop("この環境では Remote Control の橋が動いている（番号 " + "・".join(map(str, br)) + "）：橋の子は役割を見分け"
                    "られないので、この命令では起こさない")
     lk = read_lock(work, role)
+    if lk and lk.get("pid") is None:
+        raise Stop(f"役割 {role} の印が番号なし（別の start が起こしている途中か、前の start が途中で止まった）："
+                   "窓と処理を確かめてから、印を退ける")
     if lk and alive(lk):
         raise Stop(f"役割 {role} は既に動いている（印の番号 {lk['pid']}）")
     if "role-" + role in tm.windows():
@@ -179,17 +202,19 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
         os.rename(lock_path(work, role), old)
         print(f"== 古い印を退けた（{os.path.basename(old)}：番号 {lk['pid']} は生きていない）", file=out)
     argv = [claude, start_text(role, work, task, trial)]
+    started = now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    take_lock(work, role, {"pid": None, "starttime": None, "task": task, "trial": trial, "started": started})
     has = tm("has-session", "-t", SESSION).returncode == 0
     p = (tm("new-window", "-d", "-t", SESSION + ":", "-n", f"role-{role}", "-c", place, "--", *argv) if has else
          tm("new-session", "-d", "-s", SESSION, "-n", f"role-{role}", "-c", place, "--", *argv))
     if p.returncode != 0:
-        raise Stop(f"tmux で窓を作れない（終了 {p.returncode}）")
+        os.remove(lock_path(work, role))                          # 窓が無い：取った印を返す
+        raise Stop(f"tmux で窓を作れない（終了 {p.returncode}。印は返した）")
     pid = tm.windows().get(f"role-{role}")
     st = start_time(pid) if pid else None
     if not st:
-        raise Stop(f"role-{role} の窓の処理が見つからない（すぐ終わったか）。tmux の窓を確かめる")
-    write_lock(work, role, {"pid": pid, "starttime": st, "task": task, "trial": trial,
-                            "started": now().strftime("%Y-%m-%dT%H:%M:%SZ")})
+        raise Stop(f"role-{role} の窓の処理が見つからない（すぐ終わったか）。番号なしの印を残した：tmux の窓を確かめてから退ける")
+    fill_lock(work, role, {"pid": pid, "starttime": st, "task": task, "trial": trial, "started": started})
     print(f"== 役割 {role} を起こした：tmux の {SESSION}:role-{role}（番号 {pid}）"
           f"{'、名指し ' + task if task else ''}{'、確かめ（書かない頼み）' if trial else ''}", file=out)
     print(f"== 見る：tmux {' '.join(tm.base[1:]) + ' ' if len(tm.base) > 1 else ''}attach -t {SESSION}（窓を替える：Ctrl-b の後に窓の番号）。"
@@ -205,6 +230,8 @@ def stop(work: str, role: str, kill: bool, ps: list[dict[str, Any]], out,
     if not lk:
         raise Stop(f"役割 {role} の印が無い（この命令で起こした物でない）" +
                    (f"。作業の場所が合う claude の処理：番号 {'・'.join(map(str, others))}（止めるなら番号で手で）" if others else ""))
+    if lk.get("pid") is None:
+        raise Stop(f"役割 {role} の印が番号なし（起こしている途中か、途中で止まった）：止める番号が無い。窓と処理を確かめる")
     pid = int(lk["pid"])
     if not alive(lk):
         raise Stop(f"印の番号 {pid} は生きていない（古い印）。止める物は無い：次の start が退ける")

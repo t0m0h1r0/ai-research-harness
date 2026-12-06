@@ -21,6 +21,16 @@ FAKE = """#!/bin/bash
 printf '%s' "$1" > "$PWD/argv.txt"
 exec -a claude sleep 600
 """
+FAKE_TERM = """#!/bin/bash
+printf '%s' "$1" > "$PWD/argv.txt"
+trap 'echo TERM > "$PWD/sig.txt"; exit 0' TERM
+while :; do sleep 0.1; done
+"""
+FAKE_DEAF = """#!/bin/bash
+printf '%s' "$1" > "$PWD/argv.txt"
+trap '' TERM
+while :; do sleep 0.1; done
+"""
 
 
 @unittest.skipIf(shutil.which("tmux") is None, "tmux が無い")
@@ -66,11 +76,18 @@ class RoleTests(unittest.TestCase):
             f.write(data)
         os.symlink(cwd or os.readlink(f"/proc/{pid}/cwd"), os.path.join(d, "cwd"))
 
-    def main(self, *args):
+    def main(self, *args, claude=None, wait=time.sleep):
         out = io.StringIO()
-        code = RL.main(["--work", self.work, "--tmux-socket", self.sock, "--claude", self.claude, *args], out=out,
-                       proc=self.fproc, now=lambda: NOW)
+        code = RL.main(["--work", self.work, "--tmux-socket", self.sock, "--claude", claude or self.claude, *args],
+                       out=out, proc=self.fproc, now=lambda: NOW, wait=wait)
         return code, out.getvalue()
+
+    def fake(self, name, text):
+        p = os.path.join(self.root, "bin", name)
+        with open(p, "w") as f:
+            f.write(text)
+        os.chmod(p, 0o755)
+        return p
 
     def lock(self, r):
         with open(os.path.join(self.work, ".arh-roles", f"{r}.json")) as f:
@@ -122,6 +139,12 @@ class RoleTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn(f"claude の処理が既に在る（番号 {p.pid}", out)
         self.assertFalse(os.path.exists(os.path.join(self.work, "session-b", "argv.txt")))
+
+    def test_bridge_remote_control_spelling(self):
+        self.see(999998, argv=["/x/claude", "remote-control"], cwd=self.work)    # E の軽微 2：別名
+        code, out = self.main("start", "a")
+        self.assertEqual(code, 1)
+        self.assertIn("橋が動いている（番号 999998）", out)
 
     def test_bridge_refuses_start_before_anything(self):
         self.see(999999, argv=["claude", "rc"], cwd=self.work)
@@ -180,6 +203,68 @@ class RoleTests(unittest.TestCase):
         self.assertIn(str(p.pid), out)
         self.assertIsNone(p.poll())
 
+    def test_stop_sends_sigterm_by_default(self):
+        """E の #172 の重要 3：--kill なしは SIGTERM（穏やかに終わる道）。"""
+        self.assertEqual(self.main("start", "a", claude=self.fake("term", FAKE_TERM))[0], 0)
+        self.wait_argv("a")
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.work, "session-a", "sig.txt")) as f:
+            self.assertEqual(f.read().strip(), "TERM")
+
+    def test_unstopped_process_keeps_the_lock_then_kill(self):
+        """E の #172 の重要 2・3：SIGTERM で止まらない処理は印を残して終了 1（重ねて起こせない）。--kill で止まる。"""
+        self.assertEqual(self.main("start", "a", claude=self.fake("deaf", FAKE_DEAF))[0], 0)
+        self.wait_argv("a")
+        pid = self.lock("a")["pid"]
+        code, out = self.main("stop", "a", wait=lambda s: None)
+        self.assertEqual(code, 1)
+        self.assertIn(f"番号 {pid} にSIGTERMを送ったが、10 秒で止まらない（印は残した）", out)
+        self.assertIsNotNone(RL.start_time(pid))
+        self.assertEqual(self.lock("a")["pid"], pid)
+        self.assertIn("既に動いている", self.main("start", "a")[1])
+        code, out = self.main("stop", "a", "--kill")
+        self.assertEqual(code, 0, out)
+        self.assertIn("SIGKILL", out)
+        self.assertIsNone(RL.start_time(pid))
+
+    def test_stop_does_not_take_a_reused_pid(self):
+        """E の #172 の重要 1：印の番号が、同じ作業の場所の別の処理に使い回された（起動の時刻が違う）時は止めない。"""
+        p = self.hand("a")
+        d = os.path.join(self.work, ".arh-roles")
+        os.makedirs(d, mode=0o700)
+        with open(os.path.join(d, "a.json"), "w") as f:
+            json.dump({"pid": p.pid, "starttime": "0"}, f)
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 1)
+        self.assertIn("生きていない（古い印）", out)
+        self.assertIsNone(p.poll())
+
+    def test_lock_without_pid_blocks_and_is_taken_once(self):
+        """E の #172 の軽微 1：印は窓を作る前に O_EXCL で取る。番号なしの印（途中）は、起こさない・止めない・状態に出す。"""
+        RL.take_lock(self.work, "b", {"pid": None})
+        with self.assertRaises(RL.Stop):
+            RL.take_lock(self.work, "b", {"pid": None})
+        code, out = self.main("start", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("印が番号なし", out)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "session-b", "argv.txt")))
+        self.assertIn("印が番号なし", self.main("stop", "b")[1])
+        self.assertIn("| b | なし | 起こしている途中か、途中で止まった（番号なし） |", self.main("status")[1])
+
+    def test_tmux_failure_returns_the_lock(self):
+        def run(argv, **kw):                                               # 窓を作る所だけ失敗させる
+            if "new-session" in argv or "new-window" in argv:
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            return subprocess.run(argv, **kw)
+        out = io.StringIO()
+        code = RL.main(["--work", self.work, "--tmux-socket", self.sock, "--claude", self.claude, "start", "a"], run=run,
+                       out=out, proc=self.fproc, now=lambda: NOW)
+        out = out.getvalue()
+        self.assertEqual(code, 1)
+        self.assertIn("tmux で窓を作れない", out)
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "a.json")))
+
     def test_bad_arguments(self):
         for args, word in ((["start", "h"], "a〜g"), (["start", "ab"], "a〜g"), (["stop", "x"], "a〜g"),
                            (["start", "a", "--task", "20"], "owner/repo#番号"),
@@ -188,6 +273,9 @@ class RoleTests(unittest.TestCase):
             self.assertEqual(code, 1, args)
             self.assertIn(word, out, args)
         self.assertFalse(os.path.exists(os.path.join(self.work, "session-a", "argv.txt")))
+        code, out = self.main("start", "a", claude="bin/claude")                # E の軽微 3：claude は絶対の場所
+        self.assertEqual(code, 1)
+        self.assertIn("claude が見つからない", out)
         os.rmdir(os.path.join(self.work, "session-c"))
         self.assertIn("作業の場所", self.main("start", "c")[1])
 
