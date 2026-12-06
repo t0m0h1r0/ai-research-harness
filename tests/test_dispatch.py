@@ -196,6 +196,16 @@ class ShadowNoteAndRunsTests(Env):
         with open(os.path.join(self.paths.runs("c"), names[-1])) as f:
             doc = json.load(f)
         self.assertEqual((doc["result"], doc["end_reason"]), (None, "failed"))
+class RoleSubsetTests(Env):
+    """K4（harness #20）：deploy.roles で絞ると、判定は絞った役割だけを読み・起こす（ほかの役割の仕事があっても）。"""
+    def test_only_subset_roles_are_judged_and_launched(self):
+        from arh import config
+        self.c["deploy"]["roles"] = ["c"]
+        self.c = config.apply_role_subset(self.c)
+        rep = self.run_dispatch(reads(it(1, "owner:a", "status:ready"), it(2, "owner:c", "status:review")))
+        self.assertEqual([j["role"] for j in rep["judge"]], ["c"])
+        self.assertEqual([x["role"] for x in rep["launched"]], ["c"])
+        self.assertTrue(all(c[c.index("--model") + 1] == self.c["roles"]["c"]["model"] for c in self.calls()))
 
 
 class AnomalyRewakeTests(Env):

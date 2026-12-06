@@ -179,6 +179,9 @@ SCHEMA = {
         "config": F(str, True),
         "git_author_name": F(str, False),             # 役割のクローンのコミットの作者（ローカルの上書きだけ。R-SEC-8）
         "git_author_email": F(str, False),            # noreply の形だけ（<数字>+<名前>@users.noreply.github.com）
+        # 展開・判定の対象にする役割（K4 の段階的な適用：最初は 1 役。harness #20）。省略は全ての役割。読み込みの時に
+        # roles をこれに絞る（ほかの役割の利用者・unit・設定を作らず、判定も起こさない。今のセッションのまま）
+        "roles": F(list, False, _list_of(str)),
     }),
     "dispatch": (True, {
         "interval": F(str, True, _str(DURATION, "期間")),
@@ -419,7 +422,7 @@ def load(profile_path: str, local_path: str | None = None) -> dict:
     if errs:
         raise ConfigError([f"{profile_path}: {e}" for e in errs])
     if local_path is None:
-        return prof
+        return apply_role_subset(prof, profile_path)
     with open(local_path, "rb") as f:
         local = tomllib.load(f)
     if "secrets" in local and any(isinstance(v, dict) and "value" in v for v in local["secrets"].values()):
@@ -428,7 +431,39 @@ def load(profile_path: str, local_path: str | None = None) -> dict:
     errs = validate(merged, public=False)
     if errs:
         raise ConfigError([f"{local_path} を重ねた設定: {e}" for e in errs])
-    return merged
+    return apply_role_subset(merged, local_path)
+
+
+def apply_role_subset(d: dict, where: str = "設定") -> dict:
+    """deploy.roles があれば、roles をそれに絞る（K4：1 役ずつの適用）。絞った外の anomaly_role は外す（不整合の知らせの
+    担当がいない＝起こさない）。確かめの節が絞った外の役割を指していれば誤り（黙って外さない）。"""
+    if "roles" not in d["deploy"]:
+        return d
+    sub = d["deploy"]["roles"]
+    if not sub:     # 書かれていて空：絞る設定が壊れた時に全ての役割（広い側）に倒れない（C・E の #153 の重要 1）
+        raise ConfigError([f"{where} を重ねた設定: deploy.roles: 空（全ての役割なら、鍵を書かない）"])
+    errs = [f"deploy.roles: {r} が roles に無い" for r in sub if r not in d["roles"]]
+    if len(set(sub)) != len(sub):
+        errs.append("deploy.roles: 同じ役割が 2 度ある")
+    if errs:
+        raise ConfigError([f"{where} を重ねた設定: {e}" for e in errs])
+    out = dict(d)
+    out["roles"] = {r: d["roles"][r] for r in sub}
+    if d["dispatch"].get("anomaly_role") not in out["roles"]:
+        out["dispatch"] = {k: v for k, v in d["dispatch"].items() if k != "anomaly_role"}
+    v = d.get("verification") or {}
+    for name in ("models", "permissions"):
+        for r in (v.get(name) or {}).get("roles", []):
+            if r not in out["roles"]:
+                errs.append(f"verification.{name}.roles: {r} が deploy.roles の外")
+    for name in ("research_tests", "reproduction"):
+        if name in v and v[name]["role"] not in out["roles"]:
+            errs.append(f"verification.{name}.role: {v[name]['role']} が deploy.roles の外")
+    if "audits" in d:    # 監査の担当も絞った内だけ（C の #153 の軽微）。外の担当の監査は外す（起こす役割がいない：anomaly_role と同じ）
+        out["audits"] = {k: a for k, a in d["audits"].items() if a.get("role") in out["roles"]}
+    if errs:
+        raise ConfigError([f"{where} を重ねた設定: {e}" for e in errs])
+    return out
 
 
 def unpinned(d: dict) -> list[str]:
