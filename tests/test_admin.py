@@ -21,6 +21,7 @@ PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
 class User:
     def __init__(self, name, uid):
         self.pw_name, self.pw_uid, self.pw_gid = name, uid, uid
+        self.pw_dir = f"/home/{name}"
 
 
 class TimerSys:
@@ -109,6 +110,11 @@ class FakeSys(ad.Sys):
             name = argv[-1]
             self.users[name] = User(name, self.next_uid)
             self.groups[name] = {name}
+            if "-m" in argv:                                   # ホームを作る（利用者の所有・0700）
+                h = self.path(self.users[name].pw_dir)
+                os.makedirs(h, exist_ok=True)
+                os.chown(h, self.next_uid, self.next_uid)
+                os.chmod(h, 0o700)
             self.next_uid += 1
         elif argv[:5] == ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y"]:
             out = ""
@@ -251,6 +257,115 @@ class AdminTests(unittest.TestCase):
         self.assertEqual(self.sys.calls, [["systemctl", "daemon-reload"], ["pkaction", "--action-id", ad.MANAGE_UNITS],
                                           ["systemctl", "is-enabled", "arh-dispatch.timer"],
                                           ["systemctl", "is-active", "arh-dispatch.timer"]])
+
+    def _claude(self, r):
+        return self.p(os.path.join("/home", f"arh-{r}", ".claude"))
+
+    def test_role_claude_dir_is_created_0700_and_owned_by_the_role(self):
+        # K4-1 R2（#20 7453269390）：展開の中の Claude Code が ~/.claude を既定の 755 で作り、確かめの (c) が FAIL した
+        for r in self.c["roles"]:                      # 試験の準備（前置きの展開）が作った物を消し、本物の計算機の形にする
+            os.rmdir(self._claude(r))
+        rep = self.admin()
+        self.assertTrue(rep["ok"], rep)
+        for r in self.c["roles"]:
+            s = os.lstat(self._claude(r))
+            self.assertEqual((stat.S_ISDIR(s.st_mode), s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode)),
+                             (True, self.sys.users[f"arh-{r}"].pw_uid, self.sys.users[f"arh-{r}"].pw_gid, 0o700), r)
+        self.assertFalse(os.path.exists(self.p(os.path.join("/home", "arh-orch", ".claude"))))       # 判定の利用者には作らない
+        acts = [a for s in rep["stages"] if s["stage"] == "os-users" for a in s["actions"]]
+        self.assertIn("arh-c の ~/.claude を 0700 で作る", acts)
+
+    def test_role_claude_dir_with_wrong_mode_or_owner_is_fixed(self):
+        self.assertTrue(self.admin()["ok"])
+        os.chmod(self._claude("c"), 0o755)
+        os.chown(self._claude("a"), os.getuid(), os.getgid())
+        dry = self.admin(dry=True)
+        acts = [a for s in dry["stages"] if s["stage"] == "os-users" for a in s["actions"]]
+        self.assertIn(f"arh-c の ~/.claude を arh-c の 0700 にする（今は uid {self.sys.users['arh-c'].pw_uid}・0o755）", acts)
+        self.assertIn(f"arh-a の ~/.claude を arh-a の 0700 にする（今は uid {os.getuid()}・0o700）", acts)
+        self.assertEqual(stat.S_IMODE(os.lstat(self._claude("c")).st_mode), 0o755)     # dry-run は変えない
+        self.assertTrue(self.admin()["ok"])
+        for r in ("a", "c"):
+            s = os.lstat(self._claude(r))
+            self.assertEqual((s.st_uid, stat.S_IMODE(s.st_mode)), (self.sys.users[f"arh-{r}"].pw_uid, 0o700), r)
+        again = self.admin(dry=True)
+        self.assertEqual([a for s in again["stages"] if s["stage"] == "os-users" for a in s["actions"]], [])
+
+    def test_role_claude_dir_with_only_owner_or_only_group_wrong_is_fixed(self):
+        # E 7453483829 の穴 1：権限は 0700 のまま、所有だけ（root）・群だけ（別の群）が違う物も直す
+        self.assertTrue(self.admin()["ok"])
+        ua, uc = self.sys.users["arh-a"], self.sys.users["arh-c"]
+        os.chown(self._claude("a"), os.getuid(), ua.pw_gid)               # 所有だけが違う
+        os.chown(self._claude("c"), uc.pw_uid, os.getgid())               # 群だけが違う
+        for r in ("a", "c"):
+            self.assertEqual(stat.S_IMODE(os.lstat(self._claude(r)).st_mode), 0o700)
+        acts = [a for s in self.admin(dry=True)["stages"] if s["stage"] == "os-users" for a in s["actions"]]
+        self.assertIn(f"arh-a の ~/.claude を arh-a の 0700 にする（今は uid {os.getuid()}・0o700）", acts)
+        self.assertIn(f"arh-c の ~/.claude を arh-c の 0700 にする（今は uid {uc.pw_uid}・0o700）", acts)
+        self.assertEqual(os.lstat(self._claude("a")).st_uid, os.getuid())     # dry-run は変えない
+        self.assertTrue(self.admin()["ok"])
+        for r, u in (("a", ua), ("c", uc)):
+            s = os.lstat(self._claude(r))
+            self.assertEqual((s.st_uid, s.st_gid, stat.S_IMODE(s.st_mode)), (u.pw_uid, u.pw_gid, 0o700), r)
+        self.assertEqual([a for s in self.admin(dry=True)["stages"] if s["stage"] == "os-users" for a in s["actions"]], [])
+
+    def test_dry_run_does_not_create_a_missing_role_claude_dir(self):
+        # E 7453483829 の穴 2：無い時の dry-run は作らず、計画だけを書く
+        self.assertTrue(self.admin()["ok"])
+        os.rmdir(self._claude("c"))
+        acts = [a for s in self.admin(dry=True)["stages"] if s["stage"] == "os-users" for a in s["actions"]]
+        self.assertIn("arh-c の ~/.claude を 0700 で作る", acts)
+        self.assertFalse(os.path.lexists(self._claude("c")))
+
+    def test_role_claude_link_or_file_is_refused_and_not_followed(self):
+        self.assertTrue(self.admin()["ok"])
+        target = self.p("/srv/elsewhere")
+        os.makedirs(target)
+        os.chmod(target, 0o755)
+        os.rmdir(self._claude("c"))
+        os.symlink(target, self._claude("c"))
+        rep = self.admin()
+        self.assertFalse(rep["ok"])
+        self.assertTrue(any("arh-c の ~/.claude がリンクかディレクトリでない" in p for s in rep["stages"] for p in s["problems"]))
+        self.assertEqual((os.lstat(target).st_uid, stat.S_IMODE(os.lstat(target).st_mode)), (os.getuid(), 0o755))
+        os.unlink(self._claude("c"))
+        open(self._claude("c"), "w").close()
+        rep = self.admin()
+        self.assertFalse(rep["ok"])
+        self.assertTrue(any("arh-c の ~/.claude がリンクかディレクトリでない" in p for s in rep["stages"] for p in s["problems"]))
+
+    def test_role_claude_dir_needs_the_user_and_an_absolute_home(self):
+        plan = ad.Plan()
+        with self.assertRaises(ad.AdminError) as cm:
+            ad._claude_dir(self.sys, "arh-nobody", False, plan)
+        self.assertIn("利用者 arh-nobody が無い", cm.exception.problems[0])
+        ad._claude_dir(self.sys, "arh-nobody", True, plan)                       # dry-run は計画に書くだけ
+        self.assertIn("arh-nobody の ~/.claude を 0700 で作る（利用者は上で作る）", plan.actions)
+        self.sys.users["arh-rel"] = User("arh-rel", 61999)
+        self.sys.users["arh-rel"].pw_dir = "home/arh-rel"
+        with self.assertRaises(ad.AdminError) as cm:
+            ad._claude_dir(self.sys, "arh-rel", True, ad.Plan())
+        self.assertIn("絶対パスでない", cm.exception.problems[0])
+
+    def test_fix_dir_refuses_a_regular_file(self):
+        # E 7453483829 の穴 3：lstat の後にファイルへ差し替えられても、O_DIRECTORY で開けずに止まり、ファイルを変えない
+        f = self.p("/srv/plain")
+        os.makedirs(os.path.dirname(f), exist_ok=True)
+        open(f, "w").close()
+        os.chmod(f, 0o644)
+        with self.assertRaises(ad.AdminError):
+            ad._fix_dir(f, 12345, 12345, "arh-x")
+        self.assertEqual((os.lstat(f).st_uid, stat.S_IMODE(os.lstat(f).st_mode)), (os.getuid(), 0o644))
+
+    def test_fix_dir_does_not_follow_a_link(self):
+        target = self.p("/srv/t2")
+        os.makedirs(target)
+        os.chmod(target, 0o755)
+        link = self.p("/srv/l2")
+        os.symlink(target, link)
+        with self.assertRaises(ad.AdminError):
+            ad._fix_dir(link, 12345, 12345, "arh-x")
+        self.assertEqual((os.lstat(target).st_uid, stat.S_IMODE(os.lstat(target).st_mode)), (os.getuid(), 0o755))
 
     def test_dry_run_right_after_apply_needs_no_user_or_ownership_change(self):
         # (c) 権限の分離（#128）は、当てた直後の dry-run で os-users・ownership の要る操作が 0 であることを PASS の条件にする：
