@@ -93,7 +93,7 @@ class RoleTests(unittest.TestCase):
         self.assertIn("あなたは役割 A。", text)
         self.assertIn("owner:a・needs:a", text)
         self.assertIn("最初に t0m0h1r0/ai-research-harness#20 を開き", text)
-        self.assertIn("GitHub に書かないでください", text)
+        self.assertIn("これは確かめの起動です。GitHub に書かないでください", text)
         lk = self.lock("a")
         self.assertEqual(os.readlink(f"/proc/{lk['pid']}/cwd"), os.path.join(self.work, "session-a"))
         self.assertEqual(lk["starttime"], RL.start_time(lk["pid"]))
