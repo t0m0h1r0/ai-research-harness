@@ -64,6 +64,21 @@ class LaunchGuard(unittest.TestCase):
         os.symlink(other, self.tool)                                    # 記号リンクで同じ中身を指す
         self.denied(run, "無いか、普通のファイルでない")
 
+    def test_compound_commands_starting_with_the_run_form_are_denied(self):   # C の #158 重要
+        base = "python3 -I %s --approval 1 --cwd x -- y" % self.tool
+        for tail in ("; cp /tmp/e %s" % self.tool, " && rm -rf x", " | sh", " & sleep 1", " `id`", " $(id)", " > /tmp/x",
+                     " < /etc/passwd", " 'a b'", ' "a"', "\nrm x", " {a,b}", " \\x"):
+            self.denied(base + tail, "シェルの制御の記号")
+        self.assertIsNone(self.dec(base + " --env WORKERS=4 --script prototypes/g1/run.py"))   # 普通の引数は通す
+
+    def test_path_is_matched_literally(self):                                   # E の #158：re.escape
+        dotted = self.tool.replace(".py", "Xpy")                               # 「.」が任意の 1 字に当たらない
+        self.denied("python3 -I %s --approval 1" % dotted, "起動の形")
+
+    def test_tool_place_is_under_the_home_claude_dir(self):                     # E の #158：TOOL の置き場
+        self.assertEqual(lg.TOOL, os.path.expanduser("~/.claude/arh-launch.py"))
+        self.assertTrue(os.path.isabs(lg.TOOL))
+
     def test_unreadable_tool_is_denied(self):
         """読めない時は止める（root では chmod で読めなくできないので、読み出しを差し替える）。"""
         def boom(*a, **k):

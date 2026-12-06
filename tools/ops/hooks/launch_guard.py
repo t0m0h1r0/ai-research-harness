@@ -4,8 +4,9 @@
 任意の命令を流せる。それを止める。
 
 働くのは、命令の文に `arh-launch` の語がある時だけ（他の命令には何もしない）：
-  1. 起動の形（`python3 -I <道具の絶対パス> …`）：道具のファイルが記号リンクでない普通のファイルで、SHA-256 が
-     EXPECT_TOOL_SHA256 と同じ時だけ通す（許可の判断は、その後の許可の規則に任せる）。違う・無い・読めない時は止める。
+  1. 起動の形（`python3 -I <道具の絶対パス> …`）：シェルの制御の記号（`; & | ` $ ( ) < > { } \` と引用符・改行）が
+     無く、道具のファイルが記号リンクでない普通のファイルで、SHA-256 が EXPECT_TOOL_SHA256 と同じ時だけ通す
+     （許可の判断は、その後の許可の規則に任せる）。違う・無い・読めない時は止める。
   2. それ以外で `arh-launch` に触れる命令（書き換え・写し・消し・この hook の名を含む物）：止める。
 入力が読めない時：命令の文に `arh-launch` が在るか分からないので、何もしない（他の hook・許可の規則に任せる）。
 登録は `Bash|Monitor`（ARH47 の記録：`Bash` だけの登録では Monitor の命令が Bash の形で届く。どちらでも command を見る）。
@@ -23,6 +24,7 @@ import sys
 TOOL = os.path.expanduser("~/.claude/arh-launch.py")
 EXPECT_TOOL_SHA256 = "6c2f9e80dee9ce7d931d5cbd65a2b85d025c7004003dcdb37940efd82baebbea"   # 基盤の main の launch_approved.py
 WORD = "arh-launch"
+SHELL = re.compile(r"[;&|`$()<>{}\\'\"\n\r]")     # 起動の道具の引数には要らない記号
 
 
 def _deny(why: str) -> dict:
@@ -53,6 +55,8 @@ def decide(payload: dict, path: str = TOOL, expect: str = EXPECT_TOOL_SHA256) ->
     run = re.match(r"^\s*python3 -I %s(\s|$)" % re.escape(path), cmd)
     if not run:
         return _deny("起動の形（python3 -I %s …）でなく、起動の道具か守りに触れる命令" % path)
+    if SHELL.search(cmd):                    # C の #158：起動の形で始まる複合の命令の後半を通さない
+        return _deny("起動の形の命令に、シェルの制御の記号（; & | ` $ ( ) < > { } \\ 引用符・改行）がある")
     why = tool_ok(path, expect)
     return _deny(why) if why else None
 
