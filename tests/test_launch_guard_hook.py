@@ -64,6 +64,17 @@ class LaunchGuard(unittest.TestCase):
         os.symlink(other, self.tool)                                    # 記号リンクで同じ中身を指す
         self.denied(run, "無いか、普通のファイルでない")
 
+    def test_unreadable_tool_is_denied(self):
+        """読めない時は止める（root では chmod で読めなくできないので、読み出しを差し替える）。"""
+        def boom(*a, **k):
+            raise PermissionError("no")
+        lg.open = boom
+        try:
+            self.assertEqual(lg.tool_ok(self.tool, self.sha), "道具のファイルが読めない")
+            self.denied("python3 -I %s --approval 1" % self.tool, "読めない")
+        finally:
+            del lg.open
+
     def test_other_commands_touching_the_tool_are_denied(self):
         for cmd in ("cp /tmp/evil.py %s" % self.tool, "echo x > %s" % self.tool, "rm %s" % self.tool,
                     "sed -i s/a/b/ ~/.claude/arh-launch.py", "cat ~/.claude/arh-launch-guard.py",
