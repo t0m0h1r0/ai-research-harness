@@ -384,5 +384,66 @@ class RoleTests(unittest.TestCase):
         self.assertTrue([n for n in os.listdir(d) if n.startswith(".a.json.tmp.stale-")])
 
 
+    # v0.2.0-4：最初の答えと引き継ぎの記録（(3)）
+    FAKE_ECHO = """#!/bin/bash
+printf '%s' "$1" > "$PWD/argv.txt"
+while :; do echo "偽の最初の答え"; sleep 0.2; done
+"""
+
+    def test_records_screen_and_asks_for_first_and_handover(self):
+        code, out = self.main("start", "a", "--trial", claude=self.fake("echo", self.FAKE_ECHO))
+        self.assertEqual(code, 0, out)
+        hd = os.path.join(self.work, "session-a", "handover")
+        stamp = "20261206T160000Z"
+        rec = self.lock("a")["records"]
+        self.assertEqual(rec, {k: os.path.join(hd, f"{stamp}-{k}{e}") for k, e in
+                               (("screen", ".log"), ("first", ".md"), ("handover", ".md"))})
+        self.assertEqual(os.stat(hd).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(rec["screen"]).st_mode & 0o777, 0o600)
+        self.assertIn(f"== 記録：{rec['screen']}（画面）・{rec['first']}（最初の答え）・{rec['handover']}（引き継ぎ）", out)
+        text = self.wait_argv("a")
+        self.assertIn(f"最初の答え（何から再開するか、その理由）を {rec['first']} に", text)
+        self.assertIn(f"引き継ぎ（どこまで進んだか・次の一歩）を {rec['handover']} に書いてください", text)
+        for _ in range(50):                                                  # 画面の出力が機械で残る
+            with open(rec["screen"], encoding="utf-8", errors="replace") as f:
+                if "偽の最初の答え" in f.read():
+                    break
+            time.sleep(0.1)
+        else:
+            self.fail("画面の記録に出力が入らない")
+        with open(rec["first"], "w") as f:
+            f.write("最初の答え\n")
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"== 記録：{hd}（中身の在る物：screen・first）", out)
+
+    def test_same_second_restart_gets_a_new_record_name(self):
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        self.assertEqual(self.main("stop", "a")[0], 0)
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.assertTrue(self.lock("a")["records"]["screen"].endswith("20261206T160000Z-2-screen.log"))
+
+    def test_record_place_link_is_refused_and_lock_returned(self):
+        os.symlink(self.root, os.path.join(self.work, "session-a", "handover"))
+        code, out = self.main("start", "a")
+        self.assertEqual(code, 1)
+        self.assertIn("がリンクか、場所でない", out)
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "a.json")))
+        self.assertFalse(os.path.exists(os.path.join(self.work, "session-a", "argv.txt")))
+
+    def test_pipe_pane_failure_warns_but_role_runs(self):
+        def run(argv, **kw):
+            if "pipe-pane" in argv:
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            return subprocess.run(argv, **kw)
+        out = io.StringIO()
+        code = RL.main(["--work", self.work, "--tmux-socket", self.sock, "--claude", self.claude, "start", "b"], run=run,
+                       out=out, proc=self.fproc, now=lambda: NOW)
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn("画面の記録を始められない（tmux pipe-pane の終了 1）。役割は起きている", out.getvalue())
+        self.assertIsNotNone(RL.start_time(self.lock("b")["pid"]))
+
+
 if __name__ == "__main__":
     unittest.main()

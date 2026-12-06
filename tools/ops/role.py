@@ -16,6 +16,11 @@
   - 作業の場所が <作業>/session-<x> の claude の処理が在る（手で起こした物も見つける）。
   - この環境で Remote Control の橋（`claude rc`・`claude remote-control`）が動いている：橋の子は作業の場所で役割を
     見分けられない（どれも <作業>）ので、混ぜると重複を見つけられない。今の研究の環境はこの形なので、start は止まる。
+記録（v0.2.0-4、(3)）：start は <作業>/session-<x>/handover/（0700）に、その起動の日時の名で 3 つを用意する。
+  - <日時>-screen.log（0600）：窓の画面の出力を tmux の pipe-pane で機械で残す（最初の答えを含む。画面に出た物が全て入るので、
+    この環境の外へ写さない：保全の許す一覧の外）。
+  - <日時>-first.md・<日時>-handover.md：始めの文で、最初の答え（何から再開するか）と、止める前の引き継ぎを書くよう頼む（頼み。
+    GitHub には書かない）。stop は、その場所を出す。
 止める（stop）：印の処理を、番号で止める（SIGTERM、--kill の時は SIGKILL）。番号と起動の時刻と作業の場所が印と合う時だけ。
   止まったのを確かめてから印を消す。名でまとめて止めない。印の無い処理（手で起こした物）は番号を出すだけで止めない。
 状態（status）：役割ごとに、印・生きているか・窓・作業の場所が合う claude の処理・橋の有無。読むだけ。壊れた印は、その役割の行に
@@ -30,6 +35,7 @@ import argparse
 import datetime as _dt
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -100,7 +106,7 @@ class Tmux:
         return out
 
 
-def start_text(role: str, work: str, task: str | None, trial: bool) -> str:
+def start_text(role: str, work: str, task: str | None, trial: bool, rec: dict[str, str] | None = None) -> str:
     t = (f"あなたは役割 {role.upper()}。{work}/CLAUDE.md と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の自分の行を"
          f"読み、自分のキュー（GitHub の owner:{role}・needs:{role}、PR を含む）から始めてください。")
     if task:
@@ -108,7 +114,27 @@ def start_text(role: str, work: str, task: str | None, trial: bool) -> str:
     if trial:
         t += ("これは確かめの起動です。GitHub に書かないでください（コメント・ラベル・Issue・PR・push をしない）。"
               "読んで、何から再開するかを答えるだけにしてください。")
+    if rec:
+        t += (f"最初の答え（何から再開するか、その理由）を {rec['first']} に、止める前に引き継ぎ（どこまで進んだか・次の一歩）を "
+              f"{rec['handover']} に書いてください（この環境の中のファイル。GitHub には書かない）。")
     return t
+
+
+def records(place: str, stamp: str) -> dict[str, str]:
+    """記録の場所を用意する（場所 0700、画面の記録 0600 を新しく作る。リンクは使わない）。"""
+    d = os.path.join(place, "handover")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    if os.path.islink(d) or not os.path.isdir(d):
+        raise Stop(f"記録の場所 {d} がリンクか、場所でない")
+    for n in range(1, 100):                                       # 同じ秒の start が重なれば -2、-3 … を付ける
+        tag = stamp if n == 1 else f"{stamp}-{n}"
+        rec = {k: os.path.join(d, f"{tag}-{k}{ext}") for k, ext in (("screen", ".log"), ("first", ".md"), ("handover", ".md"))}
+        try:
+            os.close(os.open(rec["screen"], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+            return rec
+        except FileExistsError:
+            continue
+    raise Stop(f"記録の名が尽きた（{d} に {stamp} の物が 99 個）")
 
 
 def lock_path(work: str, role: str) -> str:
@@ -256,9 +282,14 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
         old = lock_path(work, role) + ".stale-" + now().strftime("%Y%m%dT%H%M%SZ")
         os.rename(lock_path(work, role), old)
         print(f"== 古い印を退けた（{os.path.basename(old)}：番号 {lk['pid']} は生きていない）", file=out)
-    argv = [claude, start_text(role, work, task, trial)]
     started = now().strftime("%Y-%m-%dT%H:%M:%SZ")
     take_lock(work, role, {"pid": None, "starttime": None, "task": task, "trial": trial, "started": started})
+    try:
+        rec = records(place, now().strftime("%Y%m%dT%H%M%SZ"))
+    except Stop:
+        os.remove(lock_path(work, role))                          # 窓を作る前：取った印を返す
+        raise
+    argv = [claude, start_text(role, work, task, trial, rec)]
     has = tm("has-session", "-t", SESSION).returncode == 0
     p = (tm("new-window", "-d", "-t", SESSION + ":", "-n", f"role-{role}", "-c", place, "--", *argv) if has else
          tm("new-session", "-d", "-s", SESSION, "-n", f"role-{role}", "-c", place, "--", *argv))
@@ -269,11 +300,15 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
     st = start_time(pid) if pid else None
     if not st:
         raise Stop(f"role-{role} の窓の処理が見つからない（すぐ終わったか）。番号なしの印を残した：tmux の窓を確かめてから退ける")
-    fill_lock(work, role, {"pid": pid, "starttime": st, "task": task, "trial": trial, "started": started})
+    fill_lock(work, role, {"pid": pid, "starttime": st, "task": task, "trial": trial, "started": started, "records": rec})
+    pp = tm("pipe-pane", "-o", "-t", f"{SESSION}:role-{role}", "cat >> " + shlex.quote(rec["screen"]))
+    if pp.returncode != 0:                                        # 記録が取れなくても役割は動いている：止めずに知らせる
+        print(f"== 注意：画面の記録を始められない（tmux pipe-pane の終了 {pp.returncode}）。役割は起きている", file=out)
     print(f"== 役割 {role} を起こした：tmux の {SESSION}:role-{role}（番号 {pid}）"
           f"{'、名指し ' + task if task else ''}{'、確かめ（書かない頼み）' if trial else ''}", file=out)
     print(f"== 見る：tmux {' '.join(tm.base[1:]) + ' ' if len(tm.base) > 1 else ''}attach -t {SESSION}（窓を替える：Ctrl-b の後に窓の番号）。"
           f"止める：role.py stop {role}", file=out)
+    print(f"== 記録：{rec['screen']}（画面）・{rec['first']}（最初の答え）・{rec['handover']}（引き継ぎ）", file=out)
     return 0
 
 
@@ -305,6 +340,10 @@ def stop(work: str, role: str, kill: bool, ps: list[dict[str, Any]], out,
         raise Stop(f"番号 {pid} に{'SIGKILL' if kill else 'SIGTERM'}を送ったが、10 秒で止まらない（印は残した）。もう一度 --kill で")
     os.remove(lock_path(work, role))
     print(f"== 役割 {role} を止めた（番号 {pid}、{'SIGKILL' if kill else 'SIGTERM'}）。印を消した", file=out)
+    rec = lk.get("records") or {}
+    if rec:
+        have = [k for k in ("screen", "first", "handover") if os.path.isfile(rec.get(k, "")) and os.path.getsize(rec[k])]
+        print(f"== 記録：{os.path.dirname(rec['screen'])}（中身の在る物：{'・'.join(have) if have else 'なし'}）", file=out)
     if others:
         print(f"== ほかに作業の場所が合う claude の処理が在る：番号 {'・'.join(map(str, others))}（止めていない）", file=out)
     return 0
