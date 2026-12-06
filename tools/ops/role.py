@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""v0.2.0-2（ai-research-harness #1、B 7459402711 の (1)・(6)・(5) の最小、F の順）：予備の環境で、役割を名指して起こす・
+止める・状態を見る 1 つの命令。役割ごとに端末の多重（tmux）の窓を 1 つ作り、その中で claude を起こす。
+
+    python3 -I tools/ops/role.py status
+    python3 -I tools/ops/role.py start <a〜g> [--task <owner/repo#番号>] [--trial]
+    python3 -I tools/ops/role.py stop <a〜g> [--kill]
+
+起こす（start）：
+  - 作業の場所 <作業>/session-<x> で、始めの文（v0.1 の起動の表と同じ）に、--task の名指し（「最初に <名> を開き、そこから
+    再開する」）と、--trial の頼み（GitHub に書かない）を足して claude を起こす。窓は tmux の `arh-roles` の `role-<x>`。
+  - 起こした処理の番号と起動の時刻（/proc の starttime）を <作業>/.arh-roles/<x>.json（場所 0700、ファイル 0600）に書く。
+重複の防ぎ（(6)）：次のどれかなら起こさない（止まる）。
+  - その役割の印が在り、印の処理が生きている（番号と起動の時刻が合う）。生きていない印は、古い印として退けて続ける。
+  - tmux に `role-<x>` の窓が在る。
+  - 作業の場所が <作業>/session-<x> の claude の処理が在る（手で起こした物も見つける）。
+  - この環境で Remote Control の橋（`claude rc`・`claude remote-control`）が動いている：橋の子は作業の場所で役割を
+    見分けられない（どれも <作業>）ので、混ぜると重複を見つけられない。今の研究の環境はこの形なので、start は止まる。
+止める（stop）：印の処理を、番号で止める（SIGTERM、--kill の時は SIGKILL）。番号と起動の時刻と作業の場所が印と合う時だけ。
+  止まったのを確かめてから印を消す。名でまとめて止めない。印の無い処理（手で起こした物）は番号を出すだけで止めない。
+状態（status）：役割ごとに、印・生きているか・窓・作業の場所が合う claude の処理・橋の有無。読むだけ。
+終了の値：0 = できた、1 = 止まった（止まる前にした事は、止まりの行に書く。起こす前の確かめで止まった時は何も変えていない）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from typing import Any, Callable
+
+SESSION = "arh-roles"
+ROLES = "abcdefg"
+LOCKDIR = ".arh-roles"
+
+
+class Stop(Exception):
+    pass
+
+
+def start_time(pid: int) -> str | None:
+    """処理の起動の時刻（/proc/<pid>/stat の 22 番目。番号の使い回しを見分ける）。無ければ None。"""
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as f:
+            s = f.read()
+    except OSError:
+        return None
+    return s[s.rindex(")") + 2:].split()[19]
+
+
+def procs(proc: str = "/proc") -> list[dict[str, Any]]:
+    """claude の処理（argv[0] の名が claude か、claude の版の場所の物）：番号・引数・作業の場所。"""
+    out = []
+    for n in os.listdir(proc):
+        if not n.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, n, "cmdline"), "rb") as f:
+                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
+            cwd = os.readlink(os.path.join(proc, n, "cwd"))
+        except OSError:
+            continue
+        if not argv:
+            continue
+        name = os.path.basename(argv[0])
+        if name == "claude" or "/claude/versions/" in argv[0]:
+            out.append({"pid": int(n), "argv": argv, "cwd": cwd})
+    return out
+
+
+def bridge(ps: list[dict[str, Any]]) -> list[int]:
+    return [p["pid"] for p in ps if len(p["argv"]) > 1 and p["argv"][1] in ("rc", "remote-control")]
+
+
+class Tmux:
+    def __init__(self, run: Callable[..., Any], socket: str | None):
+        flag = "-S" if socket and "/" in socket else "-L"           # 場所（/ を含む）なら -S、名なら -L
+        self.run, self.base = run, ["tmux"] + ([flag, socket] if socket else [])
+
+    def __call__(self, *args: str) -> subprocess.CompletedProcess:
+        return self.run(self.base + list(args), capture_output=True, text=True, timeout=30)
+
+    def windows(self) -> dict[str, int]:
+        p = self("list-panes", "-s", "-t", SESSION, "-F", "#{window_name} #{pane_pid}")
+        if p.returncode != 0:
+            return {}
+        out = {}
+        for ln in p.stdout.splitlines():
+            name, _, pid = ln.partition(" ")
+            if pid.isdigit():
+                out[name] = int(pid)
+        return out
+
+
+def start_text(role: str, work: str, task: str | None, trial: bool) -> str:
+    t = (f"あなたは役割 {role.upper()}。{work}/CLAUDE.md と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の自分の行を"
+         f"読み、自分のキュー（GitHub の owner:{role}・needs:{role}、PR を含む）から始めてください。")
+    if task:
+        t += f"最初に {task} を開き、そこから再開してください（名指しの仕事。ほかのキューは、その後に）。"
+    if trial:
+        t += ("これは確かめの起動です。GitHub に書かないでください（コメント・ラベル・Issue・PR・push をしない）。"
+              "読んで、何から再開するかを答えるだけにしてください。")
+    return t
+
+
+def lock_path(work: str, role: str) -> str:
+    return os.path.join(work, LOCKDIR, f"{role}.json")
+
+
+def read_lock(work: str, role: str) -> dict[str, Any] | None:
+    try:
+        with open(lock_path(work, role), encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as e:
+        raise Stop(f"役割 {role} の印を読めない（{type(e).__name__}）：中身を確かめてから退ける")
+
+
+def alive(lock: dict[str, Any]) -> bool:
+    return start_time(int(lock["pid"])) == lock.get("starttime")
+
+
+def write_lock(work: str, role: str, data: dict[str, Any]) -> None:
+    d = os.path.join(work, LOCKDIR)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    if os.path.islink(d):
+        raise Stop("印の場所がリンク")
+    fd = os.open(lock_path(work, role), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False)
+
+
+def status(work: str, tm: Tmux, ps: list[dict[str, Any]], out) -> int:
+    wins = tm.windows()
+    br = bridge(ps)
+    print(f"== 橋（claude rc）：{'動いている（番号 ' + '・'.join(map(str, br)) + '）' if br else '無い'}", file=out)
+    print("| 役割 | 印（番号） | 印の処理 | 窓 | 作業の場所が合う claude の処理 |", file=out)
+    print("| --- | --- | --- | --- | --- |", file=out)
+    for r in ROLES:
+        lk = read_lock(work, r)
+        here = [p["pid"] for p in ps if p["cwd"] == os.path.join(work, f"session-{r}")]
+        print(f"| {r} | {lk['pid'] if lk else 'なし'} | {('生きている' if alive(lk) else '生きていない（古い印）') if lk else '―'} | "
+              f"{'在る（番号 %d）' % wins['role-' + r] if 'role-' + r in wins else 'なし'} | "
+              f"{'・'.join(map(str, here)) if here else 'なし'} |", file=out)
+    if br:
+        print("== 橋の子は作業の場所で役割を見分けられない（どれも作業の場所の根）：役割ごとの稼働は claude.ai の会話の一覧で見る",
+              file=out)
+    return 0
+
+
+def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: Tmux,
+          ps: list[dict[str, Any]], out, now: Callable[[], _dt.datetime]) -> int:
+    place = os.path.join(work, f"session-{role}")
+    if not os.path.isdir(place):
+        raise Stop(f"作業の場所 {place} が無い")
+    br = bridge(ps)
+    if br:
+        raise Stop("この環境では Remote Control の橋が動いている（番号 " + "・".join(map(str, br)) + "）：橋の子は役割を見分け"
+                   "られないので、この命令では起こさない")
+    lk = read_lock(work, role)
+    if lk and alive(lk):
+        raise Stop(f"役割 {role} は既に動いている（印の番号 {lk['pid']}）")
+    if "role-" + role in tm.windows():
+        raise Stop(f"tmux に role-{role} の窓が既に在る")
+    here = [p["pid"] for p in ps if p["cwd"] == place]
+    if here:
+        raise Stop(f"作業の場所が {place} の claude の処理が既に在る（番号 {'・'.join(map(str, here))}。手で起こした物か）")
+    if task is not None and not (task.count("#") == 1 and task.split("#")[1].isdigit() and "/" in task.split("#")[0]):
+        raise Stop("--task は <owner/repo#番号> の形")
+    if lk:                                                        # 生きていない印：退けて続ける（消さずに名を替える）
+        old = lock_path(work, role) + ".stale-" + now().strftime("%Y%m%dT%H%M%SZ")
+        os.rename(lock_path(work, role), old)
+        print(f"== 古い印を退けた（{os.path.basename(old)}：番号 {lk['pid']} は生きていない）", file=out)
+    argv = [claude, start_text(role, work, task, trial)]
+    has = tm("has-session", "-t", SESSION).returncode == 0
+    p = (tm("new-window", "-d", "-t", SESSION + ":", "-n", f"role-{role}", "-c", place, "--", *argv) if has else
+         tm("new-session", "-d", "-s", SESSION, "-n", f"role-{role}", "-c", place, "--", *argv))
+    if p.returncode != 0:
+        raise Stop(f"tmux で窓を作れない（終了 {p.returncode}）")
+    pid = tm.windows().get(f"role-{role}")
+    st = start_time(pid) if pid else None
+    if not st:
+        raise Stop(f"role-{role} の窓の処理が見つからない（すぐ終わったか）。tmux の窓を確かめる")
+    write_lock(work, role, {"pid": pid, "starttime": st, "task": task, "trial": trial,
+                            "started": now().strftime("%Y-%m-%dT%H:%M:%SZ")})
+    print(f"== 役割 {role} を起こした：tmux の {SESSION}:role-{role}（番号 {pid}）"
+          f"{'、名指し ' + task if task else ''}{'、確かめ（書かない頼み）' if trial else ''}", file=out)
+    print(f"== 見る：tmux {' '.join(tm.base[1:]) + ' ' if len(tm.base) > 1 else ''}attach -t {SESSION}（窓を替える：Ctrl-b の後に窓の番号）。"
+          f"止める：role.py stop {role}", file=out)
+    return 0
+
+
+def stop(work: str, role: str, kill: bool, ps: list[dict[str, Any]], out,
+         wait: Callable[[float], None] = time.sleep) -> int:
+    lk = read_lock(work, role)
+    place = os.path.join(work, f"session-{role}")
+    others = [p["pid"] for p in ps if p["cwd"] == place and (not lk or p["pid"] != int(lk["pid"]))]
+    if not lk:
+        raise Stop(f"役割 {role} の印が無い（この命令で起こした物でない）" +
+                   (f"。作業の場所が合う claude の処理：番号 {'・'.join(map(str, others))}（止めるなら番号で手で）" if others else ""))
+    pid = int(lk["pid"])
+    if not alive(lk):
+        raise Stop(f"印の番号 {pid} は生きていない（古い印）。止める物は無い：次の start が退ける")
+    try:
+        cwd = os.readlink(f"/proc/{pid}/cwd")
+    except OSError:
+        cwd = None
+    if cwd != place:
+        raise Stop(f"番号 {pid} の作業の場所が印と合わない（{cwd}）：止めない")
+    os.kill(pid, signal.SIGKILL if kill else signal.SIGTERM)
+    for _ in range(50):                                           # 最大 10 秒、止まったかを見る（この命令の中だけ）
+        if start_time(pid) != lk["starttime"]:
+            break
+        wait(0.2)
+    else:
+        raise Stop(f"番号 {pid} に{'SIGKILL' if kill else 'SIGTERM'}を送ったが、10 秒で止まらない（印は残した）。もう一度 --kill で")
+    os.remove(lock_path(work, role))
+    print(f"== 役割 {role} を止めた（番号 {pid}、{'SIGKILL' if kill else 'SIGTERM'}）。印を消した", file=out)
+    if others:
+        print(f"== ほかに作業の場所が合う claude の処理が在る：番号 {'・'.join(map(str, others))}（止めていない）", file=out)
+    return 0
+
+
+def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout,
+         proc: str = "/proc", now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc),
+         wait: Callable[[float], None] = time.sleep) -> int:
+    ap = argparse.ArgumentParser(prog="role.py")
+    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--tmux-socket", help="tmux の場所（試験用。/ を含めば -S、ほかは -L。既定は既定のサーバ）")
+    ap.add_argument("--claude", help="claude の絶対の場所（既定：PATH か ~/.local/bin/claude）")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("status")
+    s1 = sub.add_parser("start")
+    s1.add_argument("role")
+    s1.add_argument("--task")
+    s1.add_argument("--trial", action="store_true")
+    s2 = sub.add_parser("stop")
+    s2.add_argument("role")
+    s2.add_argument("--kill", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd != "status" and (len(a.role) != 1 or a.role not in ROLES):
+            raise Stop("役割は a〜g の 1 文字")
+        work = os.path.abspath(a.work)
+        tm = Tmux(run, a.tmux_socket)
+        ps = procs(proc)
+        if a.cmd == "status":
+            return status(work, tm, ps, out)
+        if a.cmd == "stop":
+            return stop(work, a.role, a.kill, ps, out, wait)
+        claude = a.claude or shutil.which("claude") or os.path.join(os.path.expanduser("~"), ".local", "bin", "claude")
+        if not (os.path.isabs(claude) and os.access(claude, os.X_OK)):
+            raise Stop(f"claude が見つからない（{claude}）")
+        if shutil.which(tm.base[0]) is None:
+            raise Stop("tmux が無い（apt-get install tmux）")
+        return start(work, a.role, a.task, a.trial, claude, tm, ps, out, now)
+    except Stop as e:
+        print(f"=== ROLE STOP：{e} ===", file=out)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,208 @@
+"""tools/ops/role.py（v0.2.0-2：役割を名指して起こす・止める・状態）の試験。tmux は本物（試験だけの -L の場所）、claude は
+偽（引数を書いて、名を claude にして眠るだけ）。/proc は、試験の処理だけを並べた偽の場所を渡す（このホストのほかの処理を見ない）。"""
+import datetime as dt
+import importlib.util
+import io
+import json
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location("role", os.path.join(HERE, "..", "tools", "ops", "role.py"))
+RL = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(RL)
+NOW = dt.datetime(2026, 12, 6, 16, 0, 0, tzinfo=dt.timezone.utc)
+FAKE = """#!/bin/bash
+printf '%s' "$1" > "$PWD/argv.txt"
+exec -a claude sleep 600
+"""
+
+
+@unittest.skipIf(shutil.which("tmux") is None, "tmux が無い")
+class RoleTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="arh-role-test-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.work = os.path.join(self.root, "work")
+        for r in "abc":
+            os.makedirs(os.path.join(self.work, f"session-{r}"))
+        self.claude = os.path.join(self.root, "bin", "claude")
+        os.makedirs(os.path.dirname(self.claude))
+        with open(self.claude, "w") as f:
+            f.write(FAKE)
+        os.chmod(self.claude, 0o755)
+        self.sock = os.path.join(self.root, "tmux.sock")                    # 試験の場所の中（rmtree で消える）
+        self.addCleanup(subprocess.run, ["tmux", "-S", self.sock, "kill-server"], capture_output=True)
+        self.fproc = os.path.join(self.root, "proc")
+        os.makedirs(self.fproc)
+
+    def hand(self, role):
+        """手で起こした claude の形の処理（名が claude になるまで待つ）。"""
+        p = subprocess.Popen(["bash", "-c", "exec -a claude sleep 600"], cwd=os.path.join(self.work, f"session-{role}"))
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        for _ in range(50):
+            with open(f"/proc/{p.pid}/cmdline", "rb") as f:
+                if f.read().startswith(b"claude\0"):
+                    return p
+            time.sleep(0.05)
+        self.fail("偽の手の処理が claude の名にならない")
+
+    def see(self, pid, argv=None, cwd=None):
+        """偽の /proc に 1 つ並べる（本物の処理なら本物の引数と作業の場所を写す）。"""
+        d = os.path.join(self.fproc, str(pid))
+        os.makedirs(d, exist_ok=True)
+        if argv is None:
+            with open(f"/proc/{pid}/cmdline", "rb") as f:
+                data = f.read()
+        else:
+            data = b"\0".join(a.encode() for a in argv) + b"\0"
+        with open(os.path.join(d, "cmdline"), "wb") as f:
+            f.write(data)
+        os.symlink(cwd or os.readlink(f"/proc/{pid}/cwd"), os.path.join(d, "cwd"))
+
+    def main(self, *args):
+        out = io.StringIO()
+        code = RL.main(["--work", self.work, "--tmux-socket", self.sock, "--claude", self.claude, *args], out=out,
+                       proc=self.fproc, now=lambda: NOW)
+        return code, out.getvalue()
+
+    def lock(self, r):
+        with open(os.path.join(self.work, ".arh-roles", f"{r}.json")) as f:
+            return json.load(f)
+
+    def wait_argv(self, r):
+        p = os.path.join(self.work, f"session-{r}", "argv.txt")
+        for _ in range(50):
+            if os.path.exists(p) and os.path.getsize(p):
+                with open(p, encoding="utf-8") as f:
+                    return f.read()
+            time.sleep(0.1)
+        self.fail("偽の claude が起きない")
+
+    def test_start_names_task_and_trial_and_writes_the_lock(self):
+        code, out = self.main("start", "a", "--task", "t0m0h1r0/ai-research-harness#20", "--trial")
+        self.assertEqual(code, 0, out)
+        self.assertIn("役割 a を起こした：tmux の arh-roles:role-a", out)
+        text = self.wait_argv("a")
+        self.assertIn("あなたは役割 A。", text)
+        self.assertIn("owner:a・needs:a", text)
+        self.assertIn("最初に t0m0h1r0/ai-research-harness#20 を開き", text)
+        self.assertIn("GitHub に書かないでください", text)
+        lk = self.lock("a")
+        self.assertEqual(os.readlink(f"/proc/{lk['pid']}/cwd"), os.path.join(self.work, "session-a"))
+        self.assertEqual(lk["starttime"], RL.start_time(lk["pid"]))
+        self.assertEqual((lk["task"], lk["trial"]), ("t0m0h1r0/ai-research-harness#20", True))
+        self.assertEqual(os.stat(os.path.join(self.work, ".arh-roles", "a.json")).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.join(self.work, ".arh-roles")).st_mode & 0o777, 0o700)
+        code, out = self.main("start", "b")                                # 2 つ目の窓（同じ tmux のセッション）
+        self.assertEqual(code, 0, out)
+        text = self.wait_argv("b")
+        self.assertNotIn("最初に", text)
+        self.assertNotIn("書かないでください", text)
+
+    def test_duplicates_are_refused(self):
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        code, out = self.main("start", "a")                                # 印が生きている
+        self.assertEqual(code, 1)
+        self.assertIn("既に動いている", out)
+        os.rename(os.path.join(self.work, ".arh-roles", "a.json"), os.path.join(self.root, "a.json"))
+        code, out = self.main("start", "a")                                # 印が無くても窓が在る
+        self.assertEqual(code, 1)
+        self.assertIn("role-a の窓が既に在る", out)
+        p = self.hand("b")
+        self.see(p.pid)                                                    # 手で起こした claude（作業の場所が合う）
+        code, out = self.main("start", "b")
+        self.assertEqual(code, 1)
+        self.assertIn(f"claude の処理が既に在る（番号 {p.pid}", out)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "session-b", "argv.txt")))
+
+    def test_bridge_refuses_start_before_anything(self):
+        self.see(999999, argv=["claude", "rc"], cwd=self.work)
+        code, out = self.main("start", "a")
+        self.assertEqual(code, 1)
+        self.assertIn("Remote Control の橋が動いている（番号 999999）", out)
+        self.assertNotEqual(subprocess.run(["tmux", "-S", self.sock, "has-session", "-t", RL.SESSION],
+                                           capture_output=True).returncode, 0)
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles")))
+        code, out = self.main("status")                                     # 状態は読める
+        self.assertEqual(code, 0)
+        self.assertIn("動いている（番号 999999）", out)
+
+    def test_stale_lock_is_moved_aside_not_deleted(self):
+        d = os.path.join(self.work, ".arh-roles")
+        os.makedirs(d, mode=0o700)
+        with open(os.path.join(d, "c.json"), "w") as f:
+            json.dump({"pid": os.getpid(), "starttime": "0"}, f)               # 番号は生きているが起動の時刻が違う
+        code, out = self.main("start", "c")
+        self.assertEqual(code, 0, out)
+        self.assertIn("古い印を退けた（c.json.stale-20261206T160000Z", out)
+        self.assertTrue(os.path.exists(os.path.join(d, "c.json.stale-20261206T160000Z")))
+        self.assertNotEqual(self.lock("c")["pid"], os.getpid())
+
+    def test_stop_by_pid_then_lock_removed(self):
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        pid = self.lock("a")["pid"]
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"役割 a を止めた（番号 {pid}、SIGTERM）", out)
+        self.assertIsNone(RL.start_time(pid))
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "a.json")))
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 1)
+        self.assertIn("印が無い", out)
+        self.assertEqual(self.main("start", "a")[0], 0)                     # 止めた後は起こし直せる
+
+    def test_stop_refuses_a_process_that_is_not_the_role(self):
+        d = os.path.join(self.work, ".arh-roles")
+        os.makedirs(d, mode=0o700)
+        with open(os.path.join(d, "a.json"), "w") as f:                    # 生きているが、作業の場所が違う（この試験の処理）
+            json.dump({"pid": os.getpid(), "starttime": RL.start_time(os.getpid())}, f)
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 1)
+        self.assertIn("作業の場所が印と合わない", out)
+        self.assertIsNotNone(RL.start_time(os.getpid()))
+        self.assertTrue(os.path.exists(os.path.join(d, "a.json")))
+
+    def test_stop_reports_hand_started_processes_without_stopping_them(self):
+        p = self.hand("c")
+        self.see(p.pid)
+        code, out = self.main("stop", "c")
+        self.assertEqual(code, 1)
+        self.assertIn(f"止めるなら番号で手で", out)
+        self.assertIn(str(p.pid), out)
+        self.assertIsNone(p.poll())
+
+    def test_bad_arguments(self):
+        for args, word in ((["start", "h"], "a〜g"), (["start", "ab"], "a〜g"), (["stop", "x"], "a〜g"),
+                           (["start", "a", "--task", "20"], "owner/repo#番号"),
+                           (["start", "a", "--task", "o/r#x"], "owner/repo#番号")):
+            code, out = self.main(*args)
+            self.assertEqual(code, 1, args)
+            self.assertIn(word, out, args)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "session-a", "argv.txt")))
+        os.rmdir(os.path.join(self.work, "session-c"))
+        self.assertIn("作業の場所", self.main("start", "c")[1])
+
+    def test_status_lists_each_role(self):
+        self.assertEqual(self.main("start", "b")[0], 0)
+        self.wait_argv("b")
+        pid = self.lock("b")["pid"]
+        self.see(pid)
+        code, out = self.main("status")
+        self.assertEqual(code, 0, out)
+        self.assertIn("== 橋（claude rc）：無い", out)
+        self.assertIn(f"| b | {pid} | 生きている | 在る（番号 {pid}） | {pid} |", out)
+        self.assertIn("| a | なし | ― | なし | なし |", out)
+        self.assertEqual(out.count("\n| "), 9)                                 # 見出し 2 行 + 7 役割
+
+
+if __name__ == "__main__":
+    unittest.main()
