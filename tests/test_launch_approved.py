@@ -1,11 +1,13 @@
 """tools/ops/launch_approved.py（研究用の計算の起動だけを通す道具。ユーザーの判断その 61 の 3）の試験。
-本物の git で、偽の遠隔と作業の場所を作る。起動は偽の run で受け、何も流さない。"""
+GitHub は偽の API（木と許可のコメント）で受け、作業の場所は普通のファイルで作る。git も実の gh も使わない。
+起動は偽の run で受け、何も流さない。"""
 import contextlib
+import hashlib
 import importlib.util
 import io
+import json
 import os
 import shutil
-import subprocess
 import tempfile
 import unittest
 
@@ -14,65 +16,60 @@ _spec = importlib.util.spec_from_file_location("launch_approved", os.path.join(H
 la = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(la)
 
-
-def g(cwd, *a):
-    return subprocess.run(["git", "-C", cwd, *a], check=True, capture_output=True, text=True).stdout.strip()
+C = "7f4b1227782df8a53acd5fdec8e72f3d23325431"
+FILES = {"tools/ops/job_state.py": b"# job_state\n", "prototypes/g1/run.py": b"print(1)\n",
+         "prototypes/__init__.py": b"", "prototypes/g1/__init__.py": b"", ".gitignore": b"*.pyc\n"}
+OK_BODY = ("【F 研究執行】柱 1 の主の読みを流してよい。commit `%s`、台本 `prototypes/g1/run.py`。CPU 4 コア。" % C)
 
 
 class LaunchApproved(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.root)
-        bare = os.path.join(self.root, "remote", "t0m0h1r0", "basilisk-cupy.git")
-        os.makedirs(bare)
-        g(bare, "init", "-q", "--bare", "-b", "main")
-        self.wt = os.path.join(self.root, "work", "wt")
-        os.makedirs(self.wt)
-        g(self.wt, "init", "-q", "-b", "main")
-        g(self.wt, "config", "user.email", "t")
-        g(self.wt, "config", "user.name", "t")
-        for p, text in (("tools/ops/job_state.py", "# job_state\n"), ("prototypes/g1/run.py", "print(1)\n"),
-                        ("prototypes/__init__.py", ""), ("prototypes/g1/__init__.py", ""), (".gitignore", "*.pyc\n")):
-            os.makedirs(os.path.dirname(os.path.join(self.wt, p)) or self.wt, exist_ok=True)
-            with open(os.path.join(self.wt, p), "w") as f:
-                f.write(text)
-        g(self.wt, "add", "-A")
-        g(self.wt, "commit", "-qm", "base")
-        g(self.wt, "remote", "add", "origin", bare)
-        g(self.wt, "push", "-q", "origin", "main")
-        g(self.wt, "fetch", "-q", "origin")
-        self.c = g(self.wt, "rev-parse", "HEAD")
-        self.job = os.path.join(self.root, "work", "jobs", "j1")
+        self.roots = [os.path.join(self.root, "session-a")]
+        self.wt = os.path.join(self.roots[0], "wt-x")
+        for p, data in FILES.items():
+            os.makedirs(os.path.dirname(os.path.join(self.wt, p)), exist_ok=True)
+            with open(os.path.join(self.wt, p), "wb") as f:
+                f.write(data)
+        with open(os.path.join(self.wt, ".git"), "w") as f:                    # 作業の木の .git（ファイル）は見ない
+            f.write("gitdir: elsewhere\n")
+        self.job = os.path.join(self.roots[0], "jobs", "j1")
         os.makedirs(os.path.dirname(self.job))
-        self.roots = [os.path.join(self.root, "work")]
+        self.venv = os.path.join(self.root, "clone", ".venv", "bin", "python")
+        self.pythons = (self.venv, "/usr/bin/python3")
+        self.tree = {"sha": C, "truncated": False,
+                     "tree": [{"path": p, "type": "blob", "sha": la.blob_sha(d)} for p, d in FILES.items()]
+                     + [{"path": "prototypes", "type": "tree", "sha": "x"}]}
+        self.comment = {"body": OK_BODY, "author_association": "MEMBER"}
         self.calls = []
+        self._sha = la.JOB_STATE_SHA256
+        la.JOB_STATE_SHA256 = hashlib.sha256(FILES["tools/ops/job_state.py"]).hexdigest()
+        self.addCleanup(setattr, la, "JOB_STATE_SHA256", self._sha)
+
+    def api(self, path):
+        if path == "repos/%s/issues/comments/123" % la.REPO:
+            return self.comment
+        if path == "repos/%s/git/trees/%s?recursive=1" % (la.REPO, C):
+            return self.tree
+        return None
 
     def run_(self, argv):
         def fake(cmd, cwd=None, env=None):
-            self.calls.append((cmd, cwd, {k: env[k] for k in la.ENV_NAMES if k in env}))
-            return subprocess.CompletedProcess(cmd, 0)
-        return la.main(argv, roots=self.roots, run=fake)
+            self.calls.append((cmd, cwd, env))
+            os.makedirs(cmd[cmd.index("launch") + 1], exist_ok=True)
+            return la.subprocess.CompletedProcess(cmd, 0)
+        return la.main(argv, api=self.api, roots=self.roots, pythons=self.pythons, run=fake)
 
-    def base(self, cmd=None, scripts=("prototypes/g1/run.py",), env=(), commit=None, job=None, cwd=None):
-        a = ["--cwd", cwd or self.wt, "--job", job or self.job, "--commit", commit or self.c]
+    def base(self, cmd=None, scripts=("prototypes/g1/run.py",), env=(), commit=C, job=None, cwd=None, approval="123"):
+        a = ["--approval", approval, "--cwd", cwd or self.wt, "--job", job or self.job, "--commit", commit]
         for s in scripts:
             a += ["--script", s]
         for e in env:
             a += ["--env", e]
-        return a + ["--"] + (cmd or ["python3", "-m", "prototypes.g1.run", "out.json"])
-
-    def test_positive_forms(self):
-        self.assertEqual(self.run_(self.base(env=("OMP_NUM_THREADS=1", "WORKERS=4"))), 0)
-        cmd, cwd, env = self.calls[-1]
-        self.assertEqual(cmd[:4], ["python3", "-I", "tools/ops/job_state.py", "launch"])
-        self.assertEqual(cmd[cmd.index("--") + 1:], ["python3", "-m", "prototypes.g1.run", "out.json"])
-        self.assertIn("--commit", cmd)
-        self.assertEqual((cwd, env), (self.wt, {"OMP_NUM_THREADS": "1", "WORKERS": "4"}))
-        venv = os.path.join(self.root, "work", "clone", ".venv", "bin", "python")
-        self.assertEqual(self.run_(self.base(cmd=[venv, "prototypes/g1/run.py"])), 0)
+        return a + ["--"] + (cmd or [self.venv, "-m", "prototypes.g1.run", "out.json"])
 
     def refused(self, argv, why):
-        """why: the reason text that must be in the refusal (which check refused it)."""
         n = len(self.calls)
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -81,74 +78,105 @@ class LaunchApproved(unittest.TestCase):
         self.assertEqual(len(self.calls), n, why)                # 何も流さない
         self.assertIn(why, err.getvalue())
 
-    def test_negative_forms(self):
+    def test_positive(self):
+        os.environ["PYTHONPATH"] = "/evil"
+        self.addCleanup(os.environ.pop, "PYTHONPATH", None)
+        self.assertEqual(self.run_(self.base(env=("OMP_NUM_THREADS=1", "WORKERS=4"))), 0)
+        cmd, cwd, env = self.calls[-1]
+        self.assertEqual(cmd[:5], ["/usr/bin/python3", "-I", "-B", "tools/ops/job_state.py", "launch"])
+        self.assertNotIn("--commit", cmd)                         # job_state に git を走らせない
+        self.assertEqual(cmd[cmd.index("--") + 1:], [self.venv, "-B", "-E", "-m", "prototypes.g1.run", "out.json"])
+        self.assertEqual(cwd, self.wt)
+        self.assertEqual((env["OMP_NUM_THREADS"], env["WORKERS"], env["PYTHONDONTWRITEBYTECODE"]), ("1", "4", "1"))
+        self.assertNotIn("PYTHONPATH", env)                       # 呼び手の PYTHON* は外す
+        rec = json.load(open(os.path.join(self.job, "launch_approved.json")))
+        self.assertEqual((rec["approval"], rec["commit"]), ("123", C))
+        self.assertEqual(self.run_(self.base(cmd=["/usr/bin/python3", "prototypes/g1/run.py"],
+                                             job=os.path.join(self.roots[0], "jobs", "j2"))), 0)
+
+    def test_negative_arguments(self):
         cases = [
-            (self.base(cmd=["sh", "-c", "touch x"]), "(e) python でない：sh"),
-            (self.base(cmd=["python3", "-c", "import os"]), "(e) 命令は"),
-            (self.base(cmd=["python3", "-m", "http.server"]), "(e) -m のモジュールが --script に無い：http.server"),
-            (self.base(cmd=["python3", "other.py"]), "(e) 命令は"),
-            (self.base(cmd=["/tmp/x/bin/python", "prototypes/g1/run.py"]), "(e) python でない"),
+            (self.base(cmd=["sh", "-c", "touch x"]), "(e) 許した python でない：sh"),
+            (self.base(cmd=[os.path.join(self.root, "evil", ".venv", "bin", "python"), "-m", "prototypes.g1.run"]),
+             "(e) 許した python でない"),                                         # C・E 重要 1：別の .venv
+            (self.base(cmd=["python3", "-m", "prototypes.g1.run"]), "(e) 許した python でない：python3"),
+            (self.base(cmd=[self.venv, "-c", "import os"]), "(e) 命令は"),
+            (self.base(cmd=[self.venv, "-m", "http.server"]), "(e) -m のモジュールが --script に無い"),
+            (self.base(cmd=[self.venv, "other.py"]), "(e) 命令は"),
             (self.base(env=("LD_PRELOAD=1",)), "(f) 許していない環境の変数：LD_PRELOAD"),
             (self.base(env=("WORKERS=4;rm",)), "(f) 許していない環境の変数：WORKERS=4;rm"),
+            (self.base(env=("PYTHONPATH=1",)), "(f) 許していない環境の変数：PYTHONPATH"),
             (self.base(job="/etc/arh-job"), "(g) 仕事の置き場が許した場所の下でない"),
-            (self.base(commit="abc"), "(b) --commit は 40 桁"),
-            (self.base(commit="1" * 40), "(b) 作業の場所の HEAD"),
-            (self.base(scripts=("prototypes/g1/nope.py",)), "(c) 台本がコミットに無い"),
-            (self.base(scripts=("../x.py",)), "(c) 台本の形が違う"),
+            (self.base(job=os.path.join(self.wt, "job")), "(g) 仕事の置き場が作業の場所の中にある"),
+            (self.base(cwd=self.root), "(g) 作業の場所が無いか、許した場所の下でない"),
+            (self.base(commit="abc"), "(p) --commit は 40 桁"),
+            (self.base(approval="12a"), "(p) --approval はコメントの番号"),
+            (self.base(approval="999"), "(p) 許可のコメントが読めない"),
             (self.base(scripts=()), "--script が無い"),
-            (self.base(cwd=os.path.join(self.root)), "(a) 作業の場所が無いか、許した場所の下でない"),
             (self.base()[:-4], "-- の後ろに命令が無い"),
             ([x for x in self.base() if x != "--"], "命令は -- の後ろに置く"),
             (["--cwd", self.wt] + self.base(), "--cwd が 2 回"),
+            ([x for x in self.base() if x not in ("--approval", "123")], "--approval が無い"),
         ]
-        for argv, frag in cases:
-            self.refused(argv, frag)
+        for argv, why in cases:
+            self.refused(argv, why)
 
-    def test_state_of_the_working_place(self):
-        with open(os.path.join(self.wt, "json.py"), "w") as f:      # 追跡していない差し替え
-            f.write("x = 1\n")
-        self.refused(self.base(), "(c2)")
-        os.remove(os.path.join(self.wt, "json.py"))
-        with open(os.path.join(self.wt, "json.pyc"), "w") as f:     # 無視された差し替え
-            f.write("x")
-        self.refused(self.base(), "(c2)")
-        os.remove(os.path.join(self.wt, "json.pyc"))
-        os.makedirs(os.path.join(self.wt, "prototypes", "g1", "__pycache__"))
-        with open(os.path.join(self.wt, "prototypes", "g1", "__pycache__", "run.cpython-313.pyc"), "w") as f:
-            f.write("x")
-        self.assertEqual(self.run_(self.base()), 0)                 # __pycache__ の下は通す
-        with open(os.path.join(self.wt, "prototypes", "g1", "run.py"), "a") as f:
-            f.write("print(2)\n")
-        self.refused(self.base(), "(c) 台本が作業の場所で変わっている")
-        g(self.wt, "checkout", "--", "prototypes/g1/run.py")
-        with open(os.path.join(self.wt, "tools", "ops", "job_state.py"), "a") as f:
-            f.write("# local change\n")
-        self.refused(self.base(), "(d) 作業の場所の job_state.py がコミットと違う")
-        g(self.wt, "checkout", "--", "tools/ops/job_state.py")
+    def test_negative_approval(self):
+        for body, assoc, why in (
+                (OK_BODY, "NONE", "(p) 許可のコメントの書き手"),
+                (OK_BODY.replace("【F 研究執行】", "【A 実装】"), "MEMBER", "(p) 許可のコメントの 1 行目"),
+                (OK_BODY.replace("流してよい", "流すか"), "MEMBER", "(p) 許可のコメントに「流してよい」が無い"),
+                (OK_BODY.replace(C, C[:12]), "MEMBER", "(p) 許可のコメントに --commit"),
+                (OK_BODY.replace("prototypes/g1/run.py", "prototypes/g1/other.py"), "MEMBER", "(p) 許可のコメントに台本")):
+            self.comment = {"body": body, "author_association": assoc}
+            self.refused(self.base(), why)
+
+    def test_working_place_must_equal_the_commit_tree(self):
+        def put(rel, data=b"x"):
+            p = os.path.join(self.wt, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(data)
+            return p
+        for rel, why in (("json.py", "(t) コミットに無いファイルがある：json.py"),              # 追跡していない差し替え
+                         ("json.pyc", "(t) コミットに無いファイルがある：json.pyc"),            # 無視された差し替え
+                         ("prototypes/g1/__pycache__/run.cpython-313.pyc", "(t) コミットに無いファイルがある"),  # C 重要 2
+                         ("sitecustomize.py", "(t) コミットに無いファイルがある")):
+            p = put(rel)
+            self.refused(self.base(), why)
+            os.remove(p)
+        put("prototypes/g1/run.py", b"print(2)\n")
+        self.refused(self.base(), "(t) コミットと中身が違う：prototypes/g1/run.py")
+        put("prototypes/g1/run.py", FILES["prototypes/g1/run.py"])
+        os.remove(os.path.join(self.wt, "prototypes", "__init__.py"))
+        self.refused(self.base(), "(t) コミットのファイルが無い")
+        put("prototypes/__init__.py", b"")
+        self.assertEqual(self.run_(self.base()), 0)
+
+    def test_tree_and_job_state(self):
+        self.comment = {"body": OK_BODY + " 追加 `prototypes/g1/nope.py` `../x.py`", "author_association": "MEMBER"}
+        self.refused(self.base(scripts=("prototypes/g1/nope.py",), cmd=[self.venv, "-m", "prototypes.g1.nope"]),
+                     "(c) 台本がコミットに無い")
+        self.refused(self.base(scripts=("../x.py",), cmd=[self.venv, "../x.py"]), "(c) 台本の形が違う")
+        la.JOB_STATE_SHA256 = "0" * 64
+        self.refused(self.base(), "(d) job_state.py が道具の定めた版と違う")
+        la.JOB_STATE_SHA256 = hashlib.sha256(FILES["tools/ops/job_state.py"]).hexdigest()
+        self.tree["truncated"] = True
+        self.refused(self.base(), "(t) コミットの木が GitHub から読めない")
+        self.tree["truncated"] = False
+        self.tree["tree"] = [e for e in self.tree["tree"] if e["path"] != "tools/ops/job_state.py"]
+        self.refused(self.base(), "(d) コミットに job_state.py が無い")
+
+    def test_used_job_place(self):
         os.makedirs(self.job)
         with open(os.path.join(self.job, "log"), "w") as f:
             f.write("old")
         self.refused(self.base(), "(g) 仕事の置き場が既に使われている")
 
-    def test_commit_must_be_pushed_and_job_state_from_main(self):
-        with open(os.path.join(self.wt, "prototypes", "g1", "run.py"), "a") as f:
-            f.write("print(3)\n")
-        g(self.wt, "commit", "-qam", "local")
-        c2 = g(self.wt, "rev-parse", "HEAD")
-        self.refused(self.base(commit=c2), "(b) --commit が遠隔の枝から辿れない")
-        g(self.wt, "push", "-q", "origin", "HEAD:refs/heads/pr")
-        g(self.wt, "fetch", "-q", "origin")
-        self.assertEqual(self.run_(self.base(commit=c2)), 0)        # push 済みの PR の枝のコミットは通る
-        with open(os.path.join(self.wt, "tools", "ops", "job_state.py"), "a") as f:
-            f.write("# changed\n")
-        g(self.wt, "commit", "-qam", "job_state changed")
-        g(self.wt, "push", "-q", "origin", "HEAD:refs/heads/pr2")
-        g(self.wt, "fetch", "-q", "origin")
-        self.refused(self.base(commit=g(self.wt, "rev-parse", "HEAD")), "(d) コミットの job_state.py が origin/main と違う")
-
-    def test_not_the_research_repository(self):
-        g(self.wt, "remote", "set-url", "origin", "https://example.invalid/other/repo.git")
-        self.refused(self.base(), "(a) 作業の場所が研究のリポジトリでない")
+    def test_symlink_is_compared_by_target(self):
+        os.remove(os.path.join(self.wt, "prototypes", "g1", "__init__.py"))
+        os.symlink("../__init__.py", os.path.join(self.wt, "prototypes", "g1", "__init__.py"))
+        self.refused(self.base(), "(t) コミットと中身が違う：prototypes/g1/__init__.py")
 
 
 if __name__ == "__main__":
