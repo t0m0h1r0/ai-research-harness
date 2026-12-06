@@ -98,6 +98,7 @@ class LaunchApproved(unittest.TestCase):
             (self.base(scripts=()), "--script が無い"),
             (self.base(cwd=os.path.join(self.root)), "(a) 作業の場所が無いか、許した場所の下でない"),
             (self.base()[:-4], "-- の後ろに命令が無い"),
+            ([x for x in self.base() if x != "--"], "命令は -- の後ろに置く"),
             (["--cwd", self.wt] + self.base(), "--cwd が 2 回"),
         ]
         for argv, frag in cases:
