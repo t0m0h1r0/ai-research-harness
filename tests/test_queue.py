@@ -97,6 +97,45 @@ class WakeTests(unittest.TestCase):
         self.assertIs(role(doc, "c")["wake"], True)
         self.assertIs(role(doc, "e")["wake"], True)
 
+    def test_needs_label_counts_for_every_role_even_without_owner_or_status(self):
+        """K3（F 7452920152 の (1)）：needs:<役割> だけの PR（担当・状態のラベル無し）も、その役割の仕事に数える。"""
+        for r in "abcdefg":
+            pr = it("research", 7, f"needs:{r}", kind="pr")
+            doc = J(reads([pr]))
+            w = role(doc, r)
+            self.assertEqual([x["number"] for x in w["work"]], [7], r)
+            self.assertEqual(w["work"][0]["status"], f"needs:{r}（状態のラベルが無い）")
+            self.assertIs(w["wake"], True, r)
+            self.assertEqual(w["excluded_anomalous"], 0)
+            # 不整合としては今までどおり F に出す
+            self.assertEqual({a["number"] for a in doc["anomalies"] if a["kind"] == "structural"}, {7})
+            # ほかの役割の仕事にはならない
+            for o in "abcdeg".replace(r, ""):
+                self.assertEqual(role(doc, o)["work"], [], (r, o))
+
+    def test_needs_label_with_other_owner_keeps_its_status_rank(self):
+        doc = J(reads([it("research", 4, "owner:a", "owner:b", "status:ready", "needs:e", kind="pr")],
+                      [it("harness", 3, "owner:g", "status:doing", "needs:e", kind="pr")]))
+        self.assertEqual([(x["number"], x["status"]) for x in role(doc, "e")["work"]],
+                         [(3, "status:doing"), (4, "status:ready")])     # 担当が 2 つでも needs:e は数える
+        self.assertEqual(role(doc, "a")["excluded_anomalous"], 1)        # owner:a 側では今までどおり除く
+
+    def test_needs_label_still_excludes_waits_epics_and_unknown_status(self):
+        doc = J(reads([it("research", 1, "needs:c", "status:blocked", kind="pr"),
+                       it("research", 2, "needs:c", "status:backlog", kind="pr"),
+                       it("research", 3, "needs:c", "type:epic"),
+                       it("research", 4, "needs:c", "status:weird", kind="pr")]))
+        c = role(doc, "c")
+        self.assertEqual(c["work"], [])
+        self.assertIs(c["wake"], False)
+        self.assertEqual((c["excluded"], c["excluded_anomalous"]), (3, 1))  # 未知の状態は確かめられない側
+
+    def test_needs_label_of_another_role_is_not_an_exception(self):
+        doc = J(reads([it("research", 8, "owner:a", "needs:c", kind="pr")]))   # 状態のラベルが無い
+        self.assertEqual(role(doc, "a")["work"], [])
+        self.assertEqual(role(doc, "a")["excluded_anomalous"], 1)
+        self.assertEqual([x["number"] for x in role(doc, "c")["work"]], [8])
+
     def test_blocked_and_epic_are_not_work(self):
         doc = J(reads([it("research", 5, "owner:a", "status:blocked", "needs:c", kind="pr")],
                       [it("harness", 1, "owner:f", "type:epic")]))
@@ -112,7 +151,9 @@ class SafetyTests(unittest.TestCase):
         doc = J(reads(harness=[it("harness", 2, "owner:c", "status:review")], research_ok=False))
         self.assertIsNone(role(doc, "c")["wake"])           # 読めた側に仕事があっても
         self.assertEqual(role(doc, "c")["reason_kind"], "unread")
-        self.assertIs(role(doc, "g")["wake"], False)        # G は基盤だけ。読めている
+        # K3 の (1) の後は、どの役割も needs:<役割> のために両方のリポジトリを読む：g も読めない側があれば不明
+        self.assertIsNone(role(doc, "g")["wake"])
+        self.assertEqual(role(doc, "g")["reason_kind"], "unread")
 
     def test_sessions_not_checked_or_unknown(self):
         r = reads([it("research", 1, "owner:a", "status:ready")])
