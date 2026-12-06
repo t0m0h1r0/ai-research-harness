@@ -1,0 +1,225 @@
+#!/usr/bin/env python3
+"""v0.1 の復元（ai-research-harness #1、B 7454506851 の順 2、F 7456233572）：新しい LXC で、保全の写しから今の運用を戻す。
+
+    python3 -I tools/ops/restore.py [--from-archive <書庫のファイル>] [--work <作業の場所>] [--home <ホーム>]
+                                    [--opt <道具の置き場の親>] [--roles abcdefg] [--no-clone] [--no-venv] [--dry-run]
+
+前提：bootstrap.sh が apt・Claude Code・gh のログインを済ませた後に流す（root で）。
+写しの取り先：既定は保全の置き先（tools/ops/preserve.py の DEST、非公開）の最新の snapshots/<日時>/。--from-archive は
+保全が作った書庫のファイル（ユーザーがホストの外へ持ち出した物）。
+戻す物（写しの中の物だけ。MANIFEST の SHA-256 と照らしてから）
+  CLAUDE.md → <作業>/CLAUDE.md、claude/settings.json → <ホーム>/.claude/settings.json、
+  memory/*.md → <ホーム>/.claude/projects/<作業の名>/memory/、extra/<相対> → <作業>/<相対>、
+  triggers.json → <作業>/restore/triggers.json（定期の起動は claude.ai の側で作り直す：その時の参考）
+置く物：基盤の道具（main）を <opt>/arh-tool に、hook の本体（tools/ops/hooks の session_start.py・no_wait.py）を
+  <opt>/arh-hooks に、漏えいの検査のローカルの禁止の値の一覧の空の雛形を <opt>/arh-tool-local/leak-local.toml に（値は
+  各役割が作り直す：v0.1 の既知の制約）。
+作る物：役割ごとの作業の場所 <作業>/session-<役割>/ に研究のリポジトリ（c・e・f・g は基盤のリポジトリも）、共通の研究の
+  クローン <作業>/basilisk-cupy と、その venv（requirements/cpu.lock。GPU は v0.1 の外）。
+守り：既に在る物は上書きしない（在れば止まる）。書庫のファイルの中の絶対パス・`..`・リンク・通常でない物は拒む。
+  MANIFEST と合わない物が 1 つでもあれば、何も置かずに止まる。git の認証は保全と同じ（gh の認証、この呼び出しだけ）。
+終了の値：0 = 戻した（--dry-run は確かめが全て通った）、1 = 止まった。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+from typing import Any, Callable
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import preserve as _pv  # noqa: E402  DEST・slug・GIT_AUTH を同じ物に
+
+RESEARCH = "https://github.com/t0m0h1r0/basilisk-cupy.git"
+HARNESS = "https://github.com/t0m0h1r0/ai-research-harness.git"
+HARNESS_ROLES = set("cefg")
+HOOKS = ("session_start.py", "no_wait.py")
+
+
+class Stop(Exception):
+    pass
+
+
+def run_ok(run: Callable[..., Any], argv: list[str], what: str, cwd: str | None = None, timeout: int = 1800) -> str:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    p = run(argv, capture_output=True, text=True, timeout=timeout, cwd=cwd, env=env)
+    if p.returncode != 0:
+        raise Stop(f"{what}に失敗（終了 {p.returncode}）")
+    return p.stdout
+
+
+def git(run, *args, cwd=None, timeout=1800):
+    return run_ok(run, ["git", *_pv.GIT_AUTH, *args], f"git {args[0]} ", cwd=cwd, timeout=timeout)
+
+
+def safe_extract(arc: str, dest: str) -> str:
+    """書庫のファイルを展開する。絶対パス・`..`・リンク・通常でない物は拒む。最上位の名（日時）を返す。"""
+    with tarfile.open(arc, "r:gz") as tar:
+        tops = set()
+        for m in tar.getmembers():
+            parts = m.name.split("/")
+            if m.name.startswith("/") or ".." in parts or not (m.isfile() or m.isdir()):
+                raise Stop(f"書庫のファイルに許さない物がある（{m.name[:80]}）")
+            tops.add(parts[0])
+        if len(tops) != 1:
+            raise Stop("書庫のファイルの最上位が 1 つでない")
+        tar.extractall(dest, filter="data")
+    return tops.pop()
+
+
+def fetch_snapshot(run, tmp: str, archive: str | None) -> str:
+    """写しの場所（MANIFEST.json の在る所）を返す。"""
+    if archive:
+        top = safe_extract(archive, tmp)
+        return os.path.join(tmp, top)
+    v = json.loads(run_ok(run, ["gh", "api", f"repos/{_pv.DEST}", "--jq", "{private: .private, visibility: .visibility}"],
+                          "置き先を読む"))
+    if v.get("private") is not True or v.get("visibility") != "private":
+        raise Stop("置き先が非公開でない")
+    clone = os.path.join(tmp, "preserve")
+    git(run, "clone", "-q", "--depth", "1", f"https://github.com/{_pv.DEST}.git", clone)
+    snaps = sorted(n for n in os.listdir(os.path.join(clone, "snapshots")) if re.fullmatch(r"\d{8}T\d{6}Z", n))
+    if not snaps:
+        raise Stop("置き先に写しが無い")
+    return os.path.join(clone, "snapshots", snaps[-1])
+
+
+def plan(snap: str, work: str, home: str) -> list[tuple[str, str]]:
+    """(写しの中の物, 置く先)。MANIFEST の SHA-256 と照らす。合わない・MANIFEST に無い物があれば止まる。"""
+    with open(os.path.join(snap, "MANIFEST.json"), encoding="utf-8") as f:
+        man = json.load(f)
+    mem = os.path.join(home, ".claude", "projects", _pv.slug(work), "memory")
+    out = []
+    for m in man["files"]:
+        name = m["name"]
+        if name.startswith("/") or ".." in name.split("/"):
+            raise Stop(f"MANIFEST に許さない名がある（{name[:80]}）")
+        src = os.path.join(snap, name)
+        with open(src, "rb") as f:
+            if hashlib.sha256(f.read()).hexdigest() != m["sha256"]:
+                raise Stop(f"写しの中身が MANIFEST と合わない（{name}）")
+        if name == "CLAUDE.md":
+            dst = os.path.join(work, "CLAUDE.md")
+        elif name == "claude/settings.json":
+            dst = os.path.join(home, ".claude", "settings.json")
+        elif name.startswith("memory/"):
+            dst = os.path.join(mem, name[len("memory/"):])
+        elif name.startswith("extra/"):
+            dst = os.path.join(work, name[len("extra/"):])
+        elif name == "triggers.json":
+            dst = os.path.join(work, "restore", "triggers.json")
+        else:
+            raise Stop(f"MANIFEST に戻し先の決まっていない物がある（{name}）")
+        out.append((src, dst))
+    return out
+
+
+def place(pairs: list[tuple[str, str]]) -> None:
+    """全ての置く先が無い事を先に確かめ（1 つでも在れば何も置かない）、それから置く（上書きしない）。"""
+    there = [d for _, d in pairs if os.path.lexists(d)]
+    if there:
+        raise Stop(f"置く先に既に在る物がある（{len(there)} 件。例：{there[0]}）。上書きしない")
+    for src, dst in pairs:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        with open(src, "rb") as f, open(dst, "xb") as g:
+            g.write(f.read())
+
+
+def tools(run, opt: str, dry: bool) -> list[str]:
+    done = []
+    tool = os.path.join(opt, "arh-tool")
+    hooks = os.path.join(opt, "arh-hooks")
+    local = os.path.join(opt, "arh-tool-local", "leak-local.toml")
+    for p in (tool, hooks, local):
+        if os.path.lexists(p):
+            raise Stop(f"道具の置き場が既に在る（{p}）。上書きしない")
+    if dry:
+        return [f"取る：{tool}", f"置く：{hooks}", f"置く：{local}"]
+    git(run, "clone", "-q", HARNESS, tool)
+    os.makedirs(hooks)
+    for h in HOOKS:
+        shutil.copyfile(os.path.join(tool, "tools", "ops", "hooks", h), os.path.join(hooks, h))
+    os.makedirs(os.path.dirname(local))
+    with open(local, "x", encoding="utf-8") as f:
+        f.write("# ローカルの禁止の値の一覧（v0.1 の復元で置いた空の雛形。値は各役割が作り直す）\nforbidden = []\n")
+    done += [f"取った：{tool}", f"置いた：{hooks}", f"置いた：{local}"]
+    return done
+
+
+def workplaces(run, work: str, roles: str, clone: bool, venv: bool, dry: bool) -> list[str]:
+    done = []
+    jobs = [(os.path.join(work, "basilisk-cupy"), RESEARCH)]
+    for r in roles:
+        base = os.path.join(work, f"session-{r}")
+        jobs.append((os.path.join(base, "basilisk-cupy"), RESEARCH))
+        if r in HARNESS_ROLES:
+            jobs.append((os.path.join(base, "ai-research-harness"), HARNESS))
+    for dst, url in jobs:
+        if os.path.lexists(dst):
+            raise Stop(f"作業の場所のクローンが既に在る（{dst}）。上書きしない")
+    if dry or not clone:
+        return [f"取る：{d}" for d, _ in jobs] + (["venv：作る"] if venv else [])
+    for dst, url in jobs:
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        git(run, "clone", "-q", url, dst)
+        done.append(f"取った：{dst}")
+    if venv:
+        v = os.path.join(work, "basilisk-cupy", ".venv")
+        run_ok(run, [sys.executable, "-m", "venv", v], "venv を作る")
+        run_ok(run, [os.path.join(v, "bin", "python"), "-m", "pip", "install", "-q", "-r",
+                     os.path.join(work, "basilisk-cupy", "requirements", "cpu.lock")], "依存を入れる", timeout=3600)
+        done.append(f"作った：{v}")
+    return done
+
+
+def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--from-archive")
+    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--home", default=os.path.expanduser("~"))
+    ap.add_argument("--opt", default="/opt")
+    ap.add_argument("--roles", default="abcdefg")
+    ap.add_argument("--no-clone", action="store_true")
+    ap.add_argument("--no-venv", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(argv)
+    if not re.fullmatch(r"[a-g]+", a.roles):
+        print("=== RESTORE STOP：--roles は a〜g の文字 ===", file=out)
+        return 1
+    tmp = tempfile.mkdtemp(prefix="arh-restore-")
+    try:
+        snap = fetch_snapshot(run, tmp, a.from_archive)
+        pairs = plan(snap, a.work, a.home)
+        there = [d for _, d in pairs if os.path.lexists(d)]
+        if there:
+            raise Stop(f"置く先に既に在る物がある（{len(there)} 件。例：{there[0]}）。上書きしない")
+        print(f"== 写し：{os.path.basename(snap)}、戻す物 {len(pairs)}（MANIFEST と全て一致）", file=out)
+        notes = tools(run, a.opt, True) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, True)
+        if a.dry_run:
+            for n in notes:
+                print("  " + n, file=out)
+            print("=== RESTORE DRY-RUN（何も置いていない） ===", file=out)
+            return 0
+        place(pairs)
+        print(f"== 戻した：{len(pairs)}", file=out)
+        for n in tools(run, a.opt, False) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, False):
+            print("  " + n, file=out)
+        print("=== RESTORE DONE ===", file=out)
+        return 0
+    except (Stop, OSError, ValueError, KeyError, tarfile.TarError) as e:
+        print(f"=== RESTORE STOP：{e} ===", file=out)
+        return 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

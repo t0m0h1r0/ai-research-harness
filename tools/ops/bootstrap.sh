@@ -1,0 +1,66 @@
+#!/bin/bash
+# v0.1 の立ち上げ（ai-research-harness #1、B 7454506851 の順 2、F 7456233572）。新しい LXC（Debian 13）の root の端末で 1 回。
+# 人の操作は 2 回（LXC を作る・この台本を流す文を 1 回貼る）、時刻の条件なし。待ち（取得・展開・ログイン）は台本が持つ。
+#
+#   REV=<基盤のコミット 40 桁> bash bootstrap.sh            本番：ログインし、最後に試しの役割（既定 g）の会話を開く
+#   REV=<…> ARH_REHEARSAL=1 bash bootstrap.sh               通し稽古（試験用の LXC）：場所を /var/tmp/arh-rehearsal の下に、
+#                                                            ログイン・会話・venv をしない。写しは --from-archive の書庫のファイル
+# 段：0 ホストの検査 → 1 apt → 2 Claude Code（版を固定） → 3 gh のログイン → 4 基盤の道具を REV で取る → 5 restore.py → 6 会話
+set -eu
+CLAUDE_VERSION=2.1.332
+ROLE=${ROLE:-g}
+REV=${REV:?REV（基盤のコミット 40 桁）が要る}
+stop() { echo "=== BOOTSTRAP ABORT step=$1 ==="; exit 1; }
+[[ "$REV" =~ ^[0-9a-f]{40}$ ]] || stop "rev（40 桁でない）"
+[[ "$ROLE" =~ ^[a-g]$ ]] || stop "role（a〜g の 1 文字）"
+[ "$(id -u)" = 0 ] || stop "root（root で流す）"
+if [ "${ARH_REHEARSAL:-0}" = 1 ]; then
+  BASE=/var/tmp/arh-rehearsal; WORK=$BASE/work; RHOME=$BASE/home; OPT=$BASE/opt
+  [ -e /etc/arh-test-host ] && [ ! -e /opt/arh-tool-local ] || stop "rehearsal-host（稽古は試験用のホストだけ）"
+  [ -n "${ARCHIVE:-}" ] && [ -f "$ARCHIVE" ] || stop "rehearsal-archive（ARCHIVE に書庫のファイル）"
+  [ ! -e "$BASE" ] || stop "rehearsal-leftover（$BASE が既に在る）"
+else
+  WORK="$HOME/work"; RHOME="$HOME"; OPT=/opt
+  # 0：研究のホスト・既に立ち上げた所では止まる（上書きしない）
+  [ ! -e /opt/arh-tool-local ] || stop "host（漏えいの検査の置き場が在る：研究のホストか、立ち上げ済み）"
+  [ ! -e "$WORK/CLAUDE.md" ] || stop "host（共通の指示が既に在る）"
+  [ ! -e /etc/arh-test-host ] || stop "host（試験用のホスト：本番は新しい LXC で。稽古は ARH_REHEARSAL=1）"
+fi
+echo "== 0 ホストの検査：通った（作業の場所 $WORK）"
+# 1：包み（Debian の公式の包み）
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq >/dev/null && apt-get install -y -qq git gh python3 python3-venv curl ca-certificates >/dev/null || stop "apt"
+echo "== 1 包み：$(git --version | cut -d' ' -f3)・gh $(gh --version | head -1 | cut -d' ' -f3)・$(python3 --version)"
+# 2：Claude Code（公式の入れ方、版を固定。稽古では入れない：試験用のホストの既存の物を変えない）
+if [ "${ARH_REHEARSAL:-0}" != 1 ]; then
+  export PATH="$HOME/.local/bin:$PATH"
+  if ! claude --version 2>/dev/null | grep -q "^$CLAUDE_VERSION "; then
+    curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_VERSION" >/dev/null || stop "claude-install"
+  fi
+  claude --version 2>/dev/null | grep -q "^$CLAUDE_VERSION " || stop "claude-version（$CLAUDE_VERSION でない）"
+  echo "== 2 Claude Code：$CLAUDE_VERSION"
+  # 3：gh のログイン（端末で。ブラウザで表示の符号を入れる）。保全の置き先（非公開）と git の取得に使う
+  gh auth status >/dev/null 2>&1 || gh auth login --hostname github.com --git-protocol https --web </dev/tty || stop "gh-login"
+  gh auth status >/dev/null 2>&1 || stop "gh-login（ログインできていない）"
+  echo "== 3 gh：ログイン済み"
+fi
+# 4：基盤の道具を REV で取る（restore.py をそこから流す。/opt の道具は restore.py が main で別に取る）
+T=$(mktemp -d /var/tmp/arh-bootstrap-XXXXXX)
+trap 'rm -rf "$T"' EXIT
+git clone -q https://github.com/t0m0h1r0/ai-research-harness.git "$T/h" && git -C "$T/h" checkout -q "$REV" \
+  && [ "$(git -C "$T/h" rev-parse HEAD)" = "$REV" ] || stop "harness-rev"
+echo "== 4 基盤の道具：$(git -C "$T/h" rev-parse --short HEAD)"
+# 5：復元（写しを戻し、道具・hook・作業の場所・venv を作る。既に在る物は上書きしない）
+if [ "${ARH_REHEARSAL:-0}" = 1 ]; then
+  mkdir -p "$WORK" "$RHOME" "$OPT"
+  python3 -I "$T/h/tools/ops/restore.py" --from-archive "$ARCHIVE" --work "$WORK" --home "$RHOME" --opt "$OPT" --roles "$ROLE" --no-venv \
+    || stop "restore"
+  echo "=== BOOTSTRAP REHEARSAL END（$BASE。消す時：rm -rf $BASE） ==="
+  exit 0
+fi
+python3 -I "$T/h/tools/ops/restore.py" --work "$WORK" --home "$RHOME" --opt "$OPT" || stop "restore"
+# 6：試しの役割の会話を、その作業の場所で開く（初めての起動で Claude のログインを求められる：端末で済ませる）
+echo "== 6 役割 $ROLE の会話を開く。ログインを済ませ、役割が GitHub から自分のキューを読み、未完了の仕事を 1 つ再開するのを見る"
+echo "== 止め方：会話の中で /exit。全ての役割の起こし方は v0.1 の文書の起動の表"
+cd "$WORK/session-$ROLE"
+exec claude "あなたは役割 $(echo "$ROLE" | tr a-g A-G)。$WORK/CLAUDE.md と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の自分の行を読み、自分のキュー（GitHub の owner:$ROLE・needs:$ROLE、PR を含む）から始めてください。これは新しい環境への復元の後の最初の会話です。"

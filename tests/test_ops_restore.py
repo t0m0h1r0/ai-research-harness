@@ -1,0 +1,239 @@
+"""tools/ops/restore.py（v0.1 の復元）の試験。git・gh は偽（本物の GitHub に触れない）。書庫のファイルは試験の中で作る。"""
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "tools", "ops"))
+spec = importlib.util.spec_from_file_location("restore", os.path.join(HERE, "..", "tools", "ops", "restore.py"))
+RS = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(RS)
+STAMP = "20261206T090000Z"
+
+
+class World:
+    def __init__(self):
+        self.root = tempfile.mkdtemp(prefix="arh-rs-test-")
+        self.work, self.home, self.opt = (os.path.join(self.root, x) for x in ("work", "home", "opt"))
+        self.snap = os.path.join(self.root, "src", STAMP)
+        self.files = {"CLAUDE.md": b"# common\n", "claude/settings.json": b"{}\n", "memory/MEMORY.md": b"- x\n",
+                      "memory/a.md": b"a\n", "extra/session-e/keep/r.py": b"print(1)\n", "triggers.json": b"[]\n"}
+        self.calls = []
+        self.write_snap()
+
+    def write_snap(self, man_override=None):
+        shutil.rmtree(self.snap, ignore_errors=True)
+        for n, b in self.files.items():
+            p = os.path.join(self.snap, n)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "wb") as f:
+                f.write(b)
+        man = {"files": [{"name": n, "sha256": hashlib.sha256(b).hexdigest(), "bytes": len(b)} for n, b in self.files.items()]}
+        if man_override:
+            man_override(man)
+        with open(os.path.join(self.snap, "MANIFEST.json"), "w", encoding="utf-8") as f:
+            json.dump(man, f)
+
+    def archive(self, extra_member=None):
+        p = os.path.join(self.root, "a.tar.gz")
+        if os.path.exists(p):
+            os.unlink(p)
+        with tarfile.open(p, "w:gz") as tar:
+            tar.add(self.snap, arcname=STAMP)
+            if extra_member:
+                extra_member(tar)
+        return p
+
+    def run(self, argv, **kw):
+        self.calls.append(list(argv))
+        if argv[0] == "gh":
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"private": True, "visibility": "private"}), "")
+        if argv[0] == "git":
+            assert argv[1:5] == RS._pv.GIT_AUTH and kw.get("env", {}).get("GIT_TERMINAL_PROMPT") == "0"
+            args = argv[5:]
+            if args[0] == "clone":
+                dst = args[-1]
+                os.makedirs(dst)
+                if args[-2].endswith(RS._pv.DEST + ".git"):                      # 置き先：写しを 2 つ
+                    shutil.copytree(self.snap, os.path.join(dst, "snapshots", STAMP))
+                    os.makedirs(os.path.join(dst, "snapshots", "20261205T000000Z"))
+                elif args[-2] == RS.HARNESS:
+                    for h in RS.HOOKS:
+                        p = os.path.join(dst, "tools", "ops", "hooks", h)
+                        os.makedirs(os.path.dirname(p), exist_ok=True)
+                        with open(p, "w") as f:
+                            f.write(f"# {h}\n")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+        return subprocess.CompletedProcess(argv, 0, "", "")                    # venv・pip
+
+    def main(self, *args):
+        out = io.StringIO()
+        code = RS.main(["--work", self.work, "--home", self.home, "--opt", self.opt, *args], run=self.run, out=out)
+        return code, out.getvalue()
+
+    def close(self):
+        shutil.rmtree(self.root, ignore_errors=True)
+
+
+class RestoreTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(self.w.close)
+
+    def mem(self, n):
+        return os.path.join(self.w.home, ".claude", "projects", RS._pv.slug(self.w.work), "memory", n)
+
+    def test_restore_from_archive_places_everything(self):
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "eg", "--no-venv")
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.w.work, "CLAUDE.md"), "rb") as f:
+            self.assertEqual(f.read(), b"# common\n")
+        self.assertTrue(os.path.isfile(os.path.join(self.w.home, ".claude", "settings.json")))
+        self.assertTrue(os.path.isfile(self.mem("a.md")))
+        self.assertTrue(os.path.isfile(os.path.join(self.w.work, "session-e", "keep", "r.py")))
+        self.assertTrue(os.path.isfile(os.path.join(self.w.work, "restore", "triggers.json")))
+        with open(os.path.join(self.w.opt, "arh-tool-local", "leak-local.toml")) as f:
+            self.assertIn("forbidden = []", f.read())
+        for h in RS.HOOKS:
+            self.assertTrue(os.path.isfile(os.path.join(self.w.opt, "arh-hooks", h)))
+        clones = [c[-1] for c in self.w.calls if c[0] == "git" and "clone" in c]
+        self.assertEqual(sorted(os.path.relpath(c, self.w.root) for c in clones), sorted([
+            "opt/arh-tool", "work/basilisk-cupy", "work/session-e/basilisk-cupy", "work/session-e/ai-research-harness",
+            "work/session-g/basilisk-cupy", "work/session-g/ai-research-harness"]))
+        self.assertFalse(any(c[0] == "gh" for c in self.w.calls))                  # 書庫からは置き先を読まない
+        self.assertFalse([n for n in os.listdir(tempfile.gettempdir()) if n.startswith("arh-restore-") and
+                          os.path.getmtime(os.path.join(tempfile.gettempdir(), n)) > os.path.getmtime(self.w.root)])
+
+    def test_restore_from_repo_takes_the_latest_snapshot(self):
+        code, out = self.w.main("--roles", "a", "--no-venv")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"写し：{STAMP}", out)
+        self.assertTrue(any(c[0] == "gh" for c in self.w.calls))
+
+    def test_dry_run_places_nothing(self):
+        code, out = self.w.main("--from-archive", self.w.archive(), "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertIn("DRY-RUN", out)
+        self.assertFalse(os.path.exists(self.w.work) or os.path.exists(self.w.opt))
+        self.assertFalse(any(c[0] == "git" for c in self.w.calls))
+
+    def test_manifest_mismatch_stops_before_placing(self):
+        self.w.write_snap(lambda m: m["files"][0].update(sha256="0" * 64))
+        code, out = self.w.main("--from-archive", self.w.archive())
+        self.assertEqual(code, 1)
+        self.assertIn("MANIFEST と合わない", out)
+        self.assertFalse(os.path.exists(self.w.work))
+
+    def test_unknown_name_and_traversal_in_manifest_stop(self):
+        self.w.files["other/x"] = b"x"
+        self.w.write_snap()
+        code, out = self.w.main("--from-archive", self.w.archive())
+        self.assertEqual((code, "戻し先の決まっていない物" in out), (1, True))
+        del self.w.files["other/x"]
+        self.w.write_snap(lambda m: m["files"].append({"name": "extra/../../x", "sha256": "0" * 64}))
+        code, out = self.w.main("--from-archive", self.w.archive())
+        self.assertEqual((code, "許さない名" in out), (1, True))
+
+    def test_archive_with_link_or_traversal_or_two_tops_stops(self):
+        def link(tar):
+            ti = tarfile.TarInfo(f"{STAMP}/ln")
+            ti.type, ti.linkname = tarfile.SYMTYPE, "/etc/passwd"
+            tar.addfile(ti)
+
+        def up(tar):
+            ti = tarfile.TarInfo("../evil")
+            ti.size = 1
+            tar.addfile(ti, io.BytesIO(b"x"))
+
+        def two(tar):
+            ti = tarfile.TarInfo("other/x")
+            ti.size = 1
+            tar.addfile(ti, io.BytesIO(b"x"))
+        for fn, why in ((link, "許さない物"), (up, "許さない物"), (two, "最上位が 1 つでない")):
+            code, out = self.w.main("--from-archive", self.w.archive(fn))
+            self.assertEqual((code, why in out), (1, True), why)
+            self.assertFalse(os.path.exists(self.w.work))
+
+    def test_existing_targets_are_not_overwritten(self):
+        os.makedirs(self.w.work)
+        with open(os.path.join(self.w.work, "CLAUDE.md"), "w") as f:
+            f.write("old\n")
+        code, out = self.w.main("--from-archive", self.w.archive())
+        self.assertEqual(code, 1)
+        self.assertIn("上書きしない", out)
+        with open(os.path.join(self.w.work, "CLAUDE.md")) as f:
+            self.assertEqual(f.read(), "old\n")
+        self.assertFalse(os.path.exists(self.mem("a.md")))                        # 1 つでも在れば何も置かない
+
+    def test_place_refuses_existing_and_dry_run_sees_it(self):
+        os.makedirs(self.w.root + "/x")
+        dst = os.path.join(self.w.root, "x", "d")
+        with open(dst, "w") as f:
+            f.write("old")
+        with self.assertRaises(RS.Stop):
+            RS.place([(os.path.join(self.w.snap, "CLAUDE.md"), dst)])
+        with open(dst) as f:
+            self.assertEqual(f.read(), "old")
+        os.makedirs(self.w.work)
+        with open(os.path.join(self.w.work, "CLAUDE.md"), "w") as f:
+            f.write("old\n")
+        code, out = self.w.main("--from-archive", self.w.archive(), "--dry-run")
+        self.assertEqual((code, "上書きしない" in out), (1, True))
+
+    def test_existing_tools_or_clones_stop(self):
+        os.makedirs(os.path.join(self.w.opt, "arh-tool"))
+        code, out = self.w.main("--from-archive", self.w.archive())
+        self.assertEqual((code, "道具の置き場が既に在る" in out), (1, True))
+        shutil.rmtree(self.w.opt)
+        os.makedirs(os.path.join(self.w.work, "session-a", "basilisk-cupy"))
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "a")
+        self.assertEqual((code, "クローンが既に在る" in out), (1, True))
+
+    def test_venv_is_built_from_the_cpu_lock(self):
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "a")
+        self.assertEqual(code, 0, out)
+        clones = [os.path.relpath(c[-1], self.w.root) for c in self.w.calls if c[0] == "git" and "clone" in c]
+        self.assertNotIn("work/session-a/ai-research-harness", clones)                 # a は研究のリポジトリだけ
+        pip = [c for c in self.w.calls if "pip" in c]
+        self.assertEqual(len(pip), 1)
+        self.assertTrue(pip[0][-1].endswith(os.path.join("basilisk-cupy", "requirements", "cpu.lock")))
+
+    def test_bad_roles_and_private_check(self):
+        code, out = self.w.main("--roles", "xyz")
+        self.assertEqual(code, 1)
+        real = self.w.run
+
+        def run(argv, **kw):
+            if argv[0] == "gh":
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"private": False, "visibility": "public"}), "")
+            return real(argv, **kw)
+        self.w.run = run
+        code, out = self.w.main()
+        self.assertEqual((code, "非公開でない" in out), (1, True))
+
+
+class BootstrapTests(unittest.TestCase):
+    def test_bootstrap_parses_and_guards(self):
+        p = os.path.join(HERE, "..", "tools", "ops", "bootstrap.sh")
+        self.assertEqual(subprocess.run(["bash", "-n", p]).returncode, 0)
+        with open(p, encoding="utf-8") as f:
+            src = f.read()
+        self.assertIn("人の操作は 2 回", src)
+        self.assertIn('CLAUDE_VERSION=2.1.332', src)
+        for guard in ("/opt/arh-tool-local", "/etc/arh-test-host", "$WORK/CLAUDE.md"):
+            self.assertIn(guard, src)
+        r = subprocess.run(["bash", p], capture_output=True, text=True, env={"PATH": os.environ["PATH"], "REV": "abc"})
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("step=rev", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
