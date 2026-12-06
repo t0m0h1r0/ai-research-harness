@@ -390,8 +390,10 @@ printf '%s' "$1" > "$PWD/argv.txt"
 while :; do echo "偽の最初の答え"; sleep 0.2; done
 """
 
-    def test_records_screen_and_asks_for_first_and_handover(self):
-        code, out = self.main("start", "a", "--trial", claude=self.fake("echo", self.FAKE_ECHO))
+    def test_stop_extracts_first_and_handover_from_the_screen(self):
+        """#1 B 7460126462：最初の答えと引き継ぎは、役割に書かせる頼みに依らず、止める時に画面の記録から機械で作る。"""
+        code, out = self.main("start", "a", "--trial", "--task", "t0m0h1r0/ai-research-harness#20",
+                              claude=self.fake("echo", self.FAKE_ECHO))
         self.assertEqual(code, 0, out)
         hd = os.path.join(self.work, "session-a", "handover")
         stamp = "20261206T160000Z"
@@ -400,10 +402,11 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
                                (("screen", ".log"), ("first", ".md"), ("handover", ".md"))})
         self.assertEqual(os.stat(hd).st_mode & 0o777, 0o700)
         self.assertEqual(os.stat(rec["screen"]).st_mode & 0o777, 0o600)
-        self.assertIn(f"== 記録：{rec['screen']}（画面）・{rec['first']}（最初の答え）・{rec['handover']}（引き継ぎ）", out)
+        self.assertIn(f"== 記録：{rec['screen']}（画面）。止める時に、ここから {stamp}-first.md（画面の文）と "
+                      f"{stamp}-handover.md（止めた時の事実と最後の画面）を作る", out)
         text = self.wait_argv("a")
-        self.assertIn(f"最初の答え（何から再開するか、その理由）を {rec['first']} に", text)
-        self.assertIn(f"引き継ぎ（どこまで進んだか・次の一歩）を {rec['handover']} に書いてください", text)
+        self.assertNotIn("handover", text)                                   # 役割に書かせる頼みはもう無い
+        self.assertFalse(os.path.exists(rec["first"]) or os.path.exists(rec["handover"]))
         for _ in range(50):                                                  # 画面の出力が機械で残る
             with open(rec["screen"], encoding="utf-8", errors="replace") as f:
                 if "偽の最初の答え" in f.read():
@@ -411,11 +414,148 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
             time.sleep(0.1)
         else:
             self.fail("画面の記録に出力が入らない")
-        with open(rec["first"], "w") as f:
-            f.write("最初の答え\n")
+        pid = self.lock("a")["pid"]
         code, out = self.main("stop", "a")
         self.assertEqual(code, 0, out)
-        self.assertIn(f"== 記録：{hd}（中身の在る物：screen・first）", out)
+        self.assertIn("== 画面の記録から作った：first・handover", out)
+        self.assertIn(f"== 記録：{hd}（中身の在る物：screen・first・handover）", out)
+        with open(rec["first"], encoding="utf-8") as f:
+            first = f.read()
+        self.assertIn("偽の最初の答え", first)
+        self.assertEqual(first.count("偽の最初の答え\n"), 1)                    # 重ねない
+        with open(rec["handover"], encoding="utf-8") as f:
+            hand = f.read()
+        for want in ("- 止めた：2026-12-06T16:00:00Z", f"- 番号：{pid}", "- 信号：SIGTERM", "- 起こした：2026-12-06T16:00:00Z",
+                     "- 名指しの仕事：t0m0h1r0/ai-research-harness#20", "- 確かめの形：はい", "# 最後の画面", "偽の最初の答え"):
+            self.assertIn(want, hand)
+        for k in ("first", "handover"):
+            self.assertEqual(os.stat(rec[k]).st_mode & 0o777, 0o600)
+
+    def test_extraction_does_not_overwrite(self):
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        rec = self.lock("a")["records"]
+        with open(rec["first"], "w") as f:
+            f.write("人が書いた\n")
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("== 画面の記録から作った：handover", out)
+        with open(rec["first"]) as f:
+            self.assertEqual(f.read(), "人が書いた\n")
+
+    def test_screen_text_on_a_real_claude_screen(self):
+        """実物の画面の記録（Claude Code 2.1.332 を tmux の pipe-pane で取った物。会話の識別は 0 に替えた）：語は空白でなく桁の
+        移動で描かれ、描き直しで同じ行が何度も出る。"""
+        with open(os.path.join(HERE, "fixtures", "claude_screen_2.1.332.log"), "rb") as f:
+            data = f.read()
+        self.assertIn(b"\x1b[32G#20\x1b[36G", data)                       # 素材が実物の形である事（桁の移動で語を置く）
+        seen, last = RL.screen_text(data)
+        self.assertIn("● キューを読んで再開する仕事は #20 です", seen)
+        self.assertIn("● キューを読んで再開する仕事は #20 です", last)
+        self.assertIn("❯ これは画面の記録の形を取る試しです。道具を使わず、『キューを読んで再開する仕事は #20", seen)
+        self.assertTrue(any("toughest coding tasks." in x for x in seen))
+        self.assertFalse([x for x in seen if "\x1b" in x or "tmux;" in x or x.strip() in ("55", "78")])
+        self.assertEqual(len(seen), len(set(seen)))
+        self.assertLess(len(seen), 60)
+
+    def test_huge_moves_do_not_eat_memory(self):
+        """C の #178 の重要：ESC [ <大きい数> C・G・H の後の 1 字で、幅の大きい行を作らない（列・行に上限）。"""
+        t0 = time.time()
+        for seq in (b"\x1b[2000000000Cx", b"\x1b[2000000000Gx", b"\x1b[2000000000;2000000000Hx", b"\x1b[2000000000Bx",
+                    b"\t" * 100000 + b"x", b"\n" * 300000 + b"x"):
+            seen, last = RL.screen_text(seq + b"\r\nok")
+            self.assertTrue(all(len(x) <= RL.MAX_COL + 1 for x in seen), seq[:20])
+        self.assertLess(time.time() - t0, 10)
+        seen, _ = RL.screen_text(b"\x1b[995Gabcdefgh\x1b[?25h")
+        self.assertEqual(seen, [" " * 994 + "abcdef"])                         # 上限の桁（1000）を越えた字は捨てる
+        seen, _ = RL.screen_text(b"\x1b[99999999Cx\x1b[?25h")                # E の #178 の軽微：1 億字の行を作らない
+        self.assertEqual(seen, [])
+
+    def _long_record(self, size):
+        """E の #178 の再現の形：200 行の出力の後に「2 行上へ・描き終わり」を繰り返す（実物の描き方と同じ種類の制御）。"""
+        parts, k, n = [], 0, 0
+        while n < size:
+            block = "".join(f"出力 {k}-{j}\r\n" for j in range(200)) + "\x1b[2A\x1b[?25h"
+            parts.append(block)
+            n += len(block.encode())
+            k += 1
+        return "".join(parts).encode(), k
+
+    def test_long_record_is_linear_and_last_screen_is_a_screen(self):
+        data, blocks = self._long_record(4 << 20)
+        t0 = time.time()
+        seen, last = RL.screen_text(data)
+        took = time.time() - t0
+        self.assertLess(took, 30, took)                                     # E の測りで 79 秒（2 乗の形）
+        self.assertLessEqual(len(last), RL.HEIGHT)                          # 最後の画面は画面の高さまで
+        self.assertIn(f"出力 {blocks - 1}-199", last)
+        self.assertEqual(len(seen), RL.MAX_LINES)                           # 行の数の上限
+        self.assertEqual(seen[:3], ["出力 0-0", "出力 0-1", "出力 0-2"])        # はみ出した上の行も文に移る（先頭から順に）
+
+    def test_scrolled_out_lines_are_kept_in_order(self):
+        data = "".join(f"行 {j}\r\n" for j in range(RL.HEIGHT * 3)).encode() + b"\x1b[?25h"
+        seen, last = RL.screen_text(data)
+        self.assertEqual(seen, [f"行 {j}" for j in range(RL.HEIGHT * 3)])
+        self.assertEqual(last[-1], f"行 {RL.HEIGHT * 3 - 1}")
+        self.assertEqual(len(last), RL.HEIGHT - 1)
+
+    def test_record_bigger_than_head_and_tail(self):
+        real_head, real_tail = RL.HEAD, RL.TAIL
+        RL.HEAD, RL.TAIL = 4000, 2000
+        self.addCleanup(setattr, RL, "HEAD", real_head)
+        self.addCleanup(setattr, RL, "TAIL", real_tail)
+        data = b"".join(f"r{j}\r\n".encode() for j in range(3000)) + b"\x1b[?25h"
+        seen, last = RL.screen_text(data)
+        self.assertIn(f"画面の記録 {len(data)} バイトのうち、先頭 4000 バイトだけを解いた", seen[0])
+        self.assertEqual(seen[1], "r0")
+        self.assertNotIn("r2999", seen)
+        self.assertEqual(last[0], "（末尾 2000 バイトから写した画面）")
+        self.assertEqual(last[-1], "r2999")
+
+    def test_stop_survives_a_bad_screen_and_extraction_failure(self):
+        """止めた後の補助（記録から作る）が失敗しても、止めた事は終了 0 で伝える。大きな移動の記録でも数秒で終わる。"""
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        rec = self.lock("a")["records"]
+        with open(rec["screen"], "ab") as f:
+            f.write(b"\x1b[2000000000;2000000000Hx\r\n\x1b[2000000000Cy\x1b[?25h")
+        t0 = time.time()
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 0, out)
+        self.assertLess(time.time() - t0, 15)
+        self.assertIn("== 画面の記録から作った：first・handover", out)
+        self.assertEqual(self.main("start", "b")[0], 0)
+        self.wait_argv("b")
+        real = RL.screen_text
+        RL.screen_text = lambda data: (_ for _ in ()).throw(MemoryError())
+        self.addCleanup(setattr, RL, "screen_text", real)
+        code, out = self.main("stop", "b")
+        self.assertEqual(code, 0, out)
+        self.assertIn("== 役割 b を止めた", out)
+        self.assertIn("== 画面の記録から作れなかった（MemoryError）。役割は止めた", out)
+
+    def test_records_outside_handover_are_not_used(self):
+        """C の #178 の軽微：印の記録の場所が handover/ の下でなければ、作らない。"""
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        p = os.path.join(self.work, ".arh-roles", "a.json")
+        with open(p) as f:
+            lk = json.load(f)
+        elsewhere = os.path.join(self.root, "elsewhere.md")
+        lk["records"]["first"] = elsewhere
+        with open(p, "w") as f:
+            json.dump(lk, f)
+        code, out = self.main("stop", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("の下でない：画面の記録から作らない", out)
+        self.assertFalse(os.path.exists(elsewhere))
+
+    def test_screen_text_small_cases(self):
+        self.assertEqual(RL.screen_text("あい\x1b[6Gう".encode())[0], ["あい う"])        # 全角は 2 桁
+        self.assertEqual(RL.screen_text(b"abc\x1b7\r\x1b[1BX\x1b8d")[0], ["abcd", "X"])   # 覚える・戻す
+        self.assertEqual(RL.screen_text(b"one\x1b[?25h\r\x1b[Ktwo\x1b[?25h")[0], ["one", "two"])
+        self.assertEqual(RL.screen_text(b"\x1b[1;1Habc\x1b[?25h\x1b[1;1Hxyz\x1b[?25h")[0], ["abc", "xyz"])   # 消さずに上書き
+        self.assertEqual(RL.screen_text(b"a\x1b]0;title\x07b\x1bPtmux;x\x1b\\c")[0], ["abc"])
 
     def test_same_second_restart_gets_a_new_record_name(self):
         self.assertEqual(self.main("start", "a")[0], 0)
