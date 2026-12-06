@@ -28,7 +28,11 @@ GitHub の外の写し（その 68 の 5）：写した後に、同じ物を 1 �
      コミットの値と見分けられない）。
   3. 追記だけ：置き先の `snapshots/<UTC の日時>/` が既に在れば止まる。消さない・上書きしない。push は早送りだけ
      （拒まれたら止まる。--force は使わない）。
-終了の値：0 = 写した（--dry-run は確かめが全て通った）、1 = 止まった（何も写していない）。
+同じ中身なら写さない（v0.2.0-1、#1 F の順）：置き先の最新の写しの MANIFEST と、写す物の (名, SHA-256) の組が全て同じなら、
+新しい写しも書庫のファイルも作らずに終わる（`=== PRESERVE SAME`）。MANIFEST の他の欄（読んだ日時・基盤の版・写さない物・
+出所）の違いは見ない。--triggers を渡さない時は、前の写しの triggers.json を引き継ぐ（同じく門を通す）：最新の写しだけを
+戻す復元が、定期の起動の一覧を失わないため。--dry-run は置き先を取らないので、この 2 つは本番でだけ効く。
+終了の値：0 = 写した・同じ中身で写さなかった（--dry-run は確かめが全て通った）、1 = 止まった（何も写していない）。
 """
 
 from __future__ import annotations
@@ -285,6 +289,38 @@ def git(run: Callable[..., Any], *args: str, cwd: str | None = None) -> str:
     return p.stdout
 
 
+SNAP_NAME = re.compile(r"\d{8}T\d{6}Z")
+
+
+def latest_snapshot(clone: str) -> str | None:
+    """置き先の最新の写しの場所（名は日時の形だけを見る。無ければ None）。"""
+    d = os.path.join(clone, "snapshots")
+    names = sorted(n for n in os.listdir(d) if SNAP_NAME.fullmatch(n)) if os.path.isdir(d) else []
+    return os.path.join(d, names[-1]) if names else None
+
+
+def prev_files(prev: str) -> tuple[list[dict] | None, str | None]:
+    """最新の写しの MANIFEST の files と、壊れていればその理由。置き先の写しの中に、MANIFEST の全てのファイルが在り（リンク
+    でない）、SHA-256 が合う時だけ files を返す（C の #171 の重要 1：置き先の側が欠けた写しを「同じ」の相手にしない）。"""
+    try:
+        with open(os.path.join(prev, "MANIFEST.json"), encoding="utf-8") as f:
+            files = json.load(f)["files"]
+        want = {m["name"]: m["sha256"] for m in files}
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        return None, f"MANIFEST を読めない：{type(e).__name__}"
+    got, hits = load([(os.path.join(prev, n), n) for n in want])
+    if hits:
+        return None, hits[0]
+    bad = [n for n, d in got if hashlib.sha256(d).hexdigest() != want[n]]
+    if bad:
+        return None, f"SHA-256 が合わない：{bad[0]}"
+    return files, None
+
+
+def file_set(files: list[dict]) -> set[tuple[str, str]]:
+    return {(m["name"], m["sha256"]) for m in files}
+
+
 def harness_head(run: Callable[..., Any]) -> str:
     p = run(["gh", "api", "repos/t0m0h1r0/ai-research-harness/commits/main", "--jq", ".sha"],
             capture_output=True, text=True, timeout=60)
@@ -325,24 +361,58 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         if sum(len(d) for _, d in items) > MAX_TOTAL:
             raise Stop(f"写す物の合計が {MAX_TOTAL} バイトを超える")
         stamp = now().strftime("%Y%m%dT%H%M%SZ")
-        manifest = {"snapshot": stamp, "dest": DEST, "visibility": v, "harness_main": harness_head(run),
-                    "files": [{"name": rel, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
-                              for rel, data in items],
-                    "skipped": skipped, "sources": [source_of(os.path.join(a.work, s)) for s in SOURCES_GIT]}
-        print(f"== 写す物：{len(items)} ファイル（記憶 {sum(r.startswith('memory/') for r, _ in items)}、"
-              f"各役割の残す物 {sum(r.startswith('extra/') for r, _ in items)}、定期の起動 {int(bool(a.triggers))}）、"
-              f"写さない物 {len(skipped)}、門：当たり 0", file=out)
-        mbytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-        mhits = gate_bytes([("MANIFEST.json", mbytes)])         # MANIFEST も門を通す（E 7455170485 の重要 1）
-        if mhits:
-            raise Stop("認証の形の門に当たった：" + "；".join(mhits))
+        head = harness_head(run)
+        srcs = [source_of(os.path.join(a.work, s)) for s in SOURCES_GIT]
+
+        def build(items, carried):
+            manifest = {"snapshot": stamp, "dest": DEST, "visibility": v, "harness_main": head,
+                        "files": [{"name": rel, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+                                  for rel, data in items],
+                        "skipped": skipped, "sources": srcs}
+            if carried:
+                manifest["triggers_from"] = carried
+            mbytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            mhits = gate_bytes([("MANIFEST.json", mbytes)])     # MANIFEST も門を通す（E 7455170485 の重要 1）
+            if mhits:
+                raise Stop("認証の形の門に当たった：" + "；".join(mhits))
+            return manifest, mbytes
+
+        def report(items, trig):
+            print(f"== 写す物：{len(items)} ファイル（記憶 {sum(r.startswith('memory/') for r, _ in items)}、"
+                  f"各役割の残す物 {sum(r.startswith('extra/') for r, _ in items)}、定期の起動 {trig}）、"
+                  f"写さない物 {len(skipped)}、門：当たり 0", file=out)
+
+        manifest, mbytes = build(items, None)
         archive_place(home, stamp)                               # 書庫の場所を先に確かめる
         if a.dry_run:
-            print("=== PRESERVE DRY-RUN（書いていない） ===", file=out)
+            report(items, "1" if a.triggers else "0（本番では前の写しから引き継ぐ）")
+            print("=== PRESERVE DRY-RUN（書いていない。同じ中身かは本番で置き先を取って見る） ===", file=out)
             return 0
         tmp = tempfile.mkdtemp(prefix="arh-preserve-", dir=tmp_parent)
         clone = os.path.join(tmp, "dest")
         git(run, "clone", "-q", "--depth", "1", f"https://github.com/{DEST}.git", clone)
+        prev = latest_snapshot(clone)
+        trig = "1" if a.triggers else "0"
+        pfiles, broken = (prev_files(prev) if prev else (None, None))
+        if broken:                                               # C の #171 の重要 1・軽微 2：壊れた写しを「同じ」の相手にしない
+            print(f"== 最新の写し snapshots/{os.path.basename(prev)} が MANIFEST と合わない（{broken}）："
+                  "同じと読まず、新しく写す（引き継ぎもしない）", file=out)
+        if pfiles is not None:
+            if not a.triggers and any(m["name"] == "triggers.json" for m in pfiles):
+                got, ghits = load([(os.path.join(prev, "triggers.json"), "triggers.json")])
+                ghits += gate_bytes(got)
+                if ghits:
+                    raise Stop("前の写しの定期の起動の一覧が門に当たった：" + "；".join(ghits))
+                items = items + got
+                manifest, mbytes = build(items, os.path.basename(prev))
+                trig = f"1（前の写し {os.path.basename(prev)} から引き継いだ）"
+            report(items, trig)
+            if file_set(manifest["files"]) == file_set(pfiles):
+                print(f"=== PRESERVE SAME：最新の写し snapshots/{os.path.basename(prev)} と同じ中身（{len(items)} ファイル。"
+                      "置き先の写しの実在と SHA-256 も確かめた）。写していない（書庫のファイルも作らない） ===", file=out)
+                return 0
+        else:
+            report(items, trig)
         target = os.path.join(clone, "snapshots", stamp)
         if os.path.lexists(target):
             raise Stop(f"置き先に同じ日時の場所が既に在る（snapshots/{stamp}）")

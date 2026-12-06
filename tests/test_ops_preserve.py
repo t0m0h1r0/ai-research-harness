@@ -363,6 +363,132 @@ class PreserveTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("triggers.json：bearer", out.getvalue())
 
+    def _at(self, sec, *args):
+        out = io.StringIO()
+        code = PV.main(["--work", self.b.work, *args], run=self.b.run, now=lambda: NOW + dt.timedelta(seconds=sec),
+                       home=self.b.home, tmp_parent=self.b.root, out=out)
+        return code, out.getvalue()
+
+    def _snaps(self):
+        return sorted({f.split("/")[1] for f in self.b.remote_files() if f.startswith("snapshots/")})
+
+    def test_same_content_is_not_copied_again(self):
+        """v0.2.0-1（#1 F の順）：最新の写しと (名, SHA-256) が全て同じなら、写しも書庫のファイルも作らない。"""
+        self.assertEqual(self._at(0)[0], 0)
+        code, out = self._at(60)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PRESERVE SAME：最新の写し snapshots/20261206T090000Z と同じ中身（4 ファイル。置き先の写しの実在と SHA-256 も確かめた）", out)
+        self.assertEqual(self._snaps(), ["20261206T090000Z"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.b.home, PV.ARCHIVE_DIR))), ["20261206T090000Z.tar.gz"])
+        Box.w(os.path.join(self.b.mem, "a.md"), "---\nname: a\n---\n変えた\n")      # 中身が変われば写す
+        code, out = self._at(120)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PRESERVE DONE：snapshots/20261206T090200Z", out)
+        self.assertEqual(self._snaps(), ["20261206T090000Z", "20261206T090200Z"])
+        self.assertIn("最新の写し snapshots/20261206T090200Z と同じ中身", self._at(150)[1])   # 比べるのは最新の写し
+        os.remove(os.path.join(self.b.mem, "a.md"))                                     # 無くなっただけ（部分集合）も違いと読む
+        self.assertIn("PRESERVE DONE：snapshots/20261206T090300Z", self._at(180)[1])
+        Box.w(os.path.join(self.b.mem, "b.md"), "新しい記憶\n")                          # E の重要 1：名が増えただけ（上位集合）
+        self.assertIn("PRESERVE DONE：snapshots/20261206T090400Z", self._at(240)[1])
+        os.rename(os.path.join(self.b.mem, "b.md"), os.path.join(self.b.mem, "c.md"))   # E の重要 2：同じ中身で名だけ変えた
+        self.assertIn("PRESERVE DONE：snapshots/20261206T090500Z", self._at(300)[1])
+        self.assertIn("snapshots/20261206T090500Z/memory/c.md", self.b.remote_files())
+        self.assertIn("PRESERVE SAME：最新の写し snapshots/20261206T090500Z", self._at(360)[1])
+
+    def test_triggers_are_carried_over_when_not_given(self):
+        tf = os.path.join(self.b.root, "triggers.json")
+        Box.w(tf, json.dumps([{"name": "F", "cron": "17 */2 * * *", "prompt": "確かめる"}], ensure_ascii=False))
+        self.assertEqual(self._at(0, "--triggers", tf)[0], 0)
+        code, out = self._at(60)                                                         # 渡さない：引き継いで同じ中身
+        self.assertEqual(code, 0, out)
+        self.assertIn("定期の起動 1（前の写し 20261206T090000Z から引き継いだ）", out)
+        self.assertIn("PRESERVE SAME", out)
+        Box.w(os.path.join(self.b.work, "CLAUDE.md"), "# 変えた\n")
+        code, out = self._at(120)
+        self.assertEqual(code, 0, out)
+        base = "snapshots/20261206T090200Z/"
+        self.assertIn(base + "triggers.json", self.b.remote_files())
+        man = json.loads(subprocess.run(["git", "--git-dir", self.b.bare, "show", f"main:{base}MANIFEST.json"],
+                                        capture_output=True, text=True, env=GIT_ENV, check=True).stdout)
+        self.assertEqual(man["triggers_from"], "20261206T090000Z")
+        self.assertIn("triggers.json", [m["name"] for m in man["files"]])
+        self.assertIn("本番では前の写しから引き継ぐ", self._at(180, "--dry-run")[1])
+
+    def _edit_remote(self, fn):
+        """置き先の遠くを、人が直接いじった形にする（C の #171 の場面）。"""
+        seed = os.path.join(self.b.root, "edit")
+        shutil.rmtree(seed, ignore_errors=True)
+        subprocess.run(["git", "clone", "-q", self.b.bare, seed], check=True, env=GIT_ENV)
+        fn(seed)
+        g = ["git", "-C", seed, "-c", "user.name=t", "-c", "user.email=t-at-example", "-c", "commit.gpgsign=false"]
+        subprocess.run(g + ["add", "-A"], check=True, env=GIT_ENV)
+        subprocess.run(g + ["commit", "-qm", "edit"], check=True, env=GIT_ENV)
+        subprocess.run(["git", "-C", seed, "push", "-q", "origin", "main"], check=True, env=GIT_ENV)
+
+    def test_broken_latest_snapshot_is_not_taken_as_same(self):
+        """C の #171 の重要 1・軽微 2：最新の写しの置き先の側が欠けた・違う・MANIFEST が壊れた時は「同じ」と読まず新しく写す。"""
+        base = os.path.join("snapshots", "20261206T090000Z")
+        cases = [("欠けた", lambda d: os.remove(os.path.join(d, base, "memory", "a.md")), "無い"),
+                 ("中身が違う", lambda d: Box.w(os.path.join(d, base, "memory", "a.md"), "違う\n"), "SHA-256 が合わない"),
+                 ("MANIFEST が壊れた", lambda d: Box.w(os.path.join(d, base, "MANIFEST.json"), "{壊れ"), "MANIFEST を読めない")]
+        for i, (name, fn, why) in enumerate(cases):
+            with self.subTest(name):
+                self.b = Box()
+                self.addCleanup(self.b.close)                                          # 一時の場所を残さない
+                self.assertEqual(self._at(0)[0], 0)
+                self._edit_remote(fn)
+                code, out = self._at(60)
+                self.assertEqual(code, 0, out)
+                self.assertIn("MANIFEST と合わない", out)
+                self.assertIn(why, out)
+                self.assertNotIn("PRESERVE SAME", out)
+                self.assertIn("PRESERVE DONE：snapshots/20261206T090100Z（4 ファイル）", out)
+                self.assertIn("snapshots/20261206T090100Z/memory/a.md", self.b.remote_files())
+
+    def test_only_date_named_dirs_are_snapshots(self):
+        """E の軽微 1：日時の形でない名の場所（後ろに並ぶ名）は、最新の写しと見ない。"""
+        self.assertEqual(self._at(0)[0], 0)
+        self._edit_remote(lambda d: Box.w(os.path.join(d, "snapshots", "zz-old", "MANIFEST.json"), '{"files": []}'))
+        self.assertIn("PRESERVE SAME：最新の写し snapshots/20261206T090000Z", self._at(60)[1])
+
+    def test_given_triggers_are_not_doubled_with_the_carried(self):
+        """E の軽微 2：--triggers を渡した時は、前の一覧を足さない（渡した物だけ）。"""
+        tf = os.path.join(self.b.root, "triggers.json")
+        Box.w(tf, json.dumps([{"name": "F", "prompt": "古い"}], ensure_ascii=False))
+        self.assertEqual(self._at(0, "--triggers", tf)[0], 0)
+        Box.w(tf, json.dumps([{"name": "F", "prompt": "新しい"}], ensure_ascii=False))
+        code, out = self._at(60, "--triggers", tf)
+        self.assertEqual(code, 0, out)
+        self.assertIn("写す物：5 ファイル", out)
+        self.assertNotIn("引き継いだ", out)
+        man = json.loads(subprocess.run(["git", "--git-dir", self.b.bare, "show",
+                                         "main:snapshots/20261206T090100Z/MANIFEST.json"],
+                                        capture_output=True, text=True, env=GIT_ENV, check=True).stdout)
+        self.assertEqual([m["name"] for m in man["files"]].count("triggers.json"), 1)
+        self.assertNotIn("triggers_from", man)
+        got = subprocess.run(["git", "--git-dir", self.b.bare, "show", "main:snapshots/20261206T090100Z/triggers.json"],
+                             capture_output=True, text=True, env=GIT_ENV, check=True).stdout
+        self.assertIn("新しい", got)
+
+    def test_carried_triggers_are_gated(self):
+        seed = os.path.join(self.b.root, "plant")
+        subprocess.run(["git", "clone", "-q", self.b.bare, seed], check=True, env=GIT_ENV)
+        d = os.path.join(seed, "snapshots", "20261201T000000Z")
+        tj = json.dumps([{"prompt": "Bearer " + "Q" * 30}])
+        Box.w(os.path.join(d, "triggers.json"), tj)
+        import hashlib
+        Box.w(os.path.join(d, "MANIFEST.json"), json.dumps({"files": [{"name": "triggers.json",
+                                                                       "sha256": hashlib.sha256(tj.encode()).hexdigest()}]}))
+        g = ["git", "-C", seed, "-c", "user.name=t", "-c", "user.email=t-at-example", "-c", "commit.gpgsign=false"]
+        subprocess.run(g + ["add", "-A"], check=True, env=GIT_ENV)
+        subprocess.run(g + ["commit", "-qm", "plant"], check=True, env=GIT_ENV)
+        subprocess.run(["git", "-C", seed, "push", "-q", "origin", "main"], check=True, env=GIT_ENV)
+        code, out = self._at(0)
+        self.assertEqual(code, 1, out)
+        self.assertIn("前の写しの定期の起動の一覧が門に当たった", out)
+        self.assertNotIn("Q" * 30, out)
+        self.assertEqual(self._snaps(), ["20261201T000000Z"])
+
     def test_archive_file_outside_github(self):
         import tarfile
         code, out = self.b.main()
