@@ -14,7 +14,9 @@
 **作業の場所の中の事実（git の参照・設定・遠隔の名）は信じない**（E の #157 重要 2・C の軽微 4）。作業の場所では git を
 走らせない（`.git/config` の `core.fsmonitor`・filter の設定で命令が走りうる）。照らす相手は GitHub の上の物だけ。
   (p) F の許可：`--approval` の番号の、研究のリポジトリの Issue のコメントが、OWNER・MEMBER・COLLABORATOR の書いた物で、
-      1 行目が「【F 研究執行】」で始まり、本文に「流してよい」と、40 桁の `--commit` と、各 `--script` のパスがある（F の決定）。
+      1 行目が「【F 研究執行】」で始まり、行頭から `承認：流してよい commit=<40 桁> script=<パス> [script=<パス> …]` の
+      1 行があり、その commit が `--commit` と同じで、script の組が `--script` の組と同じ（F の決定、E の #157 軽微 1）。
+      限界：全ての担当が同じ GitHub の利用者で書くので、書き手が F の会話かは機械では分からない（F・B の判断に残す）。
   (t) 作業の場所の中身は、GitHub の上のそのコミットの木と完全に同じ：木の全てのファイルが在り、blob の SHA が同じで、
       木に無いファイル（変更・追跡していない・無視された・`__pycache__`・`*.pyc` を含む）が 1 つも無い（`.git` を除く）。
       置かれた `json.py`・偽の `.pyc`・ディレクトリへの記号リンク（`json -> 偽のパッケージ`）で、台本や標準のモジュールを
@@ -47,6 +49,7 @@ JOB_STATE = "tools/ops/job_state.py"
 JOB_STATE_SHA256 = "68890ecb24008bc997a2bc7e156c73c571d720acec35bc713bfce5caa4ebb7cb"
 MODULE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$")
 PEOPLE = ("OWNER", "MEMBER", "COLLABORATOR")
+APPROVAL_LINE = re.compile(r"^承認：流してよい commit=([0-9a-f]{40})((?: script=[A-Za-z0-9_./-]+\.py)+)[ \t]*$", re.M)
 
 
 class Refused(Exception):
@@ -114,13 +117,12 @@ def check_approval(a, api):
         errs.append("(p) 許可のコメントの書き手が、リポジトリの人でない")
     if not body.lstrip().startswith("【F 研究執行】"):
         errs.append("(p) 許可のコメントの 1 行目が【F 研究執行】でない")
-    if "流してよい" not in body:
-        errs.append("(p) 許可のコメントに「流してよい」が無い")
-    if a["commit"] not in body:
-        errs.append("(p) 許可のコメントに --commit の 40 桁が無い")
-    for s in a["script"]:
-        if s not in body:
-            errs.append("(p) 許可のコメントに台本 %s が無い" % s)
+    lines = [m for m in APPROVAL_LINE.finditer(body)]        # E 7451472028 軽微 1：語の包含でなく、決めた形の 1 行
+    if not lines:
+        errs.append("(p) 許可のコメントに「承認：流してよい commit=<40 桁> script=<パス> …」の行が無い")
+        return errs
+    if not any(m.group(1) == a["commit"] and set(m.group(2).split(" script=")[1:]) == set(a["script"]) for m in lines):
+        errs.append("(p) 許可の行の commit・台本が、--commit・--script と一致しない")
     return errs
 
 
@@ -154,7 +156,11 @@ def check_tree(a, cwd, api):
                 errs.append("(t) コミットに無いファイルがある：%s" % rel)
                 continue
             seen.add(rel)
-            data = os.readlink(full).encode() if os.path.islink(full) else open(full, "rb").read()
+            if os.path.islink(full):
+                data = os.readlink(full).encode()
+            else:
+                with open(full, "rb") as fh:
+                    data = fh.read()
             if blob_sha(data) != e.get("sha"):
                 errs.append("(t) コミットと中身が違う：%s" % rel)
             if rel == JOB_STATE and hashlib.sha256(data).hexdigest() != JOB_STATE_SHA256:
