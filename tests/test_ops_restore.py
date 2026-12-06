@@ -296,6 +296,11 @@ class BootstrapTests(unittest.TestCase):
         self.assertIn('[ "${ARH_TRIAL:-1}" = 1 ]', src)                               # 確かめの会話は既定で読むだけ
         self.assertIn("GitHub に書かないでください", src)
         self.assertIn("$NOTE\"", src)
+        # #1 B 7457179783：台本の外の端末でも claude が見つかる（1 回だけ足す）。B 7457119384：信頼の問いの説明
+        self.assertIn('grep -qsF "# arh-bootstrap: claude" "$HOME/.bashrc"', src)
+        self.assertIn('export PATH="$HOME/.local/bin:$PATH"\\n\' >> "$HOME/.bashrc"', src)
+        self.assertIn("Yes, I trust this folder", src)
+        self.assertLess(src.index("Yes, I trust this folder"), src.index("exec claude"))
         r = subprocess.run(["bash", p], capture_output=True, text=True, env={"PATH": os.environ["PATH"], "REV": "abc"})
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("step=rev", r.stdout)

@@ -38,7 +38,10 @@ if [ "${ARH_REHEARSAL:-0}" != 1 ]; then
     curl -fsSL https://claude.ai/install.sh | bash -s "$CLAUDE_VERSION" >/dev/null || stop "claude-install"
   fi
   claude --version 2>/dev/null | grep -q "^$CLAUDE_VERSION " || stop "claude-version（$CLAUDE_VERSION でない）"
-  echo "== 2 Claude Code：$CLAUDE_VERSION"
+  # 台本の外の端末でも claude が見つかるように、root の端末の設定に PATH の 1 行を足す（1 回だけ。#1 B 7457179783）
+  grep -qsF "# arh-bootstrap: claude" "$HOME/.bashrc" \
+    || printf '\n# arh-bootstrap: claude の場所（v0.1）\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$HOME/.bashrc" || stop "path"
+  echo "== 2 Claude Code：$CLAUDE_VERSION（新しい端末から claude で起こせる。この端末では $HOME/.local/bin/claude）"
   # 3：gh のログイン（端末で。ブラウザで表示の符号を入れる）。保全の置き先（非公開）と git の取得に使う
   gh auth status >/dev/null 2>&1 || gh auth login --hostname github.com --git-protocol https --web </dev/tty || stop "gh-login"
   gh auth status >/dev/null 2>&1 || stop "gh-login（ログインできていない）"
@@ -61,7 +64,8 @@ fi
 python3 -I "$T/h/tools/ops/restore.py" --work "$WORK" --home "$RHOME" --opt "$OPT" || stop "restore"
 # 6：試しの役割の会話を、その作業の場所で開く（初めての起動で Claude のログインを求められる：端末で済ませる）
 echo "== 6 役割 $ROLE の会話を開く。ログインを済ませ、役割が GitHub から自分のキューを読み、未完了の仕事を 1 つ再開するのを見る"
-echo "== 止め方：会話の中で /exit。全ての役割の起こし方は v0.1 の文書の起動の表"
+echo "== 最初に「このフォルダを信頼するか」を問われたら、矢印で「Yes, I trust this folder」を選んで Enter（既定は No：Enter だけだと閉じる）"
+echo "== 止め方：会話の中で /exit。この会話だけをやり直す時・全ての役割の起こし方は v0.1 の文書（この台本は貼り直さない）"
 cd "$WORK/session-$ROLE"
 trap - EXIT
 rm -rf "$T"                                                     # exec の後は trap が走らないので先に消す（E 7456326040 の軽微 1）
