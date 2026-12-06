@@ -150,6 +150,25 @@ class ShadowNoteAndRunsTests(Env):
         self.assertEqual(doc["permission_denials"], [{"tool": "Bash", "command": "gh api -X PUT x"}])
         self.assertEqual(oct(os.stat(os.path.join(d, names[0])).st_mode & 0o777), "0o640")
 
+    def test_runs_limits_permissions_and_names(self):
+        # E の #154 の重要 1（R1〜R4）：場所の権限 0750、結果の文 20000 字・拒否の命令 500 字で切る、名前は無害化
+        m = self.c["roles"]["c"]["model"]
+        lines = [json.dumps({"type": "system", "subtype": "init", "model": m, "tools": ["Read"], "mcp_servers": []}),
+                 json.dumps({"type": "assistant", "message": {"model": m, "content": []}}),
+                 json.dumps({"type": "result", "is_error": False, "result": "あ" * 30000, "modelUsage": {m: {}},
+                             "permission_denials": [{"tool_name": "Bash", "tool_input": {"command": "x" * 900}}]})]
+        self.run_with(lines, inv="../../evil/x")
+        d = self.paths.runs("c")
+        self.assertEqual(oct(os.stat(d).st_mode & 0o777), "0o750")                        # R1
+        names = os.listdir(d)
+        self.assertEqual(len(names), 1)
+        self.assertRegex(names[0], r"^[0-9TZ]+-[0-9A-Za-z]{1,16}\.json$")                 # R4：外に書かない
+        self.assertFalse(os.path.exists(os.path.join(self.paths.state, "evil")))
+        with open(os.path.join(d, names[0])) as f:
+            doc = json.load(f)
+        self.assertEqual(len(doc["result"]), 20000)                                         # R2
+        self.assertEqual(len(doc["permission_denials"][0]["command"]), 500)                 # R3
+
     def test_odd_shapes_do_not_skip_the_session_save(self):
         # C の #154 の重要 1：写しの中で想定外の形（permission_denials が数、usage が文字など）でも、record_end は
         # 最後まで進み、会話の続きの ID を保存する
