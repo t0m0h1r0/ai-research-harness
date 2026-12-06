@@ -182,6 +182,9 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(config.unpinned(cfg), ["dependencies.reference_solver"])
         self.assertIn("dependencies.reference_solver", cfg["dependencies"]["pin_exceptions"])
         self.assertNotIn("anomaly_role", cfg["dispatch"])
+        # #20 7454446393：スキルを外す（K1 の #128 S2i と同じ）。研究のプロファイルの dispatch の値は残る
+        self.assertIs(cfg["dispatch"]["disable_slash_commands"], True)
+        self.assertEqual(cfg["dispatch"]["interval"], config.load(PROFILE)["dispatch"]["interval"])
         self.assertEqual(cfg["audits"], {})
 
     def test_role_subset_drops_only_outside_role_errors(self):

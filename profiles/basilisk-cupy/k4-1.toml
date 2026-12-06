@@ -11,6 +11,11 @@ roles = ["c"]
 [resources]
 gpus = 0
 
+[dispatch]
+# 役割はスキルを使わない。Skill の deny は初期化の行の一覧から消さないので、起動の命令で外す（K1 の #128 S2i と同じ）。
+# 無いと初期化の行に loop・schedule が出て、道具が「起動の経路を増やす道具が残っている」として保留にする（#20 7454446393）
+disable_slash_commands = true
+
 [dependencies]
 claude_code = "2.1.332"
 [dependencies.pin_exceptions]
