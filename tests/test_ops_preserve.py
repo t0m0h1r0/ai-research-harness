@@ -363,6 +363,68 @@ class PreserveTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("triggers.json：bearer", out.getvalue())
 
+    def _at(self, sec, *args):
+        out = io.StringIO()
+        code = PV.main(["--work", self.b.work, *args], run=self.b.run, now=lambda: NOW + dt.timedelta(seconds=sec),
+                       home=self.b.home, tmp_parent=self.b.root, out=out)
+        return code, out.getvalue()
+
+    def _snaps(self):
+        return sorted({f.split("/")[1] for f in self.b.remote_files() if f.startswith("snapshots/")})
+
+    def test_same_content_is_not_copied_again(self):
+        """v0.2.0-1（#1 F の順）：最新の写しと (名, SHA-256) が全て同じなら、写しも書庫のファイルも作らない。"""
+        self.assertEqual(self._at(0)[0], 0)
+        code, out = self._at(60)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PRESERVE SAME：最新の写し snapshots/20261206T090000Z と同じ中身（4 ファイル）", out)
+        self.assertEqual(self._snaps(), ["20261206T090000Z"])
+        self.assertEqual(sorted(os.listdir(os.path.join(self.b.home, PV.ARCHIVE_DIR))), ["20261206T090000Z.tar.gz"])
+        Box.w(os.path.join(self.b.mem, "a.md"), "---\nname: a\n---\n変えた\n")      # 中身が変われば写す
+        code, out = self._at(120)
+        self.assertEqual(code, 0, out)
+        self.assertIn("PRESERVE DONE：snapshots/20261206T090200Z", out)
+        self.assertEqual(self._snaps(), ["20261206T090000Z", "20261206T090200Z"])
+        self.assertIn("最新の写し snapshots/20261206T090200Z と同じ中身", self._at(150)[1])   # 比べるのは最新の写し
+        os.remove(os.path.join(self.b.mem, "a.md"))                                     # 無くなった物も違いと読む
+        Box.w(os.path.join(self.b.mem, "MEMORY.md"), "- x\n")
+        self.assertIn("PRESERVE DONE", self._at(180)[1])
+
+    def test_triggers_are_carried_over_when_not_given(self):
+        tf = os.path.join(self.b.root, "triggers.json")
+        Box.w(tf, json.dumps([{"name": "F", "cron": "17 */2 * * *", "prompt": "確かめる"}], ensure_ascii=False))
+        self.assertEqual(self._at(0, "--triggers", tf)[0], 0)
+        code, out = self._at(60)                                                         # 渡さない：引き継いで同じ中身
+        self.assertEqual(code, 0, out)
+        self.assertIn("定期の起動 1（前の写し 20261206T090000Z から引き継いだ）", out)
+        self.assertIn("PRESERVE SAME", out)
+        Box.w(os.path.join(self.b.work, "CLAUDE.md"), "# 変えた\n")
+        code, out = self._at(120)
+        self.assertEqual(code, 0, out)
+        base = "snapshots/20261206T090200Z/"
+        self.assertIn(base + "triggers.json", self.b.remote_files())
+        man = json.loads(subprocess.run(["git", "--git-dir", self.b.bare, "show", f"main:{base}MANIFEST.json"],
+                                        capture_output=True, text=True, env=GIT_ENV, check=True).stdout)
+        self.assertEqual(man["triggers_from"], "20261206T090000Z")
+        self.assertIn("triggers.json", [m["name"] for m in man["files"]])
+        self.assertIn("本番では前の写しから引き継ぐ", self._at(180, "--dry-run")[1])
+
+    def test_carried_triggers_are_gated(self):
+        seed = os.path.join(self.b.root, "plant")
+        subprocess.run(["git", "clone", "-q", self.b.bare, seed], check=True, env=GIT_ENV)
+        d = os.path.join(seed, "snapshots", "20261201T000000Z")
+        Box.w(os.path.join(d, "triggers.json"), json.dumps([{"prompt": "Bearer " + "Q" * 30}]))
+        Box.w(os.path.join(d, "MANIFEST.json"), json.dumps({"files": [{"name": "triggers.json", "sha256": "0"}]}))
+        g = ["git", "-C", seed, "-c", "user.name=t", "-c", "user.email=t-at-example", "-c", "commit.gpgsign=false"]
+        subprocess.run(g + ["add", "-A"], check=True, env=GIT_ENV)
+        subprocess.run(g + ["commit", "-qm", "plant"], check=True, env=GIT_ENV)
+        subprocess.run(["git", "-C", seed, "push", "-q", "origin", "main"], check=True, env=GIT_ENV)
+        code, out = self._at(0)
+        self.assertEqual(code, 1, out)
+        self.assertIn("前の写しの定期の起動の一覧が門に当たった", out)
+        self.assertNotIn("Q" * 30, out)
+        self.assertEqual(self._snaps(), ["20261201T000000Z"])
+
     def test_archive_file_outside_github(self):
         import tarfile
         code, out = self.b.main()
