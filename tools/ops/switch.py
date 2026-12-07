@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """v0.3.2（ai-research-harness #1）：切り替えの手順（docs/v0.1.md 4 節）の各段を、読むだけで確かめる。
 
-    python3 -I tools/ops/switch.py check [--work <作業の場所>]
+    python3 -I tools/ops/switch.py [--work <作業の場所>] check
 
 段ごとに「済み・まだ・人が確かめる」を出す。何も変えない（書く段の `envmark.py claim` は人が流す：その 73 の 1）。
   1・2 役割を閉じた・動いている会話が無い … このホストの中：Remote Control の橋（claude rc）・role.py の印・窓・作業の場所が合う

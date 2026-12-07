@@ -110,6 +110,25 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(r["3 最新の保全"][0], "まだ")
         self.assertIn("今より先", r["3 最新の保全"][1])
 
+    def test_e_minor_cases_of_187(self):
+        """#187 の E の軽微：壊れた印だけ → まだ／死んだ印は数えない／作業の場所の直下の session-x の claude だけ／印を読めない → 終了 1。"""
+        d = os.path.join(self.work, ".arh-roles")
+        os.makedirs(d, mode=0o700)
+        with open(os.path.join(d, "b.json"), "w") as f:
+            f.write("{壊れ")
+        code, r, _ = self.rows()
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][:2], ["まだ", "読めない印 b |"])
+        os.remove(os.path.join(d, "b.json"))
+        with open(os.path.join(d, "a.json"), "w") as f:                       # 死んだ印（起動の時刻が違う）
+            json.dump({"pid": os.getpid(), "starttime": "0"}, f)
+        self.see(201, ["/x/claude"], os.path.join(self.root, "elsewhere", "session-d"))   # 作業の場所の外
+        self.see(202, ["/x/claude"], os.path.join(self.work, "session-e", "deeper"))       # 直下でない
+        code, r, _ = self.rows()
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][0], "済み")
+        self.mark = {"env": "壊れ"}                                            # 印を読めない
+        code, r, _ = self.rows()
+        self.assertEqual((code, r["4 書いてよい環境の印"][0]), (1, "読めない"))
+
     def test_other_env_mark(self):
         self.mark = {"env": "env-0000abcd", "gen": 5, "since": "2026-12-07T09:00:00Z"}
         code, r, _ = self.rows()
