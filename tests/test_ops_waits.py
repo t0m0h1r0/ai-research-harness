@@ -380,7 +380,7 @@ class WaitsTests(unittest.TestCase):
         self.assertIn("| c | 1 | 1.2 | 1・0.1・未計測 0 | 1・1.0・未計測 0 | 1・0.7・未計測 0 | ― |", out)
         self.assertIn("| g | 1 | 0.0 | 0・―・未計測 0 | 0・―・未計測 0 | 0・―・未計測 0 | 2.0 時間 |", out)
         self.assertIn("| a | 0 | 0.0 | 0・―・未計測 0 | 0・―・未計測 0 | 0・―・未計測 0 | ― |", out)
-        self.assertIn("研究の仕事へ戻ったか（t5）は見ていない（未計測）", out)
+        self.assertIn("- 「記録を消した」（t4）は担当が待ちの記録を消した時刻で、研究の仕事へ戻ったか（t5）は見ていない（未計測）", out)
         code, out = self.main("stats", "--hours", "1", at=T0 + dt.timedelta(hours=3))   # 窓の外の待ちは数えない
         self.assertIn("| c | 0 | 0.0 |", out)
         self.assertIn("| g | 0 | 0.0 | 0・―・未計測 0 | 0・―・未計測 0 | 0・―・未計測 0 | 2.0 時間 |", out)
