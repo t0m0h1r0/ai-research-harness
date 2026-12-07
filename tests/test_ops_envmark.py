@@ -93,7 +93,7 @@ class EnvmarkTests(unittest.TestCase):
         self.mark = {"env": "env-00000000", "since": "2026-12-07T10:00:00Z"}
         code, out = self.main("status")
         self.assertEqual(code, 2)
-        self.assertIn("別の環境 env-00000000 が書いてよい（2026-12-07T10:00:00Z から）", out)
+        self.assertIn("別の環境 env-00000000 が書いてよい（世代 ―、2026-12-07T10:00:00Z から）", out)
         self.get_rc = 1
         self.assertEqual(self.main("status")[0], 1)                            # 読めない
         self.get_rc = None
@@ -106,47 +106,64 @@ class EnvmarkTests(unittest.TestCase):
         self.assertIn("先に init", out)
         self.main("init")
         me = self.name()
-        code, out = self.main("claim", "--from", "none", "--note", "初めの印")
+        code, out = self.main("claim", "--from", "none", "--old-stopped", "--note", "初めの印")
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.mark, {"env": me, "since": "2026-12-07T12:00:00Z", "note": "初めの印"})
-        self.assertIn("この環境", self.main("claim", "--from", "none")[1])     # 既にこの環境：替えない
+        self.assertEqual(self.mark, {"env": me, "gen": 1, "since": "2026-12-07T12:00:00Z", "note": "初めの印"})
+        self.assertIn("この環境", self.main("claim", "--from", "none", "--old-stopped")[1])     # 既にこの環境：替えない
         self.assertEqual(len(self.puts()), 1)
-        self.mark, self.sha = {"env": "env-0000abcd", "since": "2026-12-07T09:00:00Z"}, "s9"   # 古い環境が失われた
-        code, out = self.main("claim", "--from", "none")
+        self.mark, self.sha = {"env": "env-0000abcd", "gen": 4, "since": "2026-12-07T09:00:00Z"}, "s9"   # 古い環境が失われた
+        code, out = self.main("claim", "--from", "none", "--old-stopped")
         self.assertEqual(code, 1)
         self.assertIn("印は env-0000abcd（--from none と合わない）", out)
         code, out = self.main("status")
-        self.assertIn("env-0000abcd", out)                                     # status が前の環境の名を出す
+        self.assertIn("別の環境 env-0000abcd が書いてよい（世代 4、", out)       # status が前の環境の名・世代を出す
         code, out = self.main("claim", "--from", "env-0000abcd")
+        self.assertEqual(code, 1)
+        self.assertIn("--old-stopped が要る", out)                              # 人の確かめの引数が無ければ止まる
+        self.assertEqual(self.mark["env"], "env-0000abcd")
+        code, out = self.main("claim", "--from", "env-0000abcd", "--old-stopped")
         self.assertEqual(code, 0, out)
-        self.assertEqual(self.mark["env"], me)
+        self.assertEqual((self.mark["env"], self.mark["gen"]), (me, 5))         # 世代は 1 増える
+        self.assertIn("（世代 5）", out)
 
     def test_claim_refusals(self):
         self.main("init")
-        for args, word in ((["claim", "--from", "x"], "--from は"), (["claim", "--from", "none", "--note", "x" * 101], "100 字"),
-                           (["claim", "--from", "none", "--note", "token=ghp_" + "a" * 36], "門に当たった")):
+        for args, word in ((["claim", "--from", "x", "--old-stopped"], "--from は"),
+                           (["claim", "--from", "none", "--old-stopped", "--note", "x" * 101], "100 字"),
+                           (["claim", "--from", "none", "--old-stopped", "--note", "token=ghp_" + "a" * 36], "門に当たった")):
             code, out = self.main(*args)
             self.assertEqual(code, 1, args)
             self.assertIn(word, out, args)
         self.vis = [{"private": False, "visibility": "public"}]
-        self.assertIn("非公開でない", self.main("claim", "--from", "none")[1])
+        self.assertIn("非公開でない", self.main("claim", "--from", "none", "--old-stopped")[1])
         self.vis = [{"private": True, "visibility": "private"}, {"private": False, "visibility": "public"}]
-        self.assertIn("非公開でない", self.main("claim", "--from", "none")[1])  # 書く直前にもう一度
+        self.assertIn("非公開でない", self.main("claim", "--from", "none", "--old-stopped")[1])  # 書く直前にもう一度
         self.vis = [{"private": True, "visibility": "private"}]
         self.put_rc = 1
-        self.assertIn("印を書けない", self.main("claim", "--from", "none")[1])
+        self.assertIn("印を書けない", self.main("claim", "--from", "none", "--old-stopped")[1])   # 版が合わない（409 など）
         self.assertEqual(self.mark, None)
+
+    def test_env_name_and_records_are_not_preserved(self):
+        """ユーザーの指示その 73 の 3：環境の名・印・待ちの記録・役割の印は保全の写しに入らない（戻した環境は新しい名を作る）。"""
+        for rel in (".arh-env", ".arh-waits/g.json", ".arh-roles/g.json", ".arh-roles/g.stopped.json"):
+            os.makedirs(os.path.dirname(os.path.join(self.work, rel)) or self.work, exist_ok=True)
+            with open(os.path.join(self.work, rel), "w") as f:
+                f.write("x\n")
+        home = os.path.join(self.work, "home")
+        os.makedirs(os.path.join(home, ".claude", "projects", preserve.slug(self.work), "memory"))
+        srcs = [s for s, _ in preserve.sources(self.work, home)] + [s for s, _ in preserve.extra(self.work)[0]]
+        self.assertFalse([s for s in srcs if ".arh-" in s], srcs)
 
     def test_role_start_obeys_the_mark(self):
         os.makedirs(os.path.join(self.work, "session-g"))
         self.main("init")
-        self.mark, self.sha = {"env": "env-00000000", "since": "2026-12-07T10:00:00Z"}, "s0"
+        self.mark, self.sha = {"env": "env-00000000", "gen": 3, "since": "2026-12-07T10:00:00Z"}, "s0"
         out = io.StringIO()
         ps = []
         tm = role.Tmux(lambda *a, **k: subprocess.CompletedProcess([], 1, "", ""), "/nonexistent/sock")
         with self.assertRaises(role.Stop) as cm:
             role.start(self.work, "g", None, True, "/bin/true", tm, ps, out, lambda: NOW, self.run_)
-        self.assertIn("別の環境 env-00000000", str(cm.exception))
+        self.assertIn("別の環境 env-00000000 が書いてよい（世代 3、2026-12-07T10:00:00Z から）", str(cm.exception))
         self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "g.json")))
         self.get_rc = 1
         with self.assertRaises(role.Stop) as cm:

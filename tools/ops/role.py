@@ -584,8 +584,8 @@ def writer_state(work: str, run: Callable[..., Any]) -> tuple[str, str]:
     if me is None:
         raise Stop(f"この環境の名が無い（init）。印は別の環境 {mark['env']}（{mark.get('since')} から）")
     if mark["env"] == me:
-        return "this", f"この環境 {me} が書いてよい（{mark.get('since')} から）"
-    return "other", f"別の環境 {mark['env']} が書いてよい（{mark.get('since')} から）"
+        return "this", f"この環境 {me} が書いてよい（世代 {mark.get('gen', '―')}、{mark.get('since')} から）"
+    return "other", f"別の環境 {mark['env']} が書いてよい（世代 {mark.get('gen', '―')}、{mark.get('since')} から）"
 
 
 def task_ok(task: str) -> bool:

@@ -3,13 +3,14 @@
 
     python3 -I tools/ops/envmark.py init
     python3 -I tools/ops/envmark.py status
-    python3 -I tools/ops/envmark.py claim --from <前の環境の名 | none> [--note <短い文>]
+    python3 -I tools/ops/envmark.py claim --from <前の環境の名 | none> --old-stopped [--note <短い文>]
 
 環境の名：作業の場所の `.arh-env`（0600、`env-` と 8 桁の 16 進）。init が 1 回だけ作る（在れば作らない）。識別なので公開の場所に書かない。
 印：保全と同じ非公開の置き先（preserve.DEST）の `active/writer.json`＝{環境の名・いつから・短い文}。印は `active/` の下だけに置き、
   保全の写し（`snapshots/`）には触れない。印に認証・内部の場所・会話の識別を書かない（短い文は 100 字まで、認証の形の門を通す）。
 status（読むだけ）：「この環境が書いてよい」（終了 0）／「別の環境 <名>（いつから）」（2）／「印が無い」（3）／読めない（1）。
-claim（切り替えの手順の最後の 1 段）：印が `--from` と合う時だけ（印が無い時は `--from none`）、この環境の名に替える。書く前と書く直前に
+claim（切り替えの手順の 1 段。人が流す：道具が自分で取らない〔時間切れ・応答なしを理由にしない〕。前の環境の役割を止めた・定期の
+  起動を無効にした事を人が確かめた印の引数 --old-stopped が要る〔無ければ止まる〕。印に世代の番号〔claim のたびに 1 増える〕）：印が `--from` と合う時だけ（印が無い時は `--from none`）、この環境の名に替える。書く前と書く直前に
   置き先が非公開である事を読み（保全と同じ門）、書く時は今の印の版（sha）を渡す（その間に替わっていれば GitHub が断る：2 つの環境が
   同時に取れない）。古い環境が失われた時も、status が出す前の環境の名で `claim --from <その名>` すれば取れる（止めを外す引数は無い）。
 role.py の start は、印が別の環境なら・読めなければ起こさない（印が無ければ注意の 1 行）。
@@ -47,6 +48,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     s3 = sub.add_parser("claim")
     s3.add_argument("--from", dest="frm", required=True)
     s3.add_argument("--note", default="")
+    s3.add_argument("--old-stopped", action="store_true",
+                    help="前の環境の役割を止め、定期の起動を無効にした事を、人が確かめた（無ければ止まる）")
     a = ap.parse_args(argv)
     work = os.path.abspath(a.work)
     try:
@@ -70,6 +73,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             raise Stop("この環境の名が無い（先に init）")
         if not (a.frm == "none" or NAME.fullmatch(a.frm)):
             raise Stop("--from は前の環境の名（env-…）か none")
+        if not a.old_stopped:
+            raise Stop("--old-stopped が要る（前の環境の役割を止め・定期の起動を無効にした事を、人が確かめてから）")
         if len(a.note) > 100:
             raise Stop("--note は 100 字まで")
         visibility(run)                                           # 書く前：置き先が非公開か
@@ -80,7 +85,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             return 0
         if have != a.frm:
             raise Stop(f"印は {have}（--from {a.frm} と合わない）。status で今の印を確かめる")
-        body = json.dumps({"env": me, "since": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "note": a.note},
+        gen = (mark.get("gen") if mark and isinstance(mark.get("gen"), int) else 0) + 1
+        body = json.dumps({"env": me, "gen": gen, "since": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "note": a.note},
                           ensure_ascii=False).encode("utf-8")
         if gate_bytes([(MARK, body)]):
             raise Stop("印の文が認証の形の門に当たった")
@@ -90,7 +96,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         p = run(args, capture_output=True, text=True, timeout=60)
         if p.returncode != 0:
             raise Stop(f"印を書けない（gh の終了 {p.returncode}。その間に印が替わったか、権限）")
-        print(f"== 印を替えた：{a.frm} → {me}", file=out)
+        print(f"== 印を替えた：{a.frm} → {me}（世代 {gen}）", file=out)
         return 0
     except (Stop, role.Stop) as e:
         print(f"=== ENVMARK STOP：{e} ===", file=out)
