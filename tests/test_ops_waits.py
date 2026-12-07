@@ -458,5 +458,34 @@ class WaitsTests(unittest.TestCase):
         self.assertIn("| f | 2 | 2.0 |", out)                                 # C の #195 の軽微
 
 
+    # #195 の E の再判定：実際に済んだ時刻の読みの全ての種類と、行への集約
+    def test_done_at_kinds_and_row_aggregation(self):
+        job = os.path.join(self.work, "end.mark")
+        open(job, "w").close()
+        os.utime(job, (T0.timestamp() + 600, T0.timestamp() + 600))            # 10:10
+        self.main("set", "e", "job", f"file:{job}")
+        self.issues["basilisk-cupy#20"] = {"state": "closed", "closed_at": "2026-12-07T10:20:00Z"}
+        self.main("set", "a", "user", "basilisk-cupy#20")
+        self.pr("ai-research-harness#1")
+        self.main("set", "f", "approval", "ai-research-harness#1")
+        self.comments["ai-research-harness#1"] = [c("F 研究執行", "承認します（2 回目）", "2026-12-07T10:45:00Z"),
+                                                  c("F 研究執行", "承認します", "2026-12-07T10:30:00Z")]
+        self.pr("basilisk-cupy#518", merged=True, merged_at="2026-12-07T10:05:00Z")
+        self.issues["basilisk-cupy#575"] = {"state": "closed", "closed_at": "2026-12-07T10:40:00Z"}
+        self.main("set", "c", "merge", "basilisk-cupy#518", "basilisk-cupy#575")   # 2 つとも読める → 遅い方
+        self.issues["basilisk-cupy#576"] = {"state": "closed"}                        # 閉じた時刻が無い
+        self.main("set", "b", "merge", "basilisk-cupy#518", "basilisk-cupy#576")   # 一方が読めない → 行に出さない
+        self.pr("basilisk-cupy#577", merged=True, merged_at=12345)                  # 文字列でない時刻 → 読めない
+        self.main("set", "d", "merge", "basilisk-cupy#577")
+        _, r = self.rows(T0 + dt.timedelta(hours=1))
+        self.assertEqual(r["e"]["done_at"], "2026-12-07T10:10:00Z")                    # 終わりの印の更新時刻
+        self.assertEqual(r["a"]["done_at"], "2026-12-07T10:20:00Z")                    # 閉じた時刻
+        self.assertEqual(r["f"]["done_at"], "2026-12-07T10:30:00Z")                    # 最初の承認
+        self.assertEqual(r["c"]["done_at"], "2026-12-07T10:40:00Z")                    # 遅い方
+        self.assertNotIn("done_at", r["b"])
+        self.assertNotIn("done_at", r["d"])
+        self.assertEqual({k: r[k]["state"] for k in "abcdef"}, {k: "済んでいる（動かす）" for k in "abcdef"})
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -279,13 +279,13 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[d
                         done.append(("err", f"読めない（{type(e).__name__}）"))
                         unread = True
             row["targets"] = [f"{t}：{why}" for t, (_, why) in zip(rec.get("on", []) or ["キュー"], done)]
+            if rec["kind"] != "empty" and done and all(d is True for d, _ in done) and len(ats) == len(done) and all(ats):
+                row["done_at"] = max(ats)                          # 実際に済んだ時刻（相手の全てが済み、全ての時刻が読めた時の遅い方）
             if rec["kind"] == "user" and not any(d == "err" for d, _ in done):   # C の #182：相手が無くても人の答え
                 row["state"] = "機械では読めない" if not any(d is True for d, _ in done) else "済んでいる（動かす）"
             elif any(d == "err" for d, _ in done):
                 row["state"] = "読めない（GitHub か相手の形）"
             elif done and all(d is True for d, _ in done):
-                if rec["kind"] != "empty" and len(ats) == len(done) and all(ats):
-                    row["done_at"] = max(ats)                      # 実際に済んだ時刻（相手の全てが済んだ時）
                 row["state"] = "済んでいる（動かす）"
             elif any(d is None for d, _ in done):
                 row["state"] = "機械では読めない" if not any(d is False for d, _ in done) else "待っている"
