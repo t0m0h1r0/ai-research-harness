@@ -278,7 +278,9 @@ def sha(path: str) -> str:
 
 # 人のログイン（段 2）が作る物の名（#201 の G 7499461178 で、本物のログインの後に check が出した名。F の (a)：名を固定した
 # 物だけを消す）。ログインの印（~/.claude/.credentials.json）と設定（settings.json・CLAUDE.md）は消さない。
-LOGIN_HOME = (".cache", ".local")
+# .bash_history は、ログインに使った殻を人が exit で閉じた時に bash が書く（#201 の G 7499854184、F の (a) 7499862432）。
+# 中身は読まない・写さない（消すだけ）。
+LOGIN_HOME = (".cache", ".local", ".bash_history")
 LOGIN_CLAUDE = (".last-update-result.json", "backups", "cache", "history.jsonl", "plugins", "sessions")
 LOGIN_TMP = ("claude-{uid}", "cc-socks-{uid}")
 
@@ -507,8 +509,13 @@ def score(name: str, tests: str, entry: str, x: "Host") -> dict[str, Any]:
 
 
 class Host:
-    """外との境（試験で差し替える）。"""
-    tmp, proc, root = "/tmp", "/proc", ""
+    """外との境（試験で差し替える）。root は書く置き場の根：本物は main が "" を渡す。試験の偽は必ず偽の根を渡す
+    （渡さない偽は None のままで、setup・teardown は止まる。#201 の G 7499897409：守りを外す変異で、試験が研究の
+    ホストの本物の /opt に写した）。"""
+    tmp, proc, root = "/tmp", "/proc", None
+
+    def claude_src(self):
+        return os.path.realpath(os.path.expanduser("~/.local/bin/claude"))
 
     def uid(self):
         return os.getuid()
@@ -544,7 +551,14 @@ class Host:
         return p.stdout.strip()
 
 
+def need_root(x: "Host") -> str:
+    if x.root is None:
+        raise Stop("置き場の根が渡されていない（試験の偽は偽の根を渡す）：何も書かない")
+    return x.root
+
+
 def setup(x: Host) -> None:
+    opt = need_root(x) + OPT
     for u, sh in ((TRIAL, "/bin/bash"), (SCORE, "/usr/sbin/nologin")):
         try:
             pwd.getpwnam(u)
@@ -556,12 +570,12 @@ def setup(x: Host) -> None:
     os.chmod(BASE, 0o700)
     os.makedirs(os.path.join(home(TRIAL), "runs"), mode=0o700, exist_ok=True)
     os.chown(os.path.join(home(TRIAL), "runs"), uid_of(TRIAL), uid_of(TRIAL))
-    src = os.path.realpath(os.path.expanduser("~/.local/bin/claude"))
+    src = x.claude_src()
     if not os.path.isfile(src):
         raise Stop("root の claude が無い（同じ版を写す元）")
-    os.makedirs(OPT, mode=0o755, exist_ok=True)
-    shutil.copyfile(src, os.path.join(OPT, "claude"))
-    os.chmod(os.path.join(OPT, "claude"), 0o755)
+    os.makedirs(opt, mode=0o755, exist_ok=True)
+    shutil.copyfile(src, os.path.join(opt, "claude"))
+    os.chmod(os.path.join(opt, "claude"), 0o755)
     print(f"== 用意した：{TRIAL}・{SCORE}・{OPT}/claude（{x.version()}）。次は人が {TRIAL} で claude にログインする")
 
 
@@ -617,10 +631,13 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
     sc.add_argument("--tests", required=True)
     sc.add_argument("--entry", required=True, help="隠した試験の入口のファイルの名（B の鍵の名のまま）")
     a = ap.parse_args(argv)
-    x = x or Host()
+    if x is None:
+        x = Host()
+        x.root = ""                                               # 本物の置き場の根（試験は偽の根を渡す）
     try:
         if os.environ.get("CLAUDECODE"):
             raise Stop("Claude の会話の中では流さない（承認した文の中で、試験用のホストの root でだけ）")
+        need_root(x)
         host_guard(x)
         if a.cmd == "setup":
             setup(x)
@@ -678,7 +695,7 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
             for u in (TRIAL, SCORE):
                 x.call(["userdel", "-r", u])
             shutil.rmtree(BASE, ignore_errors=True)
-            shutil.rmtree(OPT, ignore_errors=True)
+            shutil.rmtree(need_root(x) + OPT, ignore_errors=True)
             print("== 後始末：利用者・場所・規則を消した")
         return 0
     except (Stop, OSError, subprocess.CalledProcessError, KeyError) as e:

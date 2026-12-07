@@ -135,8 +135,34 @@ class World(unittest.TestCase):
 
             def version(self_):
                 return "9.9.9 (Claude Code)"
+
+            def claude_src(self_):
+                return w.fake_claude
+        self.fake_claude = os.path.join(self.root, "fake-claude")             # 写す元も偽（本物の claude を読まない）
+        with open(self.fake_claude, "w") as f:
+            f.write("FAKE-CLAUDE\n")
         self.x = X()
         self.clock = 0.0
+        # 書く置き場は全て一時の場所の下（#201 の G 7499897409：OPT を差し替えず、守りを外す変異で本物の /opt に写した）
+        for where in (self.x.root, RN.BASE, RN.home("arh-trial"), self.x.tmp):
+            self.assertTrue(where.startswith(self.root + os.sep), where)
+        # 道具の作る・写す・消すは、一時の場所の外なら行う前に断る（守りを外す変異でも本物に書かない）
+        self.made = []
+        for mod, name in ((RN.shutil, "copyfile"), (RN.shutil, "rmtree"), (RN.os, "makedirs")):
+            p = mock.patch.object(mod, name, self.inside(getattr(mod, name), name))
+            p.start()
+            self.addCleanup(p.stop)
+
+    def inside(self, real, name):
+        def f(*a, **k):
+            for q in a[:2] if name == "copyfile" else a[:1]:
+                if name == "copyfile" and q is a[0]:
+                    continue                                                  # 写す元は読むだけ
+                if not os.path.abspath(q).startswith(self.root + os.sep):
+                    raise AssertionError(f"一時の場所の外に {name}：{q}")
+            self.made.append((name, a[1] if name == "copyfile" else a[0]))
+            return real(*a, **k)
+        return f
 
     def main(self, *args, env=None):
         out = io.StringIO()
@@ -406,6 +432,51 @@ class RunnerTests(World):
         self.x.uid = lambda: 1000
         self.assertIn("root でない", self.main("setup")[1])
         self.assertFalse([c for c in self.calls if c[1][:1] == ["useradd"]])
+
+    def test_setup_writes_only_under_the_fake_root(self):
+        """setup の写しの先は偽の根の下だけ。写す元も偽（#201 の G 7499897409）。"""
+        self.made.clear()
+        with mock.patch.object(RN.pwd, "getpwnam", side_effect=KeyError("偽")):
+            code, out = self.main("setup")
+        self.assertEqual(code, 0, out)
+        self.assertIn(("copyfile", os.path.join(self.fs, "opt", "arh-exp201", "claude")), self.made)
+        with open(os.path.join(self.fs, "opt", "arh-exp201", "claude")) as f:
+            self.assertEqual(f.read(), "FAKE-CLAUDE\n")
+
+    def test_teardown_removes_only_under_the_fake_root(self):
+        self.made.clear()
+        code, out = self.main("teardown")
+        self.assertEqual(code, 0, out)
+        self.assertIn(("rmtree", os.path.join(self.fs, "opt", "arh-exp201")), self.made)
+
+    def test_fake_without_a_root_stops_even_without_the_host_guard(self):
+        """偽の根を渡さない偽は、ホストの確かめを外しても（変異）setup・teardown で何も書かずに止まる。"""
+        w = self
+
+        class Y(RN.Host):
+            def uid(self_):
+                return 0
+
+            def call(self_, argv, cwd=None):
+                w.calls.append(("call", argv, cwd))
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            def claude_src(self_):
+                return w.fake_claude
+        copies = []
+        for cmd in ("setup", "teardown"):
+            out = io.StringIO()
+            with redirect_stdout(out), mock.patch.object(RN, "host_guard", lambda x: None), \
+                    mock.patch.object(RN.shutil, "copyfile", lambda *a, **k: copies.append(a)), \
+                    mock.patch.object(RN.shutil, "rmtree", lambda *a, **k: copies.append(a)), \
+                    mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("CLAUDECODE", None)
+                self.assertEqual(RN.main([cmd], Y()), 1)
+            self.assertIn("置き場の根が渡されていない", out.getvalue())
+        with self.assertRaises(RN.Stop):
+            RN.setup(Y())
+        self.assertEqual(copies, [])
+        self.assertEqual(self.calls, [])
 
     def test_skel_and_writable_leftovers(self):
         """C の #219 の 5：初期の写しと違う設定・誰でも書ける場所の物を、前の本の物として止め、clean で戻す・消す。"""

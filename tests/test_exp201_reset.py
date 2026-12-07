@@ -14,6 +14,8 @@ class ResetAfterLoginTests(World):
         """本物のログインの後に check が出した名（#201 の G 7499461178）の形を作る。"""
         for d in (".cache", ".local/share"):
             os.makedirs(os.path.join(self.home, d))
+        with open(os.path.join(self.home, ".bash_history"), "w") as f:     # 殻の exit で書かれる（#201 7499854184）
+            f.write("HISTORY-NOT-READ\n")
         c = os.path.join(self.home, ".claude")
         for n in (".last-update-result.json", "history.jsonl"):
             with open(os.path.join(c, n), "w") as f:
@@ -34,6 +36,8 @@ class ResetAfterLoginTests(World):
         self.assertEqual(code, 0, out)
         self.assertIn("== 前の本の物：無い", out)
         self.assertNotIn("LOGIN-MARK", out)                                   # 印の中身を出さない
+        self.assertNotIn("HISTORY-NOT-READ", out)                             # 履歴の中身を出さない
+        self.assertFalse(os.path.lexists(os.path.join(self.home, ".bash_history")))
         with open(os.path.join(self.home, ".claude", ".credentials.json")) as f:
             self.assertEqual(f.read(), "LOGIN-MARK-NOT-READ")                  # 印は消さない・替えない
         with open(os.path.join(self.home, ".claude.json")) as f:
