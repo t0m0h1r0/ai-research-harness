@@ -154,8 +154,10 @@ class MeterTests(unittest.TestCase):
                                  "--refs", "t0m0h1r0/ai-research-harness#200", "t0m0h1r0/ai-research-harness#211")
         self.assertEqual(code, 0, out)
         self.assertEqual(r["待ちの時間（時間）"], "0.2、今も開いている待ち 0.5 時間")          # 0.25 → 0.2（丸め）・11:00〜11:30
-        self.assertEqual(r["成果・手戻り（GitHub の番号）"], "t0m0h1r0/ai-research-harness#200・t0m0h1r0/ai-research-harness#211")
+        self.assertEqual(r["この窓で進んだ仕事（GitHub の番号）"], "t0m0h1r0/ai-research-harness#200・t0m0h1r0/ai-research-harness#211")
         self.assertIn("読みの限り：副の会話（sidechain）は数えていない", out)
+        self.assertIn("週の利用枠そのものではない", out)                          # B 7499590483 の 7
+        self.assertIn("1 つの仕事だけの消費と読まない", out)
 
     def test_window_refusals(self):
         for args, word in ((["--since", "昨日"], "ISO の時刻"), (["--since", "2026-12-07T11:00:00Z", "--until", "2026-12-07T10:00:00Z"], "始め ≦ 終わり"),
@@ -166,7 +168,7 @@ class MeterTests(unittest.TestCase):
         code, r, out = self.main()
         self.assertNotIn("== 窓", out)
         self.assertEqual(r["応答の数（モデルを起こした回数）"], "3")                          # 窓なし：全体（今まで通り）
-        self.assertEqual(r["成果・手戻り（GitHub の番号）"], "未（--refs で並べる）")
+        self.assertEqual(r["この窓で進んだ仕事（GitHub の番号）"], "未（--refs で並べる）")
 
 
 if __name__ == "__main__":
