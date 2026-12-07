@@ -19,7 +19,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from preserve import gate_bytes  # noqa: E402
+from preserve import MAX_FILE, gate_bytes  # noqa: E402
 from role import ROLES, LOCKDIR  # noqa: E402
 
 MAX_LINES = 40
@@ -60,12 +60,16 @@ def check(work: str, role: str) -> tuple[list[tuple[str, str]], int]:
     except OSError:
         return [("作業の紙", "読めない（リンクか）")], 1
     with os.fdopen(fd, "rb") as f:
-        data = f.read()
+        size = os.fstat(f.fileno()).st_size
+        if size > MAX_FILE:                                       # E の #204 の軽微：保全と同じ上限。超えたら読まない
+            return [("作業の紙", f"大きい（{size} バイト。保全は {MAX_FILE} バイトを超える物を写さない）")], 1
+        data = f.read(MAX_FILE + 1)
     text = data.decode("utf-8", "replace")
     lines = text.splitlines()
     rows.append(("作業の紙", f"在る（{len(lines)} 行）" + (f"。{MAX_LINES} 行を超えている" if len(lines) > MAX_LINES else "")))
     missing = [h for h in HEADINGS if not any(ln.startswith(h) for ln in lines)]
-    rows.append(("4 つの見出し", "在る" if not missing else "無い物：" + "・".join(h[2:] for h in missing)))
+    rows.append(("4 つの見出し（在る無しだけ。中身の質は役割が見る）",
+                 "在る" if not missing else "無い物：" + "・".join(h[2:] for h in missing)))
     rows.append(("最後の更新", _mtime(p) or "読めない"))
     wl = os.path.join(work, ".arh-waits", f"{role}.json")
     try:
