@@ -439,5 +439,18 @@ class BackupTests(World):
         self.assertIn("起こせなかった役割：b・d", out)
 
 
+class TtyTests(unittest.TestCase):
+    def test_tty_ask_on_a_real_pseudo_terminal(self):
+        """E の #216 の Major 1：本物の擬似端末で問い、答えを読む（"r+" の 1 つで開く形は seek できず落ちた）。"""
+        import pty
+        m, s = pty.openpty()
+        self.addCleanup(os.close, m)
+        self.addCleanup(os.close, s)
+        os.write(m, "はい\n".encode())
+        self.assertEqual(TH.tty_ask("問い", os.ttyname(s)), "はい")
+        shown = os.read(m, 4096).decode("utf-8", "replace")
+        self.assertIn("問い（はい／いいえ）：", shown)
+
+
 if __name__ == "__main__":
     unittest.main()
