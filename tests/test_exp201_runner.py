@@ -442,5 +442,52 @@ class RunnerTests(World):
         self.assertIn((os.getpid(), signal.SIGTERM), self.killed)               # 中継も番号で止めた
 
 
+    def test_default_poll_is_one_second(self):
+        """E 7496072667 の試験の穴 1：本番の既定の poll（上限を見る間隔）が 1 秒である事を、既定のままの呼びで守る。"""
+        import inspect
+        self.assertEqual(inspect.signature(RN.supervise).parameters["poll"].default, 1.0)
+        import time
+        p = subprocess.Popen(["sh", "-c", "echo hi; exec sleep 30"], stdout=subprocess.PIPE, text=True,
+                             start_new_session=True)
+        self.addCleanup(lambda: p.poll() is None and os.killpg(p.pid, signal.SIGKILL))
+        with mock.patch.dict(RN.CAPS, {"S": (1, 10 ** 12)}):
+            res = RN.supervise(p, os.path.join(self.root, "d.jsonl"), "S", time.monotonic, os.killpg, time.sleep)
+        self.assertEqual(res["capped"], "time")
+        self.assertLess(res["seconds"], 5)
+
+    def test_score_output_is_trimmed_and_stderr_is_kept(self):
+        """E 7496072667 の試験の穴 2：採点の画面は末尾 20 行・1 行 200 字。試す会話の標準エラーは stderr.log に残る。"""
+        real = self.x.call
+
+        def call(argv, cwd=None):
+            if "unshare" in argv:
+                self.calls.append(("call", argv, cwd))
+                body = "".join(f"行{i:03d}" + "x" * 300 + "\n" for i in range(50))
+                return subprocess.CompletedProcess(argv, 0, body, "")
+            return real(argv, cwd)
+        self.x.call = call
+        os.makedirs(os.path.join(self.base, "keep", "r0000000d", "work"))
+        code, out = self.main("score", "r0000000d", "--tests", self.task, "--entry", "task.md")
+        self.assertEqual(code, 0, out)
+        res = first_json(out)
+        self.assertEqual(len(res["out"]), 20)
+        self.assertTrue(res["out"][0].startswith("行030"))
+        self.assertTrue(all(len(x) <= 200 for x in res["out"]))
+        seen = {}
+
+        def popen(argv, cwd, env, user, stderr):
+            seen["stderr"] = stderr.name
+            stderr.write("ログインが切れた\n")
+            self.ran = FakeProc([asst("a", i=1)])
+            return self.ran
+        self.x.popen = popen
+        code, out = self.main("run", "r0000000e", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
+                              "--model", "m", "--kind", "S")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(seen["stderr"], os.path.join(self.base, "out", "r0000000e", "stderr.log"))
+        with open(seen["stderr"]) as f:
+            self.assertEqual(f.read(), "ログインが切れた\n")
+
+
 if __name__ == "__main__":
     unittest.main()
