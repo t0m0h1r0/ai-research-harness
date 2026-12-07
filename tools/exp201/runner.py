@@ -4,6 +4,8 @@
     python3 -I runner.py setup                 利用者 arh-trial・arh-score、claude の写し、場所を作る（通信の絞りの前）
     python3 -I runner.py net-on | net-off       arh-trial・arh-score の通信を、中継（Anthropic の API の宛先だけ）の外へ出さない
     python3 -I runner.py check                 前の本の物が 1 つも無い事を確かめる（無ければ 0、在れば 1）
+    python3 -I runner.py reset-after-login     人のログインの後に 1 回だけ：ログインが作った、名を固定した物だけを消す
+                                               （ログインの印は消さない・読まない・写さない。arh-trial の処理が在れば止まる）
     python3 -I runner.py run <本の名> --task <資材の場所> --manifest <SHA-256 の一覧> --arm <腕の CLAUDE.md>
                              --model <モデル> --kind S|L
     python3 -I runner.py pack <本の名>           回収する物を 1 つの tar.gz にし、SHA-256 を出す（G が base64 で取る）
@@ -272,6 +274,40 @@ def plain_tree(root: str) -> None:
 def sha(path: str) -> str:
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
+
+
+# 人のログイン（段 2）が作る物の名（#201 の G 7499461178 で、本物のログインの後に check が出した名。F の (a)：名を固定した
+# 物だけを消す）。ログインの印（~/.claude/.credentials.json）と設定（settings.json・CLAUDE.md）は消さない。
+LOGIN_HOME = (".cache", ".local")
+LOGIN_CLAUDE = (".last-update-result.json", "backups", "cache", "history.jsonl", "plugins", "sessions")
+LOGIN_TMP = ("claude-{uid}", "cc-socks-{uid}")
+
+
+def reset_after_login(x: "Host") -> list[str]:
+    h, uid = home(TRIAL), uid_of(TRIAL)
+    ps = pids_of(uid, x.proc)
+    if ps:
+        raise Stop("arh-trial の処理が在る（番号 " + "・".join(map(str, ps)) + "）：消さない。ログインの殻を閉じてから")
+    gone = []
+    targets = [os.path.join(h, n) for n in LOGIN_HOME] + [os.path.join(h, ".claude", n) for n in LOGIN_CLAUDE] + \
+        [os.path.join(x.tmp, n.format(uid=uid)) for n in LOGIN_TMP]
+    for p in targets:
+        if not os.path.lexists(p):
+            continue
+        if os.path.dirname(p) == x.tmp and os.lstat(p).st_uid != uid:
+            continue                                              # /tmp の物は arh-trial の物だけ
+        shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+        gone.append(os.path.relpath(p, h) if p.startswith(h) else p)
+    cj = os.path.join(h, ".claude.json")
+    if os.path.isfile(cj) and not os.path.islink(cj):             # projects の鍵だけを消す（中身は出さない）
+        with open(cj, encoding="utf-8") as f:
+            d = json.load(f)
+        if isinstance(d, dict) and "projects" in d:
+            d.pop("projects")
+            with open(cj, "w", encoding="utf-8") as f:
+                json.dump(d, f)
+            gone.append("~/.claude.json の projects")
+    return gone
 
 
 def host_guard(x: "Host") -> None:
@@ -563,7 +599,7 @@ def stop_proxy(x: "Host") -> None:
 def main(argv: list[str] | None = None, x: Host | None = None) -> int:
     ap = argparse.ArgumentParser(prog="runner.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for c in ("setup", "net-on", "net-off", "check", "teardown"):
+    for c in ("setup", "net-on", "net-off", "check", "reset-after-login", "teardown"):
         sub.add_parser(c)
     r = sub.add_parser("run")
     r.add_argument("name")
@@ -612,6 +648,13 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
                 x.call(rule)
             stop_proxy(x)
             print("== 通信の絞りを外した（中継を番号で止めた）")
+        elif a.cmd == "reset-after-login":
+            gone = reset_after_login(x)
+            print("== 消した（名を固定した物だけ）：" + ("・".join(gone) if gone else "無い"))
+            bad = leftovers(home(TRIAL), uid_of(TRIAL), x.tmp, x.proc, x.root)
+            if bad:
+                raise Stop("名を固定した物の外に残る（消していない）：" + "；".join(bad))
+            print("== 前の本の物：無い")
         elif a.cmd == "check":
             bad = leftovers(home(TRIAL), uid_of(TRIAL), x.tmp, x.proc, x.root)
             print("== 前の本の物：" + ("無い" if not bad else "；".join(bad)))
