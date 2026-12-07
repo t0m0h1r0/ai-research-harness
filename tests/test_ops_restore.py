@@ -401,6 +401,15 @@ class UpdateTests(unittest.TestCase):
         code, out = self.w.main("--update", "--snapshot", LATER, "--expect-base", STAMP)
         self.assertEqual(code, 1, out)
 
+    def test_expect_base_refuses_a_missing_target_the_base_had(self):
+        """C の #208 の軽微：戻し先が無く、前の写しに在る（退けた後・書く前に止まった形）だけでも止まる。"""
+        self.later(**{"memory/a.md": b"a2\n"})
+        os.remove(os.path.join(self.mem, "a.md"))
+        code, out = self.w.main("--update", "--snapshot", LATER, "--expect-base", STAMP)
+        self.assertEqual(code, 1, out)
+        self.assertIn("前の写しと違う（memory/a.md）", out)
+        self.assertFalse(os.path.exists(os.path.join(self.mem, "a.md")))
+
     def test_expect_base_refuses_a_target_the_base_did_not_have(self):
         """E の #208 の軽微 1：前の写しに無い名で、戻し先に今ある物（後から足された）も止める。"""
         self.later(**{"memory/new.md": b"n2\n"})
