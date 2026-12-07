@@ -62,8 +62,10 @@ class World:
             if args[0] == "clone":
                 dst = args[-1]
                 os.makedirs(dst)
-                if args[-2].endswith(RS._pv.DEST + ".git"):                      # 置き先：写しを 2 つ
-                    shutil.copytree(self.snap, os.path.join(dst, "snapshots", STAMP), symlinks=True)   # git はリンクをリンクのまま
+                if args[-2].endswith(RS._pv.DEST + ".git"):                      # 置き先：写しを 2 つ（後の写しが在れば足す）
+                    for n in os.listdir(os.path.dirname(self.snap)):
+                        shutil.copytree(os.path.join(os.path.dirname(self.snap), n), os.path.join(dst, "snapshots", n),
+                                        symlinks=True)                         # git はリンクをリンクのまま
                     os.makedirs(os.path.join(dst, "snapshots", "20261205T000000Z"))
                 elif args[-2] == RS.HARNESS:
                     for h in RS.HOOKS:
@@ -304,6 +306,154 @@ class BootstrapTests(unittest.TestCase):
         r = subprocess.run(["bash", p], capture_output=True, text=True, env={"PATH": os.environ["PATH"], "REV": "abc"})
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("step=rev", r.stdout)
+
+
+LATER = "20261207T120000Z"
+
+
+class UpdateTests(unittest.TestCase):
+    """v0.5 の T2：既に戻した環境を、後の写しに合わせて、差だけを戻す。"""
+
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(self.w.close)
+        self.assertEqual(self.w.main("--no-venv")[0], 0)                          # 先に全て戻した環境
+        self.mem = os.path.join(self.w.home, ".claude", "projects", RS._pv.slug(self.w.work), "memory")
+
+    def later(self, **changes):
+        """後の写し（LATER）を作る。changes：名 → 中身（None は写しから外す）。"""
+        files = dict(self.w.files)
+        for k, v in changes.items():
+            if v is None:
+                files.pop(k)
+            else:
+                files[k] = v
+        d = os.path.join(os.path.dirname(self.w.snap), LATER)
+        shutil.rmtree(d, ignore_errors=True)
+        for n, b in files.items():
+            q = os.path.join(d, n)
+            os.makedirs(os.path.dirname(q), exist_ok=True)
+            with open(q, "wb") as f:
+                f.write(b)
+        with open(os.path.join(d, "MANIFEST.json"), "w", encoding="utf-8") as f:
+            json.dump({"files": [{"name": n, "sha256": hashlib.sha256(b).hexdigest(), "bytes": len(b)}
+                                 for n, b in files.items()]}, f)
+        return d
+
+    def read(self, p):
+        with open(p, "rb") as f:
+            return f.read()
+
+    def test_same_snapshot_writes_nothing(self):
+        code, out = self.w.main("--update", "--snapshot", STAMP)
+        self.assertEqual(code, 0, out)
+        self.assertIn("同じ 6・書く 0（うち今の物を退ける 0）・人が確かめる 0", out)
+        self.assertFalse(os.path.exists(os.path.join(self.w.work, "restore", "before-")))
+
+    def test_update_replaces_adds_and_sets_aside(self):
+        self.later(**{"memory/a.md": b"a2\n", "memory/b.md": b"b\n",
+                                         "claude/settings.json": b'{"x": 1}\n'})
+        before = {n: self.read(os.path.join(self.mem, n)) for n in os.listdir(self.mem)}
+        code, out = self.w.main("--update", "--snapshot", LATER, "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertIn("同じ 4・書く 2（うち今の物を退ける 1）・人が確かめる 1", out)
+        self.assertIn("替える：memory/a.md", out)
+        self.assertIn("足す：memory/b.md", out)
+        self.assertIn("許可の設定。道具は書き換えない：人が確かめる）：claude/settings.json", out)
+        self.assertEqual({n: self.read(os.path.join(self.mem, n)) for n in os.listdir(self.mem)}, before)   # 空流しは書かない
+        code, out = self.w.main("--update", "--snapshot", LATER)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read(os.path.join(self.mem, "a.md")), b"a2\n")
+        self.assertEqual(self.read(os.path.join(self.mem, "b.md")), b"b\n")
+        self.assertEqual(os.stat(os.path.join(self.mem, "b.md")).st_mode & 0o777, 0o600)
+        self.assertEqual(self.read(os.path.join(self.w.home, ".claude", "settings.json")), b"{}\n")   # 許可の設定は書かない
+        self.assertTrue(all(n.endswith(".md") for n in os.listdir(self.mem)), os.listdir(self.mem))  # 保全が止まらない
+        aside = [d for d in os.listdir(os.path.join(self.w.work, "restore")) if d.startswith("before-")]
+        self.assertEqual(len(aside), 1)
+        self.assertEqual(self.read(os.path.join(self.w.work, "restore", aside[0], "memory", "a.md")), b"a\n")   # 消さない
+        code, out = self.w.main("--update", "--snapshot", LATER)                 # 流し直し：書けた物は同じとして飛ばす
+        self.assertEqual(code, 0, out)
+        self.assertIn("書く 0", out)
+
+    def test_removed_from_snapshot_is_kept(self):
+        self.later(**{"memory/a.md": None})
+        code, out = self.w.main("--update", "--snapshot", LATER)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(os.path.exists(os.path.join(self.mem, "a.md")))           # 写しに無い物は消さない
+
+    def test_expect_base_refuses_local_changes(self):
+        self.later(**{"memory/a.md": b"a2\n", "CLAUDE.md": b"# common 2\n"})
+        with open(os.path.join(self.w.work, "CLAUDE.md"), "wb") as f:              # 前の写しの後に、この環境で書き換えた
+            f.write(b"# local\n")
+        code, out = self.w.main("--update", "--snapshot", LATER, "--expect-base", STAMP)
+        self.assertEqual(code, 1, out)
+        self.assertIn("前の写しと違う（CLAUDE.md）", out)
+        self.assertEqual(self.read(os.path.join(self.mem, "a.md")), b"a\n")      # 何も書かない（ほかの物も）
+        self.assertEqual(self.read(os.path.join(self.w.work, "CLAUDE.md")), b"# local\n")
+        with open(os.path.join(self.w.work, "CLAUDE.md"), "wb") as f:
+            f.write(b"# common\n")
+        code, out = self.w.main("--update", "--snapshot", LATER, "--expect-base", STAMP)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"前の写し {STAMP} と、書く先の今の物が全て同じ", out)
+        self.assertEqual(self.read(os.path.join(self.w.work, "CLAUDE.md")), b"# common 2\n")
+        os.remove(os.path.join(self.mem, "a.md"))                                  # 前の写しに在った物が消えていても止まる
+        self.later(**{"memory/a.md": b"a3\n"})
+        code, out = self.w.main("--update", "--snapshot", LATER, "--expect-base", STAMP)
+        self.assertEqual(code, 1, out)
+
+    def test_expect_base_refuses_a_target_the_base_did_not_have(self):
+        """E の #208 の軽微 1：前の写しに無い名で、戻し先に今ある物（後から足された）も止める。"""
+        self.later(**{"memory/new.md": b"n2\n"})
+        with open(os.path.join(self.mem, "new.md"), "wb") as f:
+            f.write(b"local\n")
+        code, out = self.w.main("--update", "--snapshot", LATER, "--expect-base", STAMP)
+        self.assertEqual(code, 1, out)
+        self.assertIn("前の写しと違う（memory/new.md）", out)
+        self.assertEqual(self.read(os.path.join(self.mem, "new.md")), b"local\n")
+
+    def test_aside_place_taken_stops_before_writing_it(self):
+        """E の #208 の軽微 2：退け先が既に在る（同じ秒に 2 回）時は、退けずに止まる（上書きしない）。"""
+        self.later(**{"memory/a.md": b"a2\n"})
+        write, _, _ = RS.update_plan(os.path.join(os.path.dirname(self.w.snap), LATER), self.w.work, self.w.home, None)
+        keep = os.path.join(self.w.work, "restore", "before-20261207T120000Z", "memory", "a.md")
+        os.makedirs(os.path.dirname(keep))
+        with open(keep, "wb") as f:
+            f.write(b"earlier\n")
+        with self.assertRaises(RS.Stop):
+            RS.apply_update(write, self.w.work, "20261207T120000Z")
+        self.assertEqual(self.read(keep), b"earlier\n")
+        self.assertEqual(self.read(os.path.join(self.mem, "a.md")), b"a\n")
+
+    def test_link_or_odd_target_stops(self):
+        self.later(**{"memory/a.md": b"a2\n"})
+        os.remove(os.path.join(self.mem, "a.md"))
+        os.symlink("/etc/hostname", os.path.join(self.mem, "a.md"))
+        code, out = self.w.main("--update", "--snapshot", LATER)
+        self.assertEqual(code, 1, out)
+        self.assertIn("リンクか読めない", out)
+        os.remove(os.path.join(self.mem, "a.md"))
+        os.mkfifo(os.path.join(self.mem, "a.md"))
+        code, out = self.w.main("--update", "--snapshot", LATER)
+        self.assertEqual(code, 1, out)
+
+    def test_refusals(self):
+        for args, word in ((["--update"], "--update --snapshot"), (["--snapshot", STAMP], "--update --snapshot"),
+                           (["--update", "--snapshot", "2026-12-07"], "YYYYMMDDTHHMMSSZ"),
+                           (["--update", "--snapshot", STAMP, "--expect-base", "x"], "YYYYMMDDTHHMMSSZ"),
+                           (["--update", "--snapshot", "20991231T000000Z"], "写し 20991231T000000Z が無い"),
+                           (["--update", "--snapshot", STAMP, "--from-archive", "x.tar.gz"], "置き先の写しから")):
+            code, out = self.w.main(*args)
+            self.assertEqual(code, 1, args)
+            self.assertIn(word, out, args)
+
+    def test_manifest_mismatch_writes_nothing(self):
+        d = self.later(**{"memory/a.md": b"a2\n", "memory/b.md": b"b\n"})
+        with open(os.path.join(d, "memory", "b.md"), "wb") as f:
+            f.write(b"tampered\n")
+        code, out = self.w.main("--update", "--snapshot", LATER)
+        self.assertEqual(code, 1, out)
+        self.assertIn("MANIFEST と合わない", out)
+        self.assertEqual(self.read(os.path.join(self.mem, "a.md")), b"a\n")
 
 
 if __name__ == "__main__":
