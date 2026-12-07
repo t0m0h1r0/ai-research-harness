@@ -37,9 +37,14 @@ class EnvmarkTests(unittest.TestCase):
         self.dest_rc = 0
         self.history = []          # gh api repos/R/commits?path=… の実物の形（コミットの配列。sha を見る）
         self.last = None
+        self.windows = ""          # tmux list-panes の出力（「窓の名 番号」の行）
+        self.proc = os.path.join(self.work, "proc")              # 試験の処理だけを並べた偽の /proc（本物のこのホストを読まない）
+        os.makedirs(self.proc)
 
     def run_(self, argv, **kw):
         self.calls.append(argv)
+        if argv[0] == "tmux":
+            return subprocess.CompletedProcess(argv, 0 if self.windows else 1, self.windows, "")
         self.assertEqual(argv[:2], ["gh", "api"])
         if argv[2] == f"repos/{preserve.DEST}" and argv[3:] == ["--jq", ".full_name"]:   # 印の置き先が読めるか
             return subprocess.CompletedProcess(argv, self.dest_rc, "" if self.dest_rc else preserve.DEST + "\n",
@@ -71,7 +76,7 @@ class EnvmarkTests(unittest.TestCase):
 
     def main(self, *args):
         out = io.StringIO()
-        code = EM.main(["--work", self.work, *args], run=self.run_, out=out, now=lambda: NOW)
+        code = EM.main(["--work", self.work, *args], run=self.run_, out=out, now=lambda: NOW, proc=self.proc)
         return code, out.getvalue()
 
     def name(self):
@@ -228,6 +233,125 @@ class EnvmarkTests(unittest.TestCase):
         with self.assertRaises(role.Stop) as cm:
             role.start(self.work, "g", None, True, "/bin/true", tm, ps, out, lambda: NOW, self.run_)
         self.assertIn("印を確かめられない", str(cm.exception))
+
+    def see(self, pid, argv, cwd):
+        d = os.path.join(self.proc, str(pid))
+        os.makedirs(d)
+        with open(os.path.join(d, "cmdline"), "wb") as f:
+            f.write(b"\0".join(a.encode() for a in argv) + b"\0")
+        os.symlink(cwd, os.path.join(d, "cwd"))
+
+    def mine(self):
+        self.main("init")
+        me = self.name()
+        self.mark, self.sha = {"env": me, "gen": 2, "since": "2026-12-07T10:00:00Z", "note": ""}, "s0"
+        return me
+
+    def test_release_and_cancel(self):
+        """v0.5 の T1：手放す・流し直し・取り消し。世代は変えない。手放した環境は status 4、role.py start は止まる。"""
+        me = self.mine()
+        code, out = self.main("release", "--snapshot", "20261207T120000Z", "--note", "通し")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.mark, {"env": me, "gen": 2, "since": "2026-12-07T10:00:00Z", "note": "",
+                                     "released": {"at": "2026-12-07T12:00:00Z", "snapshot": "20261207T120000Z",
+                                                  "note": "通し"}})
+        self.assertIn("手放した", self.puts()[-1][self.puts()[-1].index("-f") + 1])
+        code, out = self.main("status")
+        self.assertEqual(code, 4, out)
+        self.assertIn(f"この環境 {me} が印を手放した（世代 2、2026-12-07T12:00:00Z、写し 20261207T120000Z）", out)
+        n = len(self.puts())
+        code, out = self.main("release", "--snapshot", "20261207T120000Z")      # 流し直し：替えない
+        self.assertEqual((code, len(self.puts())), (0, n), out)
+        self.assertIn("既に手放した", out)
+        code, out = self.main("release", "--snapshot", "20261207T130000Z")      # 違う写し：取り消してから
+        self.assertEqual((code, len(self.puts())), (1, n), out)
+        self.assertIn("先に release --cancel", out)
+        code, out = self.main("claim", "--from", me, "--old-stopped")           # 自分の手放した印を claim で戻さない
+        self.assertEqual((code, len(self.puts())), (1, n), out)
+        self.assertIn("release --cancel", out)
+        os.makedirs(os.path.join(self.work, "session-g"))
+        tm = role.Tmux(lambda *a, **k: subprocess.CompletedProcess([], 1, "", ""), "/nonexistent/sock")
+        with self.assertRaises(role.Stop) as cm:
+            role.start(self.work, "g", None, True, "/bin/true", tm, [], io.StringIO(), lambda: NOW, self.run_)
+        self.assertIn("手放した", str(cm.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "g.json")))
+        code, out = self.main("release", "--cancel")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.mark, {"env": me, "gen": 2, "since": "2026-12-07T10:00:00Z", "note": ""})
+        self.assertEqual(self.main("status")[0], 0)
+        n = len(self.puts())
+        self.assertIn("手放していない", self.main("release", "--cancel")[1])
+        self.assertEqual(len(self.puts()), n)
+
+    def test_next_env_claims_after_release(self):
+        """次の環境が取る：after_release を残し、世代は 1 増える。手放した前の環境は別の環境として止まる。"""
+        me = self.mine()
+        self.main("release", "--snapshot", "20261207T120000Z")
+        old = me
+        os.remove(os.path.join(self.work, ".arh-env"))                          # 同じ置き先の印を、別の環境として読む
+        self.main("init")
+        new = self.name()
+        self.assertEqual(self.main("status")[0], 2)
+        self.assertIn(f"別の環境 {old} が印を手放した", self.main("status")[1])
+        code, out = self.main("claim", "--from", old, "--old-stopped")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.mark["env"], self.mark["gen"]), (new, 3))
+        self.assertEqual(self.mark["after_release"]["snapshot"], "20261207T120000Z")
+        self.assertNotIn("released", self.mark)
+        self.assertIn("前の環境が手放した後", out)
+        self.assertEqual(self.main("status")[0], 0)
+
+    def test_release_refusals(self):
+        code, out = self.main("release", "--snapshot", "20261207T120000Z")
+        self.assertEqual(code, 1)
+        self.assertIn("先に init", out)
+        self.main("init")
+        me = self.name()
+        for args, word in ((["release"], None), (["release", "--snapshot", "x", "--cancel"], None)):
+            with self.assertRaises(SystemExit):                                 # どちらか 1 つが要る・両方は不可
+                self.main(*args)
+        code, out = self.main("release", "--snapshot", "2026-12-07")
+        self.assertIn("写しの名", out)
+        self.assertEqual(self.main("release", "--snapshot", "20261207T120000Z")[1].count("印が無い"), 1)
+        self.mark, self.sha = {"env": "env-0000abcd", "gen": 1, "since": "2026-12-07T09:00:00Z"}, "s9"
+        for args in (["release", "--snapshot", "20261207T120000Z"], ["release", "--cancel"]):
+            code, out = self.main(*args)
+            self.assertEqual(code, 1, args)
+            self.assertIn("印がこの環境", out)
+        self.mark = {"env": me, "gen": 1, "since": "x", "released": {"at": "x", "snapshot": "bad"}}
+        code, out = self.main("status")
+        self.assertEqual(code, 1)
+        self.assertIn("手放しの形が違う", out)
+        self.mark = {"env": me, "gen": 1, "since": "x"}
+        self.vis = [{"private": False, "visibility": "public"}]
+        self.assertIn("非公開でない", self.main("release", "--snapshot", "20261207T120000Z")[1])
+        self.assertEqual(self.puts(), [])
+
+    def test_release_refused_while_roles_run_here(self):
+        """手放す前に、このホストで役割が動いていない事を見る（橋・生きた印・窓・作業の場所が合う claude）。"""
+        me = self.mine()
+        place = os.path.join(self.work, "session-c")
+        os.makedirs(place)
+        self.see(401, ["claude", "rc"], self.work)
+        code, out = self.main("release", "--snapshot", "20261207T120000Z")
+        self.assertEqual(code, 1, out)
+        self.assertIn("橋（番号 401）", out)
+        shutil.rmtree(os.path.join(self.proc, "401"))
+        self.see(402, ["/opt/fake-place/claude/versions/9.9.9", "x"], place)
+        self.assertIn("作業の場所が合う claude c", self.main("release", "--snapshot", "20261207T120000Z")[1])
+        shutil.rmtree(os.path.join(self.proc, "402"))
+        self.windows = "role-d 403\n"
+        self.assertIn("窓 role-d", self.main("release", "--snapshot", "20261207T120000Z")[1])
+        self.windows = ""
+        os.makedirs(os.path.join(self.work, ".arh-roles"), mode=0o700)
+        with open(os.path.join(self.work, ".arh-roles", "e.json"), "w") as f:
+            json.dump({"pid": os.getpid(), "starttime": role.start_time(os.getpid())}, f)
+        os.chmod(os.path.join(self.work, ".arh-roles", "e.json"), 0o600)
+        self.assertIn("印の生きた役割 e", self.main("release", "--snapshot", "20261207T120000Z")[1])
+        os.remove(os.path.join(self.work, ".arh-roles", "e.json"))
+        self.assertEqual(self.puts(), [])
+        self.assertEqual(self.main("release", "--snapshot", "20261207T120000Z")[0], 0)
+        self.assertEqual(self.mark["env"], me)
 
 
 if __name__ == "__main__":

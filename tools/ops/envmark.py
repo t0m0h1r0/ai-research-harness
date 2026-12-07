@@ -4,6 +4,8 @@
     python3 -I tools/ops/envmark.py init
     python3 -I tools/ops/envmark.py status
     python3 -I tools/ops/envmark.py claim --from <前の環境の名 | none | vanished> --old-stopped [--note <短い文>]
+    python3 -I tools/ops/envmark.py release --snapshot <写しの名> [--note <短い文>]
+    python3 -I tools/ops/envmark.py release --cancel
 
 環境の名：作業の場所の `.arh-env`（0600、`env-` と 8 桁の 16 進）。init が 1 回だけ作る（在れば作らない）。識別なので公開の場所に書かない。
 印：保全と同じ非公開の置き先（preserve.DEST）の `active/writer.json`＝{環境の名・いつから・短い文}。印は `active/` の下だけに置き、
@@ -13,7 +15,15 @@ claim（切り替えの手順の 1 段。人が流す：道具が自分で取ら
   起動を無効にした事を人が確かめた印の引数 --old-stopped が要る〔無ければ止まる〕。印に世代の番号〔claim のたびに 1 増える〕）：印が `--from` と合う時だけ（印が無い時は `--from none`）、この環境の名に替える。書く前と書く直前に
   置き先が非公開である事を読み（保全と同じ門）、書く時は今の印の版（sha）を渡す（その間に替わっていれば GitHub が断る：2 つの環境が
   同時に取れない）。古い環境が失われた時も、status が出す前の環境の名で `claim --from <その名>` すれば取れる（止めを外す引数は無い）。
-role.py の start は、印が別の環境なら・読めなければ起こさない（印が無ければ注意の 1 行）。
+release（v0.5 の T1、#206 の 5 節。切り替えの手順の 1 段。人が貼る文の中で流す）：印がこの環境を指し、まだ手放していない時だけ、
+  印に「手放した」＝{いつ・写しの名〔最後の保全の snapshots/<名>〕・短い文} を条件つきの置き換え（今の版の sha）で足す。世代は
+  変えない。手放す前に、このホストで役割が動いていない事（橋・印の生きた役割・窓・作業の場所が合う claude の処理。switch.py の
+  段 1・2 と同じ読み）を見て、動いていれば止まる。手放した後は、どの環境も書いてよくない：この環境の role.py start も止まる。
+  次の環境は今までどおり `claim --from <この環境の名> --old-stopped` で取る（手放した事は、新しい印に after_release として残る）。
+  `release --cancel`：印がこの環境を指して手放している時だけ、手放しを消して、この環境が書いてよい形に戻す（ほかの環境が取った
+  後は、印がこの環境を指さないので止まる）。同じ写しの名で release をもう 1 回流しても、何も変えない（流し直せる）。
+status の終了の値：この環境が手放した＝4（ほかは上のまま）。
+role.py の start は、印が別の環境なら・手放した印なら・読めなければ起こさない（印が無ければ注意の 1 行）。
 """
 
 from __future__ import annotations
@@ -32,16 +42,65 @@ from typing import Any, Callable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from preserve import DEST, Stop, gate_bytes, visibility  # noqa: E402
 
-from role import ENV_FILE, MARK, NAME, env_name, read_mark, writer_state  # noqa: E402  （role.py は 1 つのファイルで動く）
+from role import ENV_FILE, MARK, NAME, SNAP_NAME, env_name, read_mark, released, writer_state  # noqa: E402  （role.py は 1 つのファイルで動く）
 import role  # noqa: E402
 
 assert role.MARK_DEST == DEST, "印の置き先は保全と同じ非公開のリポジトリ"
 
 
+def put_mark(run: Callable[..., Any], body_d: dict[str, Any], sha: str | None, message: str) -> None:
+    body = json.dumps(body_d, ensure_ascii=False).encode("utf-8")
+    if gate_bytes([(MARK, body)]):
+        raise Stop("印の文が認証の形の門に当たった")
+    visibility(run)                                               # 書く直前にもう一度
+    args = ["gh", "api", "-X", "PUT", f"repos/{DEST}/contents/{MARK}", "-f", f"message={message}",
+            "-f", "content=" + base64.b64encode(body).decode("ascii")] + (["-f", f"sha={sha}"] if sha else [])
+    p = run(args, capture_output=True, text=True, timeout=60)
+    if p.returncode != 0:
+        raise Stop(f"印を書けない（gh の終了 {p.returncode}。その間に印が替わったか、権限）")
+
+
+def release(work: str, me: str, a: argparse.Namespace, run: Callable[..., Any], out, now: Callable[[], _dt.datetime],
+            proc: str, tmux_socket: str | None) -> int:
+    visibility(run)                                               # 書く前：置き先が非公開か
+    try:
+        mark, sha = read_mark(run)
+    except role.Vanished as v:
+        raise Stop(f"{v}（手放す物が無い）") from None
+    if mark is None or mark["env"] != me:
+        raise Stop(f"印がこの環境 {me} を指していない（{mark['env'] if mark else '印が無い'}）：手放せない・取り消せない")
+    r = released(mark)
+    if a.cancel:
+        if not r:
+            print(f"== この環境 {me} は手放していない（替えない）", file=out)
+            return 0
+        body = {k: v for k, v in mark.items() if k != "released"}
+        put_mark(run, body, sha, f"印：{me} の手放しを取り消した")
+        print(f"== 手放しを取り消した：この環境 {me} が書いてよい（世代 {mark.get('gen', '―')}。写し {r['snapshot']} の後）",
+              file=out)
+        return 0
+    if r:
+        if r["snapshot"] == a.snapshot:
+            print(f"== この環境 {me} は既に手放した（{r['at']}、写し {r['snapshot']}。替えない）", file=out)
+            return 0
+        raise Stop(f"既に手放した（写し {r['snapshot']}）。違う写しで手放し直すなら、先に release --cancel")
+    found, broken = role.busy(work, role.Tmux(run, tmux_socket), role.procs(proc))
+    if found or broken:
+        raise Stop("このホストで役割が動いている・印を読めない（" +
+                   "・".join(found + [f"読めない印 {'・'.join(broken)}"] * bool(broken)) + "）：手放さない")
+    body = dict(mark)
+    body["released"] = {"at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "snapshot": a.snapshot, "note": a.note}
+    put_mark(run, body, sha, f"印：{me} が手放した")
+    print(f"== 印を手放した：{me}（世代 {mark.get('gen', '―')}、写し {a.snapshot}）。この環境の role.py start は止まる。"
+          f"次の環境が claim --from {me} --old-stopped で取る", file=out)
+    return 0
+
+
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout,
-         now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc)) -> int:
+         now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc), proc: str = "/proc") -> int:
     ap = argparse.ArgumentParser(prog="envmark.py")
     ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--tmux-socket")
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init")
     sub.add_parser("status")
@@ -50,6 +109,11 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     s3.add_argument("--note", default="")
     s3.add_argument("--old-stopped", action="store_true",
                     help="前の環境の役割を止め、定期の起動を無効にした事を、人が確かめた（無ければ止まる）")
+    s4 = sub.add_parser("release")
+    g4 = s4.add_mutually_exclusive_group(required=True)
+    g4.add_argument("--snapshot")
+    g4.add_argument("--cancel", action="store_true")
+    s4.add_argument("--note", default="")
     a = ap.parse_args(argv)
     work = os.path.abspath(a.work)
     try:
@@ -67,16 +131,20 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         if a.cmd == "status":
             state, text = writer_state(work, run)
             print(f"== {text}（この環境：{env_name(work) or '名なし'}）", file=out)
-            return {"this": 0, "other": 2, "none": 3}[state]
+            return {"this": 0, "other": 2, "none": 3, "released": 4}[state]
         me = env_name(work)
         if me is None:
             raise Stop("この環境の名が無い（先に init）")
+        if len(a.note) > 100:
+            raise Stop("--note は 100 字まで")
+        if a.cmd == "release":
+            if a.snapshot is not None and not SNAP_NAME.fullmatch(a.snapshot):
+                raise Stop("--snapshot は保全の写しの名（YYYYMMDDTHHMMSSZ）")
+            return release(work, me, a, run, out, now, proc, a.tmux_socket)
         if not (a.frm in ("none", "vanished") or NAME.fullmatch(a.frm)):
             raise Stop("--from は前の環境の名（env-…）か none（初めて）か vanished（消えた印を戻す）")
         if not a.old_stopped:
             raise Stop("--old-stopped が要る（前の環境の役割を止め・定期の起動を無効にした事を、人が確かめてから）")
-        if len(a.note) > 100:
-            raise Stop("--note は 100 字まで")
         visibility(run)                                           # 書く前：置き先が非公開か
         try:
             mark, sha = read_mark(run)
@@ -85,22 +153,18 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             mark, sha, have = v.last, None, "vanished"
             print(f"== {v}", file=out)
         if have == me:
+            if released(mark):                                    # 手放した自分の印を claim で戻さない（戻すのは release --cancel）
+                raise Stop(f"この環境 {me} は印を手放している：戻すなら release --cancel（claim では戻さない）")
             print(f"== この環境 {me} が既に書いてよい（替えない）", file=out)
             return 0
         if have != a.frm:                                         # 取り合いに負けた時も、取り直さずに止まる（その 74 の A）
             raise Stop(f"印は {have}（--from {a.frm} と合わない）。status で今の印を確かめる")
         gen = (mark.get("gen") if mark and isinstance(mark.get("gen"), int) else 0) + 1
-        body = json.dumps({"env": me, "gen": gen, "since": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "note": a.note},
-                          ensure_ascii=False).encode("utf-8")
-        if gate_bytes([(MARK, body)]):
-            raise Stop("印の文が認証の形の門に当たった")
-        visibility(run)                                           # 書く直前にもう一度
-        args = ["gh", "api", "-X", "PUT", f"repos/{DEST}/contents/{MARK}", "-f", f"message=印：{a.frm} → {me}",
-                "-f", "content=" + base64.b64encode(body).decode("ascii")] + (["-f", f"sha={sha}"] if sha else [])
-        p = run(args, capture_output=True, text=True, timeout=60)
-        if p.returncode != 0:
-            raise Stop(f"印を書けない（gh の終了 {p.returncode}。その間に印が替わったか、権限）")
-        print(f"== 印を替えた：{a.frm} → {me}（世代 {gen}）", file=out)
+        body_d = {"env": me, "gen": gen, "since": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "note": a.note}
+        if released(mark):
+            body_d["after_release"] = released(mark)              # 前の環境が手放した後に取った事を残す
+        put_mark(run, body_d, sha, f"印：{a.frm} → {me}")
+        print(f"== 印を替えた：{a.frm} → {me}（世代 {gen}{'。前の環境が手放した後' if released(mark) else ''}）", file=out)
         print("== 前の環境を止めた事は、人の申告（--old-stopped）で確かめた。技術の強制ではない（既知の制約）", file=out)
         return 0
     except (Stop, role.Stop) as e:

@@ -85,6 +85,22 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(r["4 書いてよい環境の印"][0], "この環境")
         self.assertIn("この命令は何も変えていない", out)
 
+    def test_released_host(self):
+        """v0.5 の T1：このホストが手放した印も「このホスト＝印の指す側」として段 1・2 を読む。段 4 は「この環境が手放した」。"""
+        with open(os.path.join(self.work, ".arh-env"), "w") as f:
+            f.write("env-1234abcd\n")
+        self.mark = {"env": "env-1234abcd", "gen": 2, "since": "2026-12-07T13:00:00Z",
+                     "released": {"at": "2026-12-07T13:30:00Z", "snapshot": "20261207T115707Z", "note": ""}}
+        code, r, out = self.rows()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][0], "済み")
+        self.assertIn("このホスト＝印を手放した環境", r["1・2 このホストの役割を閉じた"][1])
+        self.assertEqual(r["4 書いてよい環境の印"][0], "この環境が手放した")
+        self.mark["env"] = "env-0000abcd"                                       # 別の環境が手放した：新しい側の読み
+        code, r, out = self.rows()
+        self.assertEqual(r["4 書いてよい環境の印"][0], "別の環境")
+        self.assertIn("別の環境 env-0000abcd が印を手放した", r["4 書いてよい環境の印"][1])
+
     def test_open_roles_are_not_closed(self):
         self.see(101, ["claude", "rc"], self.work)
         self.see(102, ["/x/claude"], os.path.join(self.work, "session-c"))
