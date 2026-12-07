@@ -45,14 +45,14 @@ class MemoTests(unittest.TestCase):
         code, r, _ = self.main("check", "g")
         self.assertEqual(code, 0)
         self.assertEqual(r["作業の紙"], f"在る（{len(MM.TEMPLATE.splitlines())} 行）")
-        self.assertEqual((r["4 つの見出し"], r["認証の形の門"], r["今の待ちの記録の始め"], r["止めた印の時刻"]),
+        self.assertEqual((r["4 つの見出し（在る無しだけ。中身の質は役割が見る）"], r["認証の形の門"], r["今の待ちの記録の始め"], r["止めた印の時刻"]),
                          ("在る", "当たらない", "無い", "無い"))
         with open(self.p, "w") as f:                                            # 見出しが欠け、40 行を超える：知らせるだけ
             f.write("# 今の仕事\n" + "x\n" * 45)
         code, r, _ = self.main("check", "g")
         self.assertEqual(code, 0)
         self.assertEqual(r["作業の紙"], "在る（46 行）。40 行を超えている")
-        self.assertEqual(r["4 つの見出し"], "無い物：次の具体の 1 手・実験の状態・途中の考え")
+        self.assertEqual(r["4 つの見出し（在る無しだけ。中身の質は役割が見る）"], "無い物：次の具体の 1 手・実験の状態・途中の考え")
         d = os.path.join(self.work, ".arh-waits")
         os.makedirs(d)
         with open(os.path.join(d, "g.json"), "w") as f:
@@ -78,6 +78,16 @@ class MemoTests(unittest.TestCase):
         code, r, _ = self.main("check", "g")
         self.assertEqual((code, r["作業の紙"]), (1, "読めない（リンクか）"))
         self.assertIn("a〜g", self.main("check", "x")[2])
+
+    def test_too_big_is_not_read(self):
+        with open(self.p, "wb") as f:
+            f.truncate(MM.MAX_FILE + 1)                                        # 保全の上限を 1 バイト超える
+        code, r, _ = self.main("check", "g")
+        self.assertEqual((code, r["作業の紙"]), (1, f"大きい（{MM.MAX_FILE + 1} バイト。保全は {MM.MAX_FILE} バイトを超える物を写さない）"))
+        with open(self.p, "wb") as f:
+            f.truncate(MM.MAX_FILE)                                            # ちょうど上限は読む
+        code, r, _ = self.main("check", "g")
+        self.assertTrue(r["作業の紙"].startswith("在る"), r)
 
     def test_preserve_takes_only_now_md(self):
         with open(self.p, "w") as f:
