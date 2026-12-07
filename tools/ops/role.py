@@ -386,6 +386,29 @@ def fill_lock(work: str, role: str, data: dict[str, Any]) -> None:
     os.replace(tmp, lock_path(work, role))
 
 
+def busy(work: str, tm: Tmux, ps: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
+    """このホストで役割が動いている形（橋・印の生きた役割・窓・作業の場所が合う claude の処理・そのほかの全ての claude の処理）と、
+    読めない印の役割。そのほかの claude の処理は作業の場所に依らず数える（橋の子は作業の場所が <作業> そのもの：E の #211）。"""
+    br = bridge(ps)
+    wins = tm.windows()
+    alive_, broken = [], []
+    for r in ROLES:
+        try:
+            lk = read_lock(work, r)
+        except Stop:
+            broken.append(r)
+            continue
+        if lk and alive(lk):
+            alive_.append(r)
+    mine = [p for p in ps if os.path.dirname(p["cwd"]) == work and os.path.basename(p["cwd"]).startswith("session-")]
+    here = sorted({os.path.basename(p["cwd"])[len("session-"):] for p in mine})
+    rest = sorted(p["pid"] for p in ps if p["pid"] not in br and p not in mine)   # E の #211 の Major 1：橋の子（作業の場所＝<作業>）
+    found = [f"橋（番号 {'・'.join(map(str, br))}）"] * bool(br) + [f"印の生きた役割 {'・'.join(alive_)}"] * bool(alive_) + \
+        [f"窓 {'・'.join(sorted(wins))}"] * bool(wins) + [f"作業の場所が合う claude {'・'.join(here)}"] * bool(here) + \
+        [f"そのほかの claude の処理（番号 {'・'.join(map(str, rest))}。橋の子を含む。作業の場所に依らない）"] * bool(rest)
+    return found, broken
+
+
 def status(work: str, tm: Tmux, ps: list[dict[str, Any]], out) -> int:
     wins = tm.windows()
     br = bridge(ps)
@@ -542,6 +565,12 @@ MARK_DEST = "t0m0h1r0/ai-research-preserve"   # 保全と同じ非公開の置�
 ENV_FILE = ".arh-env"
 NAME = re.compile(r"env-[0-9a-f]{8}")
 MARK = "active/writer.json"
+SNAP_NAME = re.compile(r"\d{8}T\d{6}Z")   # 保全の写しの名（snapshots/<名>）
+
+
+def released(mark: dict[str, Any] | None) -> dict[str, Any] | None:
+    """v0.5 の T1：印を書いた環境が手放した印（{at, snapshot, note}）。無ければ None。形は read_mark が照らす。"""
+    return mark.get("released") if isinstance(mark, dict) else None
 
 
 def env_name(work: str) -> str | None:
@@ -613,15 +642,26 @@ def read_mark(run: Callable[..., Any]) -> tuple[dict[str, Any] | None, str | Non
         raise Stop("印を読めない（形が違う）") from None
     if not (isinstance(mark, dict) and isinstance(mark.get("env"), str) and NAME.fullmatch(mark["env"])):
         raise Stop("印の中身が壊れている")
+    r = mark.get("released")
+    if r is not None and not (isinstance(r, dict) and isinstance(r.get("at"), str)
+                              and isinstance(r.get("snapshot"), str) and SNAP_NAME.fullmatch(r["snapshot"])):
+        raise Stop("印の中身が壊れている（手放しの形が違う）")
     return mark, sha
 
 
 def writer_state(work: str, run: Callable[..., Any]) -> tuple[str, str]:
-    """("this" | "other" | "none", 文)。読めない・この環境の名が無い時は Stop（通る側に倒さない）。"""
+    """("this" | "released" | "other" | "none", 文)。読めない・この環境の名が無い時は Stop（通る側に倒さない）。
+    released＝印はこの環境の物だが、この環境が手放した（v0.5 の T1）：どの環境も書いてよくない。次の環境の claim を待つ。"""
     me = env_name(work)
     mark, _ = read_mark(run)
     if mark is None:
         return "none", "印が無い"
+    r = released(mark)
+    if r:
+        who = "この環境" if mark["env"] == me else "別の環境"
+        text = (f"{who} {mark['env']} が印を手放した（世代 {mark.get('gen', '―')}、{r['at']}、写し {r['snapshot']}）："
+                "どの環境も書いてよくない。取るのは次の環境の envmark.py claim")
+        return ("released" if mark["env"] == me else "other"), text
     if me is None:                                                # 名の無い環境は、書いてよい環境ではない（別の環境と同じ扱い）
         return "other", (f"別の環境 {mark['env']} が書いてよい（世代 {mark.get('gen', '―')}、{mark.get('since')} から。"
                          "この環境は名なし）")
@@ -660,8 +700,9 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
         state, mark_text = writer_state(work, run or subprocess.run)
     except Stop as e:
         raise Stop(f"書いてよい環境の印を確かめられない（{e}）：起こさない") from None
-    if state == "other":
-        raise Stop(f"{mark_text}：この環境では起こさない（進む道は、切り替えの手順の envmark.py claim だけ）")
+    if state in ("other", "released"):
+        raise Stop(f"{mark_text}：この環境では起こさない（進む道は、切り替えの手順の envmark.py claim だけ。"
+                   "手放しを取り消すのは、手放した環境の envmark.py release --cancel）")
     if state == "none":
         print("== 注意：書いてよい環境の印が無い（envmark.py。今の運用は止めない）", file=out)
     if lk:                                                        # 生きていない印：退けて続ける（消さずに名を替える）

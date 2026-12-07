@@ -85,6 +85,32 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(r["4 書いてよい環境の印"][0], "この環境")
         self.assertIn("この命令は何も変えていない", out)
 
+    def test_released_host(self):
+        """v0.5 の T1：このホストが手放した印も「このホスト＝印の指す側」として段 1・2 を読む。段 4 は「この環境が手放した」。"""
+        with open(os.path.join(self.work, ".arh-env"), "w") as f:
+            f.write("env-1234abcd\n")
+        self.mark = {"env": "env-1234abcd", "gen": 2, "since": "2026-12-07T13:00:00Z",
+                     "released": {"at": "2026-12-07T13:30:00Z", "snapshot": "20261207T115707Z", "note": ""}}
+        code, r, out = self.rows()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][0], "済み")
+        self.assertIn("このホスト＝印を手放した環境", r["1・2 このホストの役割を閉じた"][1])
+        self.assertEqual(r["4 書いてよい環境の印"][0], "この環境が手放した")
+        self.mark["env"] = "env-0000abcd"                                       # 別の環境が手放した：新しい側の読み
+        code, r, out = self.rows()
+        self.assertEqual(r["4 書いてよい環境の印"][0], "別の環境")
+        self.assertIn("別の環境 env-0000abcd が印を手放した", r["4 書いてよい環境の印"][1])
+
+    def test_bridge_children_are_not_closed(self):
+        """E の #211 の Major 1：橋の子（作業の場所＝<作業> そのもの）が残っていれば、段 1・2 は済みにしない。"""
+        with open(os.path.join(self.work, ".arh-env"), "w") as f:
+            f.write("env-1234abcd\n")
+        self.mark = {"env": "env-1234abcd", "gen": 2, "since": "2026-12-07T13:00:00Z"}
+        self.see(777, ["/opt/fake-place/claude/versions/9.9.9", "--print", "x"], self.work)
+        code, r, out = self.rows()
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][0], "まだ", out)
+        self.assertIn("そのほかの claude の処理（番号 777", r["1・2 このホストの役割を閉じた"][1])
+
     def test_open_roles_are_not_closed(self):
         self.see(101, ["claude", "rc"], self.work)
         self.see(102, ["/x/claude"], os.path.join(self.work, "session-c"))
@@ -117,7 +143,8 @@ class SwitchTests(unittest.TestCase):
         self.assertIn("今より先", r["3 最新の保全"][1])
 
     def test_e_minor_cases_of_187(self):
-        """#187 の E の軽微：壊れた印だけ → まだ／死んだ印は数えない／作業の場所の直下の session-x の claude だけ／印を読めない → 終了 1。"""
+        """#187 の E の軽微：壊れた印だけ → まだ／死んだ印は数えない／印を読めない → 終了 1。作業の場所の外・直下でない claude は、
+        #187 では数えなかったが、E の #211 の Major 1 から「そのほかの claude の処理」として数える（橋の子の作業の場所は <作業>）。"""
         d = os.path.join(self.work, ".arh-roles")
         os.makedirs(d, mode=0o700)
         with open(os.path.join(d, "b.json"), "w") as f:
@@ -129,6 +156,12 @@ class SwitchTests(unittest.TestCase):
             json.dump({"pid": os.getpid(), "starttime": "0"}, f)
         self.see(201, ["/x/claude"], os.path.join(self.root, "elsewhere", "session-d"))   # 作業の場所の外
         self.see(202, ["/x/claude"], os.path.join(self.work, "session-e", "deeper"))       # 直下でない
+        code, r, _ = self.rows()
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][0], "まだ")
+        self.assertIn("そのほかの claude の処理（番号 201・202", r["1・2 このホストの役割を閉じた"][1])
+        self.assertNotIn("作業の場所が合う claude", r["1・2 このホストの役割を閉じた"][1])
+        for pid in ("201", "202"):
+            shutil.rmtree(os.path.join(self.proc, pid))
         code, r, _ = self.rows()
         self.assertEqual(r["1・2 このホストの役割を閉じた"][0], "このホストに無い（どちらの側か読めない）")   # 印が無い：側が読めない
         self.mark = {"env": "壊れ"}                                            # 印を読めない

@@ -6,7 +6,7 @@
 段ごとに「済み・まだ・人が確かめる」を出す。何も変えない（書く段の `envmark.py claim` は人が流す：その 73 の 1）。
   1・2 役割を閉じた・動いている会話が無い … このホストの中（印が別の環境を指す時は「このホストに無い〔前の環境の側ではない〕」と
         出し、前の環境の側は前のホストで流すよう行に書く：新しい側の「済み」を、前の環境を閉じたと取り違えないため）：Remote Control の橋（claude rc）・role.py の印・窓・作業の場所が合う
-        claude の処理（role.py status と同じ読み）。定期の起動の無効と claude.ai の会話の一覧は「人が確かめる」
+        claude の処理・そのほかの全ての claude の処理（橋の子を含む。作業の場所に依らない：E の #211）。定期の起動の無効と claude.ai の会話の一覧は「人が確かめる」
   3 最新の保全 … 非公開の置き先の最新の写しの日時と、その後の経過（読むだけ）
   4 印 … envmark の status と同じ読み（この環境が書いてよいか・別の環境か・世代）
   v0.5 の前の確かめ（B 7488418223 の 2。読むだけで足せる物だけ）：
@@ -116,21 +116,7 @@ def check(work: str, run: Callable[..., Any], tm: role.Tmux, ps: list[dict[str, 
           now: _dt.datetime) -> tuple[list[tuple[str, str, str]], bool]:
     rows: list[tuple[str, str, str]] = []
     unread = False
-    br = role.bridge(ps)
-    wins = tm.windows()
-    alive, broken = [], []
-    for r in role.ROLES:
-        try:
-            lk = role.read_lock(work, r)
-        except role.Stop:
-            broken.append(r)
-            continue
-        if lk and role.alive(lk):
-            alive.append(r)
-    here = sorted({os.path.basename(p["cwd"])[len("session-"):] for p in ps
-                   if os.path.dirname(p["cwd"]) == work and os.path.basename(p["cwd"]).startswith("session-")})
-    busy = [f"橋（番号 {'・'.join(map(str, br))}）"] * bool(br) + [f"印の生きた役割 {'・'.join(alive)}"] * bool(alive) + \
-        [f"窓 {'・'.join(sorted(wins))}"] * bool(wins) + [f"作業の場所が合う claude {'・'.join(here)}"] * bool(here)
+    busy, broken = role.busy(work, tm, ps)
     found = "・".join(busy + [f"読めない印 {'・'.join(broken)}"] * bool(broken)) or "橋・印・窓・claude の処理なし"
     try:                                                          # B 7487918602：どちらの側を読んだかを行で分かる形に
         side, side_text = role.writer_state(work, run)
@@ -141,8 +127,9 @@ def check(work: str, run: Callable[..., Any], tm: role.Tmux, ps: list[dict[str, 
                      "このホストに無い（印の指す前の環境の側ではない）" if not busy and not broken else "まだ（このホストに在る）",
                      f"{found}。前の環境の側（{side_text}）は、前のホストで switch.py check を流して確かめる"))
     else:
-        where = {"this": "このホスト＝印の指す環境", "none": "印が無い：どちらの側か読めない"}.get(side, "印を読めない：どちらの側か読めない")
-        ok = "済み" if side == "this" else "このホストに無い（どちらの側か読めない）"   # C の #194 の軽微：語そのものに出す
+        where = {"this": "このホスト＝印の指す環境", "released": "このホスト＝印を手放した環境",
+                 "none": "印が無い：どちらの側か読めない"}.get(side, "印を読めない：どちらの側か読めない")
+        ok = "済み" if side in ("this", "released") else "このホストに無い（どちらの側か読めない）"   # C の #194 の軽微：語そのものに出す
         rows.append(("1・2 このホストの役割を閉じた", ok if not busy and not broken else "まだ", f"{found}（{where}）"))
     rows.append(("1 定期の起動（F・B）を無効にした", "人が確かめる", "claude.ai の側"))
     rows.append(("2 claude.ai の会話の一覧に動いている会話が無い", "人が確かめる", "このホストの外の会話は読めない"))
@@ -163,7 +150,7 @@ def check(work: str, run: Callable[..., Any], tm: role.Tmux, ps: list[dict[str, 
         rows.append(("4 書いてよい環境の印", "読めない", side_text))
         unread = True
     else:
-        rows.append(("4 書いてよい環境の印", {"this": "この環境", "other": "別の環境", "none": "印が無い"}[side], side_text))
+        rows.append(("4 書いてよい環境の印", {"this": "この環境", "released": "この環境が手放した", "other": "別の環境", "none": "印が無い"}[side], side_text))
     left, bad, span = unsaved(work, run)
     rows.append(("5 成果の取りこぼし（手の変更・push していない commit）", "読めない" if bad else "まだ" if left else "済み",
                  ("；".join(left) + f"（見た範囲：{span}）") if left else f"{span}、全て 0"))
