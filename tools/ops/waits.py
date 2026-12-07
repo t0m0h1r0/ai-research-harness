@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""v0.3.0（ai-research-harness #1、B 7480854347）：待ちの理由の記録と、止まりの検出。
+
+    python3 -I tools/ops/waits.py set <a〜g> <種類> [<repo#番号> | file:<場所> ...] [--by c,e] [--note <短い文>]
+    python3 -I tools/ops/waits.py clear <a〜g>
+    python3 -I tools/ops/waits.py check [--json]
+
+記録（set・clear）：役割が待ちで回を終える時に、`<作業>/.arh-waits/<x>.json`（場所 0700、ファイル 0600）に、誰が・何を・種類・
+いつからの 1 件を書く（前の物は置き換える。履歴は同じ場所の <x>.log に 1 行ずつ足す）。回を始めたら clear。ラベルや更新の時刻から
+推し量らない（K3 の失敗の型に戻らない）。記録はこのホストの中だけ（GitHub に書かない）。
+種類：verdict（C・E の判定）・approval（F の承認）・merge（マージ）・job（計算の終わり：file:<終わりの印の場所>）・
+user（ユーザー）・empty（キューが空）。
+確かめ（check、読むだけ）：役割ごとに、記録の相手を GitHub（gh api、読むだけ）と終わりの印に照らし、次のどれかを出す。
+  済んでいる（動かす）     … 相手が全て済んだ：verdict＝--by の担当（既定 c,e。取り直しで片方だけを待つ時は --by c など）の全てが、
+                            待ち始めた後に判定のコメントを書いた（OK でも要修正でも、
+                            待っていた役割が動く番）／approval＝待ち始めた後に【F の「承認」のコメント／merge＝マージ済み／
+                            job＝終わりの印が在る／empty＝その役割のキューが空でなくなった／どの種類も、相手が閉じた・マージ済み
+  待っている              … まだ済んでいない相手が在る（済んだ相手・まだの相手を並べる）
+  機械では読めない         … user（人の答え）
+  読めない                … 相手を GitHub で読めなかった（終了の値 1）
+  記録なし・キューあり     … 待ちの記録が無いのに、その役割の owner・needs が在る（動いているか、記録漏れ）
+  記録なし・キューが空     … キューが空（B・F が先の仕事を足す）
+F の定期の確認の中で読む（常駐の物を足さない）。終了の値：0（読めない相手が在れば 1）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import json
+import os
+import re
+import subprocess
+import sys
+from typing import Any, Callable
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from role import ROLES, queue_rows  # noqa: E402
+from verdict import REVIEWERS, TRUSTED, word  # noqa: E402
+
+KINDS = {"verdict": "C・E の判定", "approval": "F の承認", "merge": "マージ", "job": "計算の終わり", "user": "ユーザー",
+         "empty": "キューが空"}
+OWNER = "t0m0h1r0"
+TARGET = re.compile(r"(basilisk-cupy|ai-research-harness)#([0-9]+)")
+DIR = ".arh-waits"
+
+
+class Stop(Exception):
+    pass
+
+
+def place(work: str) -> str:
+    d = os.path.join(work, DIR)
+    if os.path.islink(d):
+        raise Stop("記録の場所がリンク")
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    return d
+
+
+def write(path: str, text: str, append: bool = False) -> None:
+    flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_APPEND if append else os.O_TRUNC)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as e:
+        raise Stop(f"{os.path.basename(path)} に書けない（リンクか、{type(e).__name__}）") from None
+    with os.fdopen(fd, "a" if append else "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def read(work: str, role: str) -> dict[str, Any] | None:
+    p = os.path.join(work, DIR, f"{role}.json")
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError:                                             # リンクなど：読まずに壊れていると扱う
+        return {"broken": True}
+    with os.fdopen(fd, encoding="utf-8") as f:
+        try:
+            d = json.load(f)
+        except ValueError:
+            return {"broken": True}
+    return d if isinstance(d, dict) and well_formed(d) else {"broken": True}
+
+
+def well_formed(d: dict[str, Any]) -> bool:
+    """E の #182：型の壊れた記録（手の編集など）で check 全体を落とさない。"""
+    return (d.get("kind") in KINDS and isinstance(d.get("since"), str) and isinstance(d.get("on", []), list)
+            and all(isinstance(t, str) for t in d.get("on", [])) and isinstance(d.get("note", ""), str)
+            and (d.get("by", "ce") if isinstance(d.get("by", "ce"), str) else "x") in ("c", "e", "ce"))
+
+
+def gh(run: Callable[..., Any], path: str) -> Any:
+    p = run(["gh", "api", "--paginate", path] if "comments" in path else ["gh", "api", path],
+            capture_output=True, text=True, timeout=30)
+    if p.returncode != 0:
+        raise Stop(f"gh の終了 {p.returncode}")
+    return json.loads(p.stdout)
+
+
+def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str = "ce") -> tuple[bool | None, str]:
+    """1 つの相手が済んだか（True・False・None＝機械では読めない）と、その理由。"""
+    if t.startswith("file:"):
+        return (os.path.exists(t[5:]), "終わりの印が在る" if os.path.exists(t[5:]) else "終わりの印がまだ無い")
+    m = TARGET.fullmatch(t)
+    if not m:
+        raise Stop(f"相手の形が読めない（{t}）")
+    repo, n = f"{OWNER}/{m.group(1)}", m.group(2)
+    it = gh(run, f"repos/{repo}/issues/{n}")
+    if "pull_request" in it:
+        pr = gh(run, f"repos/{repo}/pulls/{n}")
+        if pr.get("merged"):
+            return True, "マージ済み"
+    if it.get("state") == "closed":
+        return True, "閉じた"
+    if kind == "merge":
+        return False, "まだ開いている"
+    if kind == "user":
+        return None, "人の答え（機械では読めない）"
+    cs = [c for c in gh(run, f"repos/{repo}/issues/{n}/comments?per_page=100")
+          if c.get("author_association") in TRUSTED and c.get("created_at", "") >= since]
+    if kind == "verdict":
+        want = [w for w in ("C", "E") if w.lower() in by]
+        got = [w for w in want if any((c.get("body") or "").lstrip().startswith(REVIEWERS[w])
+                                           and word(c.get("body") or "") is not None for c in cs)]
+        return len(got) == len(want), (f"{'・'.join(want)} の判定が来た" if len(got) == len(want) else
+                                       f"判定の来た担当：{'・'.join(got) or 'なし'}／待つ担当：{'・'.join(want)}（待ち始めた後）")
+    if kind == "approval":
+        ok = any((c.get("body") or "").lstrip().startswith("【F") and "承認" in (c.get("body") or "") for c in cs)
+        return ok, "F の承認が来た" if ok else "F の承認がまだ"
+    return False, "まだ"
+
+
+def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[dict[str, Any]], bool]:
+    try:
+        rows, bad = queue_rows(run, timeout=30)
+        if bad:                                                 # 片方でも読めなければ、数は出さない（少なく見せない）
+            rows = None
+    except Exception as e:                                      # noqa: BLE001
+        rows, bad = None, [f"キュー（{type(e).__name__}）"]
+    out, unread = [], bool(bad)
+    for r in ROLES:
+        rec = read(work, r)
+        q = None if rows is None else len(rows[r]["owner"]) + len(rows[r]["needs"])
+        row: dict[str, Any] = {"role": r, "queue": q}
+        if rec is None:
+            row["state"] = "記録なし・キューが空" if q == 0 else "記録なし・キューあり" if q else "記録なし（キューを読めない）"
+        elif rec.get("broken"):
+            row["state"], unread = "記録が壊れている", True
+        else:
+            since = rec.get("since", "")
+            try:
+                age = (now - _dt.datetime.fromisoformat(since.replace("Z", "+00:00"))).total_seconds() / 3600
+            except ValueError:
+                age = None
+            row.update(kind=rec["kind"], on=rec.get("on", []), since=since, hours=None if age is None else round(age, 1),
+                       note=rec.get("note"))
+            if rec["kind"] == "empty":
+                done = [(q not in (None, 0), "キューに物が来た" if q else "キューは空のまま")]
+            else:
+                done = []
+                for t in rec.get("on", []):
+                    try:
+                        done.append(target_done(run, rec["kind"], t, since, rec.get("by", "ce")))
+                    except Exception as e:                      # noqa: BLE001
+                        done.append(("err", f"読めない（{type(e).__name__}）"))
+                        unread = True
+            row["targets"] = [f"{t}：{why}" for t, (_, why) in zip(rec.get("on", []) or ["キュー"], done)]
+            if rec["kind"] == "user" and not any(d == "err" for d, _ in done):   # C の #182：相手が無くても人の答え
+                row["state"] = "機械では読めない" if not any(d is True for d, _ in done) else "済んでいる（動かす）"
+            elif any(d == "err" for d, _ in done):
+                row["state"] = "読めない（GitHub か相手の形）"
+            elif done and all(d is True for d, _ in done):
+                row["state"] = "済んでいる（動かす）"
+            elif any(d is None for d, _ in done):
+                row["state"] = "機械では読めない" if not any(d is False for d, _ in done) else "待っている"
+            else:
+                row["state"] = "待っている"
+        out.append(row)
+    return out, unread
+
+
+def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout,
+         now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc)) -> int:
+    ap = argparse.ArgumentParser(prog="waits.py")
+    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s1 = sub.add_parser("set")
+    s1.add_argument("role")
+    s1.add_argument("kind")
+    s1.add_argument("on", nargs="*")
+    s1.add_argument("--note", default="")
+    s1.add_argument("--by", default="c,e", help="verdict で待つ担当（c・e・c,e）")
+    s2 = sub.add_parser("clear")
+    s2.add_argument("role")
+    s3 = sub.add_parser("check")
+    s3.add_argument("--json", action="store_true")
+    a = ap.parse_args(argv)
+    work = os.path.abspath(a.work)
+    try:
+        if a.cmd in ("set", "clear") and (len(a.role) != 1 or a.role not in ROLES):
+            raise Stop("役割は a〜g の 1 文字")
+        stamp = now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        if a.cmd == "set":
+            if a.kind not in KINDS:
+                raise Stop("種類は " + "・".join(KINDS))
+            for t in a.on:
+                if not (TARGET.fullmatch(t) or (t.startswith("file:") and a.kind == "job")):
+                    raise Stop(f"相手は <basilisk-cupy|ai-research-harness>#番号（job は file:<場所>）：{t}")
+            if a.kind not in ("empty", "user") and not a.on:
+                raise Stop(f"{a.kind} は相手が要る")
+            if len(a.note) > 200:
+                raise Stop("--note は 200 字まで")
+            by = "".join(sorted(set(a.by.replace(",", "").lower())))
+            if not by or set(by) - {"c", "e"}:
+                raise Stop("--by は c・e・c,e")
+            rec = {"role": a.role, "kind": a.kind, "on": a.on, "since": stamp, "note": a.note}
+            if a.kind == "verdict":
+                rec["by"] = by
+            d = place(work)
+            write(os.path.join(d, f"{a.role}.json"), json.dumps(rec, ensure_ascii=False) + "\n")
+            write(os.path.join(d, f"{a.role}.log"), json.dumps(rec, ensure_ascii=False) + "\n", append=True)
+            print(f"== 待ちを記録した：{a.role}・{KINDS[a.kind]}{'（' + '・'.join(by.upper()) + '）' if a.kind == 'verdict' else ''}・"
+                  f"{' '.join(a.on) or '―'}（{stamp} から）", file=out)
+            return 0
+        if a.cmd == "clear":
+            d = place(work)
+            p = os.path.join(d, f"{a.role}.json")
+            if os.path.lexists(p):
+                os.remove(p)
+            write(os.path.join(d, f"{a.role}.log"),
+                  json.dumps({"role": a.role, "clear": stamp}, ensure_ascii=False) + "\n", append=True)
+            print(f"== 待ちを消した：{a.role}（{stamp}）", file=out)
+            return 0
+        rows, unread = check(work, run, now())
+        if a.json:
+            print(json.dumps(rows, ensure_ascii=False, indent=1), file=out)
+        else:
+            print("| 役割 | 状態 | 種類 | 相手 | 待ち（時間） | キュー |", file=out)
+            print("| --- | --- | --- | --- | --- | --- |", file=out)
+            for r in rows:
+                print(f"| {r['role']} | {r['state']} | {KINDS.get(r.get('kind'), '―')} | "
+                      f"{'；'.join(r.get('targets', [])) or '―'} | {r.get('hours', '―')} | "
+                      f"{'読めない' if r['queue'] is None else r['queue']} |", file=out)
+        return 1 if unread else 0
+    except Stop as e:
+        print(f"=== WAITS STOP：{e} ===", file=out)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
