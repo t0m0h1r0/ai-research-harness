@@ -32,7 +32,7 @@ WATCH = 3                      # 「見張り」：同じ Bash の命令（同�
 def transcript(home: str, sid: str | None) -> str | None:
     if not sid or "/" in sid or sid.startswith("."):
         return None
-    hits = sorted(glob.glob(os.path.join(home, ".claude", "projects", "*", sid + ".jsonl")))
+    hits = sorted(glob.glob(os.path.join(glob.escape(home), ".claude", "projects", "*", glob.escape(sid) + ".jsonl")))   # C の #202
     return hits[0] if len(hits) == 1 and not os.path.islink(hits[0]) else None
 
 
@@ -119,10 +119,12 @@ def main(argv: list[str] | None = None, out=sys.stdout, env: dict | None = None,
                                                    "cache_creation_input_tokens")), "会話の記録の usage の和"),
             ("経過（時間）", f"{(m['last'] - m['first']).total_seconds() / 3600:.1f}" if m["first"] else "未計測",
              "会話の記録の最初と最後の時刻"),
-            ("動いていた時間（時間）", f"{m['active_h']:.1f}", f"記録の間隔が {GAP // 60} 分未満の区間の和（定義の量）"),
+            ("動いていた時間（時間）", f"{m['active_h']:.1f}",
+             f"記録の間隔が {GAP // 60} 分未満の区間の和（定義の量。{GAP // 60} 分以上の計算・待ちの間は含まない）"),
             ("道具の呼びの回数", fmt(sum(m["tools"].values())) + "（" +
              "・".join(f"{k} {v}" for k, v in m["tools"].most_common(5)) + "）", "会話の記録の tool_use"),
-            ("見張り（同じ Bash の命令を 3 回以上）", f"{m['watch']} 種・{m['watch_runs']} 回", "会話の記録の Bash の命令の文字列"),
+            ("見張り（同じ Bash の命令を 3 回以上）", f"{m['watch']} 種・{m['watch_runs']} 回",
+             "会話の記録の Bash の命令の文字列が全く同じ物だけ（一部が毎回違う繰り返しは数えない：0 でも見張りが無いとは読まない）"),
             ("要約（圧縮）の回数", fmt(m["compactions"]), "会話の記録の要約の印"),
         ]
     if a.role:
@@ -135,7 +137,8 @@ def main(argv: list[str] | None = None, out=sys.stdout, env: dict | None = None,
                 waited += (_t(h["clear"]) - cur).total_seconds() / 3600
                 cur = None
         openw = f"、今も開いている待ち {(now() - cur).total_seconds() / 3600:.1f} 時間" if cur else ""
-        rows.append(("待ちの時間（時間）", f"{waited:.1f}{openw}" if hs else "未計測", "waits.py の履歴（set → clear）"))
+        rows.append(("待ちの時間（時間）", f"{waited:.1f}{openw}" if hs else "未計測",
+                     "waits.py の履歴（set → clear。待ちを記録しなかった回は入らない）"))
     rows += [
         ("利用枠の残り・回復の時刻", "未計測", "会話の記録・公式の出力に、この会話から読める値が無い"),
         ("成果（マージ・判定）当たりの消費", "未計測", "成果を役割に結びつける記録がこのホストに無い（GitHub を読む計測は使わない）"),
