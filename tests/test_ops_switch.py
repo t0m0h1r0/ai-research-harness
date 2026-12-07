@@ -1,0 +1,119 @@
+"""tools/ops/switch.py（v0.3.2：切り替えの手順の確かめ、読むだけ）の試験。gh・tmux は偽（応答の形は gh api の実物から：contents の
+一覧は name の配列、無い時は終了 1 で本文に "status":"404"）。/proc は試験の処理だけを並べた偽の場所。"""
+import base64
+import datetime as dt
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "tools", "ops"))
+spec = importlib.util.spec_from_file_location("switch", os.path.join(HERE, "..", "tools", "ops", "switch.py"))
+SW = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(SW)
+import role  # noqa: E402
+
+NOW = dt.datetime(2026, 12, 7, 14, 0, 0, tzinfo=dt.timezone.utc)
+NF = '{"message":"Not Found","status":"404"}'
+
+
+class SwitchTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp(prefix="arh-switch-test-")
+        self.addCleanup(shutil.rmtree, self.root, True)
+        self.work = os.path.join(self.root, "work")
+        os.makedirs(self.work)
+        self.proc = os.path.join(self.root, "proc")
+        os.makedirs(self.proc)
+        self.snaps = ["20261207T115707Z", "20261206T130910Z", "README"]
+        self.mark = None
+        self.snap_rc = 0
+        self.windows = ""
+
+    def run_(self, argv, **kw):
+        if argv[0] == "tmux":
+            return subprocess.CompletedProcess(argv, 0 if self.windows else 1, self.windows, "")
+        self.assertEqual(argv[:2], ["gh", "api"])
+        self.assertNotIn("-X", argv)                                          # 読むだけ
+        if argv[2] == f"repos/{role.MARK_DEST}/contents/snapshots":
+            if self.snap_rc:
+                return subprocess.CompletedProcess(argv, 1, NF, "")
+            return subprocess.CompletedProcess(argv, 0, json.dumps([{"name": n, "type": "dir"} for n in self.snaps]), "")
+        if argv[2] == f"repos/{role.MARK_DEST}":
+            return subprocess.CompletedProcess(argv, 0, role.MARK_DEST + "\n", "")
+        if self.mark is None:
+            return subprocess.CompletedProcess(argv, 1, NF, "gh: Not Found (HTTP 404)")
+        body = base64.b64encode(json.dumps(self.mark).encode()).decode()
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"content": body, "sha": "s1"}), "")
+
+    def see(self, pid, argv, cwd):
+        d = os.path.join(self.proc, str(pid))
+        os.makedirs(d)
+        with open(os.path.join(d, "cmdline"), "wb") as f:
+            f.write(b"\0".join(a.encode() for a in argv) + b"\0")
+        os.symlink(cwd, os.path.join(d, "cwd"))
+
+    def rows(self):
+        out = io.StringIO()
+        code = SW.main(["--work", self.work, "check"], run=self.run_, out=out, proc=self.proc, now=lambda: NOW)
+        lines = [x for x in out.getvalue().splitlines() if x.startswith("| ") and not x.startswith(("| 段", "| ---"))]
+        return code, {x.split(" | ")[0][2:]: x.split(" | ")[1:] for x in lines}, out.getvalue()
+
+    def test_closed_host_with_fresh_snapshot_and_mark(self):
+        with open(os.path.join(self.work, ".arh-env"), "w") as f:
+            f.write("env-1234abcd\n")
+        self.mark = {"env": "env-1234abcd", "gen": 2, "since": "2026-12-07T13:00:00Z"}
+        code, r, out = self.rows()
+        self.assertEqual(code, 0)
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][0], "済み")
+        self.assertEqual(r["1 定期の起動（F・B）を無効にした"][0], "人が確かめる")
+        self.assertEqual(r["3 最新の保全"][:2], ["済み", "snapshots/20261207T115707Z（2.0 時間前。24 時間を超えたら取り直す） |"])
+        self.assertEqual(r["4 書いてよい環境の印"][0], "この環境")
+        self.assertIn("この命令は何も変えていない", out)
+
+    def test_open_roles_are_not_closed(self):
+        self.see(101, ["claude", "rc"], self.work)
+        self.see(102, ["/x/claude"], os.path.join(self.work, "session-c"))
+        self.windows = "role-g 103\n"
+        d = os.path.join(self.work, ".arh-roles")
+        os.makedirs(d, mode=0o700)
+        with open(os.path.join(d, "a.json"), "w") as f:
+            json.dump({"pid": os.getpid(), "starttime": role.start_time(os.getpid())}, f)
+        with open(os.path.join(d, "b.json"), "w") as f:
+            f.write("{壊れ")
+        code, r, _ = self.rows()
+        state, text = r["1・2 このホストの役割を閉じた"][0], r["1・2 このホストの役割を閉じた"][1]
+        self.assertEqual(state, "まだ")
+        for want in ("橋（番号 101）", "印の生きた役割 a", "窓 role-g", "作業の場所が合う claude c", "読めない印 b"):
+            self.assertIn(want, text)
+
+    def test_old_snapshot_and_unreadable(self):
+        self.snaps = ["20261205T100000Z"]
+        code, r, _ = self.rows()
+        self.assertEqual(r["3 最新の保全"][0], "まだ")
+        self.assertEqual(r["4 書いてよい環境の印"][0], "印が無い")
+        self.snap_rc = 1
+        code, r, _ = self.rows()
+        self.assertEqual((code, r["3 最新の保全"][0]), (1, "読めない"))
+
+    def test_future_snapshot_is_not_fresh(self):
+        self.snaps = ["20261208T000000Z"]                                     # 今（12-07 14:00）より先
+        code, r, _ = self.rows()
+        self.assertEqual(r["3 最新の保全"][0], "まだ")
+        self.assertIn("今より先", r["3 最新の保全"][1])
+
+    def test_other_env_mark(self):
+        self.mark = {"env": "env-0000abcd", "gen": 5, "since": "2026-12-07T09:00:00Z"}
+        code, r, _ = self.rows()
+        self.assertEqual(r["4 書いてよい環境の印"][0], "別の環境")
+        self.assertIn("env-0000abcd", r["4 書いてよい環境の印"][1])
+
+
+if __name__ == "__main__":
+    unittest.main()
