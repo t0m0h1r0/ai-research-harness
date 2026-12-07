@@ -196,6 +196,12 @@ class SwitchTests(unittest.TestCase):
                 self.git("push", "-q", "origin", "HEAD:main", cwd=d)
                 self.git("fetch", "-q", cwd=d)
                 self.git("branch", "-q", "--set-upstream-to=origin/main", cwd=d)
+        ca = os.path.join(self.work, "session-c/ahead")                         # 上流が消えた枝（C の #198 の軽微）
+        self.git("push", "-q", "origin", "HEAD:refs/heads/tmp-gone", cwd=ca)
+        self.git("fetch", "-q", cwd=ca)
+        self.git("branch", "-q", "gone-branch", "--track", "origin/tmp-gone", cwd=ca)
+        self.git("push", "-q", "origin", "--delete", "tmp-gone", cwd=ca)
+        self.git("fetch", "-q", "--prune", cwd=ca)
         dd = os.path.join(self.work, "session-g/dirty")                         # 今の枝でない枝の push していない commit
         self.git("checkout", "-q", "-b", "side", "--track", "origin/main", cwd=dd)
         with open(os.path.join(dd, "side.txt"), "w") as f:
@@ -225,7 +231,7 @@ class SwitchTests(unittest.TestCase):
         code, r, _ = self.rows()
         state, text = r["5 成果の取りこぼし（手の変更・push していない commit）"][:2]
         self.assertEqual(state, "まだ")
-        self.assertTrue(text.startswith("session-c/ahead：push していない枝 1（main）；"
+        self.assertTrue(text.startswith("session-c/ahead：push していない枝 1（main）・上流が消えた枝 1（gone-branch）；"
                                         "session-e/noup：手の変更の在る作業木 1（session-e/noup）・上流なしの枝 1（local-only）；"
                                         "session-g/clean：上流なしの枝 2（top-branch・wt-branch）；"
                                         "session-g/dirty：手の変更の在る作業木 1（session-g/dirty）・push していない枝 1（side）"),

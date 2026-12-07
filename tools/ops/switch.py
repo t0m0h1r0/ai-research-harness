@@ -94,16 +94,19 @@ def unsaved(work: str, run: Callable[..., Any]) -> tuple[list[str], bool, str]:
             lines.append(f"{name}：枝を読めない")
             bad = True
             continue
-        ahead, noup = [], []
+        ahead, noup, gone = [], [], []
         for ln in br.stdout.splitlines():
             b, up, track = (ln.split("\t") + ["", ""])[:3]
             if not up:
                 noup.append(b)
+            elif "gone" in track:                                 # C の #198 の軽微：上流が消えた枝（押した先が無い）
+                gone.append(b)
             elif "ahead" in track:
                 ahead.append(b)
         parts = ([f"手の変更の在る作業木 {len(dirty)}（{'・'.join(dirty[:5])}{' ほか' if len(dirty) > 5 else ''}）"] if dirty else []) + \
             ([f"push していない枝 {len(ahead)}（{'・'.join(ahead[:5])}{' ほか' if len(ahead) > 5 else ''}）"] if ahead else []) + \
-            ([f"上流なしの枝 {len(noup)}（{'・'.join(noup[:5])}{' ほか' if len(noup) > 5 else ''}）"] if noup else [])
+            ([f"上流なしの枝 {len(noup)}（{'・'.join(noup[:5])}{' ほか' if len(noup) > 5 else ''}）"] if noup else []) + \
+            ([f"上流が消えた枝 {len(gone)}（{'・'.join(gone[:5])}{' ほか' if len(gone) > 5 else ''}）"] if gone else [])
         if parts:
             lines.append(f"{name}：{'・'.join(parts)}")
     return lines, bad, f"リポジトリ {n_repo} 個・作業木 {n_wt} 個（作業の場所の外の作業木を含む）・全ての枝"

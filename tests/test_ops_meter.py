@@ -100,6 +100,20 @@ class MeterTests(unittest.TestCase):
         os.symlink(p + ".real", p)                                                 # リンクはたどらない
         self.assertEqual(self.main()[1]["この会話の記録"], "未計測")
 
+    def test_gap_boundary_order_and_glob_chars(self):
+        """#202 の C・E の軽微：ちょうど 5 分の間は動いていないと数える／時刻の順が乱れた記録／識別の glob の記号。"""
+        p = os.path.join(self.proj, SID + ".jsonl")
+        with open(p, "w") as f:
+            for x in (asst("a", 10, u(1, 1, 1, 1), []), asst("b", 0, u(1, 1, 1, 1), []),      # 順が乱れている
+                      asst("c", 5, u(1, 1, 1, 1), []), asst("d", 6, u(1, 1, 1, 1), [])):
+                f.write(json.dumps(x) + "\n")
+        code, r, _ = self.main()
+        self.assertEqual(r["経過（時間）"], "0.2")                                  # 0 分から 10 分
+        self.assertEqual(r["動いていた時間（時間）"], "0.1")                       # 0→5 はちょうど 5 分で数えない、5→6・6→10 で 5 分
+        for sid in ("*", "fake-*", "fake-session-for-test?"):                     # glob の記号は、そのままの名として読む
+            code, r, _ = self.main(env={"CLAUDE_CODE_SESSION_ID": sid})
+            self.assertEqual(r["この会話の記録"], "未計測", sid)
+
     def test_role_waits(self):
         code, r, _ = self.main("--role", "g")
         self.assertEqual(r["待ちの時間（時間）"], "未計測")                          # 履歴が無い
