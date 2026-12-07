@@ -124,7 +124,7 @@ class SwitchTests(unittest.TestCase):
         self.see(201, ["/x/claude"], os.path.join(self.root, "elsewhere", "session-d"))   # 作業の場所の外
         self.see(202, ["/x/claude"], os.path.join(self.work, "session-e", "deeper"))       # 直下でない
         code, r, _ = self.rows()
-        self.assertEqual(r["1・2 このホストの役割を閉じた"][0], "済み")
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][0], "このホストに無い（どちらの側か読めない）")   # 印が無い：側が読めない
         self.mark = {"env": "壊れ"}                                            # 印を読めない
         code, r, _ = self.rows()
         self.assertEqual((code, r["4 書いてよい環境の印"][0]), (1, "読めない"))
@@ -147,6 +147,27 @@ class SwitchTests(unittest.TestCase):
         os.remove(os.path.join(self.proc, "301", "cmdline")); os.remove(os.path.join(self.proc, "301", "cwd")); os.rmdir(os.path.join(self.proc, "301"))
         code, r, _ = self.rows()
         self.assertEqual(r["1・2 このホストの役割を閉じた"][:2], ["済み", "橋・印・窓・claude の処理なし（このホスト＝印の指す環境） |"])
+
+    def test_minor_cases_of_194(self):
+        """#194 の C・E の軽微：印が無い・読めない時は語に出す／別の環境で壊れた印 → まだ／別の環境の行に見つけた物の文。"""
+        code, r, _ = self.rows()                                               # 印が無い・役割なし
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][:2],
+                         ["このホストに無い（どちらの側か読めない）", "橋・印・窓・claude の処理なし（印が無い：どちらの側か読めない） |"])
+        self.mark = {"env": "壊れ"}                                            # 印を読めない
+        code, r, _ = self.rows()
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][:2],
+                         ["このホストに無い（どちらの側か読めない）", "橋・印・窓・claude の処理なし（印を読めない：どちらの側か読めない） |"])
+        with open(os.path.join(self.work, ".arh-env"), "w") as f:
+            f.write("env-bbbb2222\n")
+        self.mark = {"env": "env-aaaa1111", "gen": 1, "since": "2026-12-07T15:00:00Z"}
+        d = os.path.join(self.work, ".arh-roles")
+        os.makedirs(d, mode=0o700)
+        with open(os.path.join(d, "b.json"), "w") as f:
+            f.write("{壊れ")
+        code, r, _ = self.rows()
+        state, text = r["1・2 このホストの役割を閉じた"][:2]
+        self.assertEqual(state, "まだ（このホストに在る）")
+        self.assertTrue(text.startswith("読めない印 b。前の環境の側"), text)
 
     def test_other_env_mark(self):
         self.mark = {"env": "env-0000abcd", "gen": 5, "since": "2026-12-07T09:00:00Z"}
