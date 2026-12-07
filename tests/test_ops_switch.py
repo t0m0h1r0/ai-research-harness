@@ -20,6 +20,7 @@ spec.loader.exec_module(SW)
 import role  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 7, 14, 0, 0, tzinfo=dt.timezone.utc)
+GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 NF = '{"message":"Not Found","status":"404"}'
 
 
@@ -35,8 +36,13 @@ class SwitchTests(unittest.TestCase):
         self.mark = None
         self.snap_rc = 0
         self.windows = ""
+        self.git_fail = False
 
     def run_(self, argv, **kw):
+        if argv[0] == "git":                                                  # 試験の場所の中の本物の git（読むだけ）
+            if self.git_fail is True or (self.git_fail and any(x in argv for x in self.git_fail)):
+                return subprocess.CompletedProcess(argv, 128, "", "fatal")
+            return subprocess.run(argv, env=GIT_ENV, **kw)
         if argv[0] == "tmux":
             return subprocess.CompletedProcess(argv, 0 if self.windows else 1, self.windows, "")
         self.assertEqual(argv[:2], ["gh", "api"])
@@ -168,6 +174,81 @@ class SwitchTests(unittest.TestCase):
         state, text = r["1・2 このホストの役割を閉じた"][:2]
         self.assertEqual(state, "まだ（このホストに在る）")
         self.assertTrue(text.startswith("読めない印 b。前の環境の側"), text)
+
+    def git(self, *args, cwd=None):
+        subprocess.run(["git", *args], cwd=cwd, check=True, env=GIT_ENV, capture_output=True)
+
+    def test_unsaved_work_in_clones(self):
+        """B 7488418223 の 2 の 3：各クローンの手の変更・push していない commit・上流なし（読むだけ）。"""
+        bare = os.path.join(self.root, "remote.git")
+        self.git("init", "-q", "--bare", "-b", "main", bare)
+        g = ["-c", "user.name=t", "-c", "user.email=t-at-example", "-c", "commit.gpgsign=false"]
+        for place in ("basilisk-cupy", "session-g/clean", "session-g/dirty", "session-c/ahead", "session-e/noup"):
+            d = os.path.join(self.work, place)
+            self.git("clone", "-q", bare, d)
+            with open(os.path.join(d, place.replace("/", "_") + ".txt"), "w") as f:
+                f.write("x\n")
+            if place == "session-e/noup":
+                self.git("checkout", "-q", "-b", "local-only", cwd=d)           # 上流の無い枝
+            else:
+                self.git(*g, "add", "-A", cwd=d)
+                self.git(*g, "commit", "-qm", "c", cwd=d)
+                self.git("push", "-q", "origin", "HEAD:main", cwd=d)
+                self.git("fetch", "-q", cwd=d)
+                self.git("branch", "-q", "--set-upstream-to=origin/main", cwd=d)
+        dd = os.path.join(self.work, "session-g/dirty")                         # 今の枝でない枝の push していない commit
+        self.git("checkout", "-q", "-b", "side", "--track", "origin/main", cwd=dd)
+        with open(os.path.join(dd, "side.txt"), "w") as f:
+            f.write("s\n")
+        self.git(*g, "add", "-A", cwd=dd)
+        self.git(*g, "commit", "-qm", "side", cwd=dd)
+        self.git("checkout", "-q", "main", cwd=dd)
+        with open(os.path.join(self.work, "session-g/dirty/session-g_dirty.txt"), "w") as f:
+            f.write("変えた\n")
+        d = os.path.join(self.work, "session-c/ahead")
+        with open(os.path.join(d, "g.txt"), "w") as f:
+            f.write("y\n")
+        self.git(*g, "add", "-A", cwd=d)
+        self.git(*g, "commit", "-qm", "ahead", cwd=d)
+        os.makedirs(os.path.join(self.work, "session-d", "notgit"))           # git でない場所は数えない
+        wt = os.path.join(self.work, "session-f", "wt")                         # git worktree の作業木（.git がファイル）
+        os.makedirs(os.path.dirname(wt))
+        self.git("worktree", "add", "-q", "-b", "wt-branch", wt, cwd=os.path.join(self.work, "session-g/clean"))
+        self.git("worktree", "add", "-q", "-b", "top-branch", os.path.join(self.work, "topwt"),
+                 cwd=os.path.join(self.work, "session-g/clean"))                 # 作業の場所の直下の作業木
+        clean = os.path.join(self.work, "session-g/clean")
+        f0 = os.path.join(clean, "session-g_clean.txt")
+        os.utime(f0, (T := os.path.getmtime(f0) + 10, T))                       # 中身は同じで時刻だけ新しい：status は index を書き直したがる
+        idx = os.path.join(clean, ".git", "index")
+        with open(idx, "rb") as f:
+            before = (os.stat(idx).st_mtime_ns, f.read())
+        code, r, _ = self.rows()
+        state, text = r["5 成果の取りこぼし（手の変更・push していない commit）"][:2]
+        self.assertEqual(state, "まだ")
+        self.assertTrue(text.startswith("session-c/ahead：push していない枝 1（main）；"
+                                        "session-e/noup：手の変更の在る作業木 1（session-e/noup）・上流なしの枝 1（local-only）；"
+                                        "session-g/clean：上流なしの枝 2（top-branch・wt-branch）；"
+                                        "session-g/dirty：手の変更の在る作業木 1（session-g/dirty）・push していない枝 1（side）"),
+                        text)
+        self.assertIn("（見た範囲：リポジトリ 5 個・作業木 7 個（作業の場所の外の作業木を含む）・全ての枝） |", text)
+        with open(idx, "rb") as f:
+            self.assertEqual((os.stat(idx).st_mtime_ns, f.read()), before)   # C の #198：ほかのクローンの index を書き換えない
+        for k in ("6 役割の待ちに載っていない計算（包みを通さずに流した物）が無い", "7 役割の外の後ろの処理が無い",
+                  "8 最新の写しで、予備の側の復元の空流しが通る"):
+            self.assertEqual(r[k][0], "人が確かめる")
+        for place in ("topwt", "session-f/wt", "session-g/dirty", "session-c/ahead", "session-e/noup", "basilisk-cupy", "session-g/clean"):
+            shutil.rmtree(os.path.join(self.work, place))
+        self.git("clone", "-q", bare, os.path.join(self.work, "session-a", "x"))
+        code, r, _ = self.rows()
+        self.assertEqual(r["5 成果の取りこぼし（手の変更・push していない commit）"][:2],
+                         ["済み", "リポジトリ 1 個・作業木 1 個（作業の場所の外の作業木を含む）・全ての枝、全て 0 |"])
+        k5 = "5 成果の取りこぼし（手の変更・push していない commit）"
+        for fail, word in ((True, "x：読めない"), ({"worktree"}, "x：読めない"), ({"status"}, "x（読めない）"),
+                           ({"for-each-ref"}, "x：枝を読めない")):           # E の #198：3 つの読めない枝
+            self.git_fail = fail
+            code, r, _ = self.rows()
+            self.assertEqual((code, r[k5][0]), (1, "読めない"), fail)
+            self.assertIn(word, r[k5][1], fail)
 
     def test_other_env_mark(self):
         self.mark = {"env": "env-0000abcd", "gen": 5, "since": "2026-12-07T09:00:00Z"}
