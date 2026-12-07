@@ -59,8 +59,19 @@ class World(unittest.TestCase):
         self.tmp = os.path.join(self.root, "tmp")
         self.proc = os.path.join(self.root, "proc")
         self.base = os.path.join(self.root, "base")
-        for d in (self.home, self.tmp, self.proc, os.path.join(self.home, ".claude"), os.path.join(self.home, "runs")):
+        self.fs = os.path.join(self.root, "fs")                              # 偽の / （印・初期の写し・書ける場所）
+        for d in (self.home, self.tmp, self.proc, os.path.join(self.home, ".claude"), os.path.join(self.home, "runs"),
+                  self.base, os.path.join(self.fs, "etc", "skel"), os.path.join(self.fs, "var", "tmp")):
             os.makedirs(d, exist_ok=True)
+        with open(os.path.join(self.fs, "etc", "arh-test-host"), "w") as f:
+            f.write("test\n")
+        for n in RN.SKEL:
+            for d in (os.path.join(self.fs, "etc", "skel"), self.home):
+                with open(os.path.join(d, n), "w") as f:
+                    f.write(f"# {n}\n")
+        with open(os.path.join(self.base, "proxy.pid"), "w") as f:
+            f.write(f"{os.getpid()}\n")
+        self.net_ok = True
         with open(os.path.join(self.home, ".claude", ".credentials.json"), "w") as f:
             f.write("{}")                                                   # ログインの印の形（中身は偽）
         for k, v in (("home", lambda u: self.home), ("uid_of", lambda u: UID), ("BASE", self.base)):
@@ -84,15 +95,25 @@ class World(unittest.TestCase):
         w = self
 
         class X(RN.Host):
-            tmp, proc = self.tmp, self.proc
+            tmp, proc, root = self.tmp, self.proc, self.fs
 
-            def popen(self_, argv, cwd, env, user):
+            def uid(self_):
+                return 0
+
+            def popen(self_, argv, cwd, env, user, stderr):
                 w.calls.append(("popen", argv, cwd, env, user))
                 w.ran = FakeProc(w.lines)
                 return w.ran
 
             def call(self_, argv, cwd=None):
                 w.calls.append(("call", argv, cwd))
+                if argv[0] in ("iptables", "ip6tables") and argv[1] == "-S":
+                    body = "".join(f"-A ARH201 -m owner --uid-owner {UID} -j REJECT\n" for _ in "ab")
+                    return subprocess.CompletedProcess(argv, 0 if w.net_ok else 1, body if w.net_ok else "", "")
+                if argv[0] in ("iptables", "ip6tables") and argv[1] == "-C":
+                    return subprocess.CompletedProcess(argv, 0 if w.net_ok else 1, "", "")
+                if argv[0] == "setpriv" and "-c" in argv:
+                    return subprocess.CompletedProcess(argv, 0, "blocked\n" if w.net_ok else "open\n", "")
                 return subprocess.CompletedProcess(argv, 0, "8/8\n", "")
 
             def killpg(self_, pid, sig):
@@ -100,6 +121,10 @@ class World(unittest.TestCase):
                 w.ran.rc = -15
 
             def kill(self_, pid, sig):
+                if sig == 0:                                                   # 生きているかの問い（中継）
+                    if not w.net_ok:
+                        raise ProcessLookupError
+                    return
                 w.killed.append((pid, sig))
 
             def now(self_):
@@ -158,7 +183,7 @@ class RunnerTests(World):
         self.assertEqual(code, 0, out)
         res = first_json(out)
         self.assertEqual((res["capped"], res["weighted"], res["responses"]), (None, 150, 1))
-        kind, argv, cwd, env, user = self.calls[0]
+        kind, argv, cwd, env, user = [c for c in self.calls if c[0] == "popen"][0]
         self.assertEqual((user, cwd), (RN.TRIAL, os.path.join(self.home, "runs", "r0123abcd", "work")))
         self.assertEqual(self.ran.stdin.kept, "課題の文\n")              # 課題の文を標準の入力で
         self.assertEqual(sorted(os.listdir(cwd)), ["note.md", "task.md"])
@@ -247,7 +272,7 @@ class RunnerTests(World):
         code, out = self.main("run", "r00000003", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
                               "--model", "m", "--kind", "S")
         self.assertIn("一覧と合わない（S1/note.md）", out)
-        self.assertEqual(self.calls, [])
+        self.assertFalse([c for c in self.calls if c[0] == "popen"])
         code, out = self.main("check", env={"CLAUDECODE": "1"})
         self.assertEqual(code, 1)
         self.assertIn("Claude の会話の中では流さない", out)
@@ -256,25 +281,27 @@ class RunnerTests(World):
         self.see_proc(777, UID)
         self.assertIn("処理 777", self.main("check")[1])
         os.makedirs(os.path.join(self.base, "keep", "r00000004", "work"))
-        code, out = self.main("score", "r00000004", "--tests", self.task)
+        code, out = self.main("score", "r00000004", "--tests", self.task, "--entry", "task.md")
         self.assertEqual(code, 1)
         self.assertIn("採点の前の arh-trial の処理：1（番号で読んだ）", out)
-        self.assertEqual(self.calls, [])
+        self.assertFalse([c for c in self.calls if "unshare" in c[1]])
 
     def test_score_runs_without_network_with_limits_and_fresh_place(self):
-        code, out = self.main("score", "r00000005", "--tests", self.task)
+        code, out = self.main("score", "r00000005", "--tests", self.task, "--entry", "task.md")
         self.assertEqual(code, 1)
         self.assertIn("clean --keep-work の後に採点する", out)
         os.makedirs(os.path.join(self.base, "keep", "r00000005", "work"))
-        code, out = self.main("score", "r00000005", "--tests", self.task)
+        code, out = self.main("score", "r00000005", "--tests", self.task, "--entry", "task.md")
         self.assertEqual(code, 0, out)
-        argv = self.calls[0][1]
+        argv = [c for c in self.calls if "unshare" in c[1]][0][1]
         self.assertEqual(argv[:3], ["unshare", "-n", "--"])
+        self.assertEqual(argv[argv.index("timeout") + 1], "--kill-after=30")
         self.assertIn(f"--reuid={UID}", argv)
         self.assertIn("prlimit", argv)
         for lim in RN.SCORE_LIMITS:
             self.assertIn(lim, argv)
-        self.assertEqual(argv[argv.index("timeout") + 1], str(RN.SCORE_TIMEOUT))
+        self.assertEqual(argv[argv.index("timeout") + 2], str(RN.SCORE_TIMEOUT))
+        self.assertEqual(argv[-2:], ["hidden/task.md", "work"])
         self.assertFalse(os.path.exists(os.path.join(self.base, "score", "r00000005")))   # 採点の後に消す
         self.assertFalse(os.path.exists(os.path.join(self.base, "keep", "r00000005")))
         self.assertIn('"score_left": []', out)
@@ -294,6 +321,103 @@ class RunnerTests(World):
         self.assertIn("FilterDefaultDeny Yes", conf)
         self.assertIn("Listen 127.0.0.1", conf)
         self.assertEqual(allow, "^api\\.anthropic\\.com$\n")
+
+
+    def test_real_hang_without_output_is_stopped_by_time(self):
+        """C・E の #219 の 1・M2：出力が止まったまま固まっても、時間の上限で止める（本物の処理で）。"""
+        import time
+        p = subprocess.Popen(["sh", "-c", "echo hi; exec sleep 30"], stdout=subprocess.PIPE, text=True,
+                             start_new_session=True)
+        self.addCleanup(lambda: p.poll() is None and os.killpg(p.pid, signal.SIGKILL))
+        with mock.patch.dict(RN.CAPS, {"S": (1, 10 ** 12)}):
+            res = RN.supervise(p, os.path.join(self.root, "s.jsonl"), "S", time.monotonic, os.killpg, time.sleep,
+                               poll=0.2)
+        self.assertEqual(res["capped"], "time")
+        self.assertLess(res["seconds"], 5)
+        self.assertIsNotNone(p.poll())
+
+    def test_symlink_or_hardlink_in_work_is_not_scored(self):
+        """C・E の #219 の 2・M1：成果物の記号リンク・硬い連結を root で辿って写さない（本物のリンクで）。"""
+        secret = os.path.join(self.root, "secret.txt")
+        with open(secret, "w") as f:
+            f.write("SECRET-VALUE-FOR-TEST\n")
+        for kind in ("sym", "hard"):
+            w = os.path.join(self.base, "keep", f"r0000000{'7' if kind == 'sym' else '8'}", "work")
+            os.makedirs(w)
+            (os.symlink if kind == "sym" else os.link)(secret, os.path.join(w, "leak.txt"))
+            name = os.path.basename(os.path.dirname(w))
+            code, out = self.main("score", name, "--tests", self.task, "--entry", "task.md")
+            self.assertEqual(code, 1, kind)
+            self.assertIn("リンクか通常でない物が在る（leak.txt）", out)
+            self.assertNotIn("SECRET-VALUE", out)
+            self.assertFalse(os.path.exists(os.path.join(self.base, "score", name)))
+            self.assertFalse([c for c in self.calls if "unshare" in c[1]])
+        hid = os.path.join(self.root, "hid")
+        shutil.copytree(self.task, hid)
+        os.symlink(secret, os.path.join(hid, "x"))
+        os.makedirs(os.path.join(self.base, "keep", "r00000009", "work"))
+        code, out = self.main("score", "r00000009", "--tests", hid, "--entry", "task.md")
+        self.assertEqual(code, 1)
+        code, out = self.main("score", "r00000009", "--tests", self.task, "--entry", "../task.md")
+        self.assertIn("入口", out)
+
+    def test_run_refuses_without_network_rules(self):
+        """C の #219 の 3：通信の絞りが外れている時は流さない（規則・中継・github.com への直の接続）。"""
+        self.net_ok = False
+        code, out = self.main("run", "r0000000a", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
+                              "--model", "m", "--kind", "S")
+        self.assertEqual(code, 1)
+        for word in ("iptables の ARH201 の拒みが無い", "ip6tables の OUTPUT から ARH201 へ飛ばない", "中継の処理が無い",
+                     "github.com へ直に繋がる"):
+            self.assertIn(word, out)
+        self.assertFalse([c for c in self.calls if c[0] == "popen"])
+
+    def test_host_guard(self):
+        """C の #219 の 4：道具の側でも、試験用のホストの root でだけ動く。"""
+        os.remove(os.path.join(self.fs, "etc", "arh-test-host"))
+        self.assertIn("試験用のホストの印が無い", self.main("check")[1])
+        with open(os.path.join(self.fs, "etc", "arh-test-host"), "w") as f:
+            f.write("t\n")
+        for p in ("etc/pve", "opt/arh-tool-local"):
+            os.makedirs(os.path.join(self.fs, p))
+            self.assertIn("研究のホストの見込み", self.main("check")[1])
+            shutil.rmtree(os.path.join(self.fs, p))
+        self.x.uid = lambda: 1000
+        self.assertIn("root でない", self.main("setup")[1])
+        self.assertFalse([c for c in self.calls if c[1][:1] == ["useradd"]])
+
+    def test_skel_and_writable_leftovers(self):
+        """C の #219 の 5：初期の写しと違う設定・誰でも書ける場所の物を、前の本の物として止め、clean で戻す・消す。"""
+        with open(os.path.join(self.home, ".bashrc"), "a") as f:
+            f.write("echo 前の本の書き置き\n")
+        with open(os.path.join(self.fs, "var", "tmp", "note"), "w") as f:
+            f.write("答え\n")
+        out = self.main("check")[1]
+        self.assertIn("初期の写しと違う ~/.bashrc", out)
+        self.assertIn("/var/tmp の下の note", out)
+        self.lines = []
+        os.makedirs(os.path.join(self.base, "out", "r0000000b"))
+        os.makedirs(os.path.join(self.home, "runs", "r0000000b", "work"))
+        digest = self.main("pack", "r0000000b")[1].split("SHA-256 ")[1].strip()
+        code, out = self.main("clean", "r0000000b", "--sha", digest)
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.home, ".bashrc")) as f:
+            self.assertEqual(f.read(), "# .bashrc\n")
+        self.assertEqual(os.listdir(os.path.join(self.fs, "var", "tmp")), [])
+
+    def test_net_on_failure_rolls_back(self):
+        real = self.x.call
+
+        def call(argv, cwd=None):
+            if argv[0] == "iptables" and "-N" in argv:
+                self.calls.append(("call", argv, cwd))
+                return subprocess.CompletedProcess(argv, 1, "", "no")
+            return real(argv, cwd)
+        self.x.call = call
+        code, out = self.main("net-on")
+        self.assertEqual(code, 1)
+        offs = [c[1] for c in self.calls if c[1][:1] in (["iptables"], ["ip6tables"]) and c[1][1] in ("-F", "-D", "-X")]
+        self.assertEqual(len(offs), 6)                                         # 入れた物を外した
 
 
 if __name__ == "__main__":

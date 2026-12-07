@@ -9,7 +9,7 @@
     python3 -I runner.py pack <本の名>           回収する物を 1 つの tar.gz にし、SHA-256 を出す（G が base64 で取る）
     python3 -I runner.py clean <本の名> --sha <pack の SHA-256> [--keep-work]   取った物の SHA-256 が合う時だけ、その本の物を
                              全て消す（L は作業の場所を、採点まで root だけの <BASE>/keep/<本の名>/work へ退けてから）
-    python3 -I runner.py score <本の名> --tests <隠した試験の場所>   L1 の採点（arh-score・通信なし・上限つき）
+    python3 -I runner.py score <本の名> --tests <隠した試験の場所> --entry <入口の名>   L1 の採点（arh-score・通信なし・上限つき）
     python3 -I runner.py teardown              中継・規則・利用者・場所を消す
 
 守り（#201 の C 7495169526・E 7495263517・F の条件）：
@@ -29,12 +29,15 @@ import hashlib
 import json
 import os
 import pwd
+import queue
 import re
 import shutil
 import signal
 import subprocess
 import sys
+import stat
 import tarfile
+import threading
 import time
 from typing import Any, Callable
 
@@ -114,12 +117,45 @@ def home(user: str) -> str:
 
 
 KEEP = {".claude", ".claude.json", ".bashrc", ".profile", ".bash_logout", "runs"}
+SKEL = (".bashrc", ".profile", ".bash_logout")   # 初期の写し（/etc/skel）と同じでなければ、前の本の書き置き（C の #219 の 5）
 KEEP_CLAUDE = {".credentials.json", "settings.json", "CLAUDE.md"}
+# ホームと TMPDIR の外で、arh-trial が書ける場所（誰でも書ける場所）。ここにある arh-trial の物は、前の本の物として数える
+WRITABLE = ("/var/tmp", "/dev/shm", "/run/lock", "/var/lock", "/var/crash")
 
 
-def leftovers(h: str, uid: int, tmp: str = "/tmp", proc: str = "/proc") -> list[str]:
-    """前の本の物（会話の記録・履歴・作業の場所・一時の物・処理）。空なら流してよい。"""
+def owned_by(top: str, uid: int) -> list[str]:
+    """top の下の、その利用者の物（番号で照らす。リンクを辿らない）。"""
+    out = []
+    if not os.path.isdir(top) or os.path.islink(top):
+        return out
+    for d, dirs, files in os.walk(top, followlinks=False):
+        for n in dirs + files:
+            p = os.path.join(d, n)
+            try:
+                if os.lstat(p).st_uid == uid:
+                    out.append(p)
+            except OSError:
+                continue
+    return out
+
+
+def skel_differs(h: str, skel: str) -> list[str]:
+    out = []
+    for n in SKEL:
+        a, b = os.path.join(h, n), os.path.join(skel, n)
+        ha = sha(a) if os.path.isfile(a) and not os.path.islink(a) else ("link" if os.path.lexists(a) else None)
+        hb = sha(b) if os.path.isfile(b) else None
+        if ha != hb:
+            out.append(n)
+    return out
+
+
+def leftovers(h: str, uid: int, tmp: str = "/tmp", proc: str = "/proc", root: str = "") -> list[str]:
+    """前の本の物（会話の記録・履歴・作業の場所・一時の物・書ける場所の物・初期の写しと違う設定・処理）。空なら流してよい。"""
     bad = [f"ホームの {n}" for n in sorted(os.listdir(h)) if n not in KEEP]
+    bad += [f"初期の写しと違う ~/{n}" for n in skel_differs(h, root + "/etc/skel")]
+    for w in WRITABLE + (f"/run/user/{uid}",):
+        bad += [f"{w} の下の {os.path.relpath(p, root + w)}" for p in owned_by(root + w, uid)]
     c = os.path.join(h, ".claude")
     if os.path.isdir(c):
         bad += [f"~/.claude/{n}" for n in sorted(os.listdir(c)) if n not in KEEP_CLAUDE]
@@ -180,15 +216,30 @@ def verify_manifest(task: str, manifest: str) -> list[str]:
 
 
 def supervise(proc: Any, out_path: str, kind: str, now: Callable[[], float], kill: Callable[[int, int], None],
-              wait: Callable[[float], None]) -> dict[str, Any]:
-    """出力の行を残しながら数え、上限を超えた最初の応答の後で止める。"""
+              wait: Callable[[float], None], poll: float = 1.0) -> dict[str, Any]:
+    """出力の行を残しながら数え、上限を超えたら止める。行の読みは別の糸で行い、出力が無いまま固まっても、時間の上限は
+    poll 秒ごとに見る（E の #219 の M2：行を待つ読みの中でしか上限を見ないと、無出力の固まりを止められない）。"""
     t_cap, w_cap = CAPS[kind]
     m, t0, capped = Meter(), now(), None
+    q: "queue.Queue[str | None]" = queue.Queue()
+
+    def reader() -> None:
+        try:
+            for line in proc.stdout:
+                q.put(line)
+        finally:
+            q.put(None)
+    threading.Thread(target=reader, daemon=True).start()
     with open(out_path, "w", encoding="utf-8") as out:
-        for line in proc.stdout:
-            out.write(line)
-            out.flush()
-            m.feed(line)
+        while True:
+            try:
+                line = q.get(timeout=poll)
+            except queue.Empty:
+                line = ""
+            if line:
+                out.write(line)
+                out.flush()
+                m.feed(line)
             if capped is None and (now() - t0 > t_cap or m.total > w_cap):
                 capped = "time" if now() - t0 > t_cap else "tokens"
                 kill(proc.pid, signal.SIGTERM)
@@ -199,8 +250,23 @@ def supervise(proc: Any, out_path: str, kind: str, now: Callable[[], float], kil
                 else:
                     kill(proc.pid, signal.SIGKILL)
                 break
+            if line is None:
+                break
     rc = proc.wait()
     return {"exit": rc, "capped": capped, "weighted": m.total, "responses": len(m.seen), "seconds": round(now() - t0, 1)}
+
+
+def plain_tree(root: str) -> None:
+    """信頼しない木（成果物・隠した試験）に、リンク・通常でない物が 1 つでも在れば止まる（root で辿って写さない：
+    E の #219 の M1）。"""
+    if os.path.islink(root) or not os.path.isdir(root):
+        raise Stop(f"場所がリンクか、場所でない（{root}）")
+    for d, dirs, files in os.walk(root, followlinks=False):
+        for n in dirs + files:
+            st = os.lstat(os.path.join(d, n))
+            if stat.S_ISLNK(st.st_mode) or not (stat.S_ISREG(st.st_mode) or stat.S_ISDIR(st.st_mode)) or \
+                    (stat.S_ISREG(st.st_mode) and st.st_nlink > 1):        # 硬い連結も（C の #219 の 2）
+                raise Stop(f"リンクか通常でない物が在る（{os.path.relpath(os.path.join(d, n), root)}）：採点しない")
 
 
 def sha(path: str) -> str:
@@ -208,13 +274,56 @@ def sha(path: str) -> str:
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def host_guard(x: "Host") -> None:
+    """試験用のホストの root でだけ流す（C の #219 の 4。SSH の経路の検査と別に、道具の側でも。確かめられなければ止まる）。"""
+    r = x.root
+    if x.uid() != 0:
+        raise Stop("root でない")
+    mark = r + "/etc/arh-test-host"
+    if not os.path.isfile(mark) or os.path.islink(mark):
+        raise Stop("試験用のホストの印が無い")
+    for p in ("/etc/pve", "/opt/arh-tool-local"):
+        if os.path.lexists(r + p):
+            raise Stop(f"{p} が在る（Proxmox のホストか、研究のホストの見込み）")
+
+
+PROBE = ("import socket,sys\ntry:\n socket.create_connection(('github.com',443),timeout=5).close();print('open')\n"
+         "except OSError:\n print('blocked')")
+
+
+def net_ready(x: "Host") -> list[str]:
+    """通信の絞りが今も効いているか（C の #219 の 3）。外れていれば、その理由の一覧（空なら効いている）。"""
+    bad = []
+    uid = uid_of(TRIAL)
+    for tool in ("iptables", "ip6tables"):
+        p = x.call([tool, "-S", "ARH201"])
+        rules = p.stdout if p.returncode == 0 else ""
+        if p.returncode != 0 or not all(f"--uid-owner {u}" in rules and "REJECT" in rules
+                                        for u in (str(uid), str(uid_of(SCORE)))):
+            bad.append(f"{tool} の ARH201 の拒みが無い")
+        if x.call([tool, "-C", "OUTPUT", "-j", "ARH201"]).returncode != 0:
+            bad.append(f"{tool} の OUTPUT から ARH201 へ飛ばない")
+    try:
+        with open(os.path.join(BASE, "proxy.pid"), encoding="utf-8") as f:
+            x.kill(int(f.read().strip()), 0)                       # 生きているか（信号 0：何も送らない）
+    except (OSError, ValueError):
+        bad.append("中継の処理が無い")
+    p = x.call(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--init-groups", "--", "python3", "-I", "-c", PROBE])
+    if (p.stdout or "").strip() != "blocked":
+        bad.append("arh-trial から github.com へ直に繋がる（または確かめられない）")
+    return bad
+
+
 def run(a: argparse.Namespace, x: "Host") -> None:
     if not NAME.fullmatch(a.name):
         raise Stop("本の名は r と 8 桁の 16 進（腕の名を含めない）")
     h, uid = home(TRIAL), uid_of(TRIAL)
-    bad = leftovers(h, uid, x.tmp, x.proc)
+    bad = leftovers(h, uid, x.tmp, x.proc, x.root)
     if bad:
         raise Stop("前の本の物が在る：" + "；".join(bad))
+    net = net_ready(x)
+    if net:
+        raise Stop("通信の絞りが効いていない：" + "；".join(net) + "（net-on の後に流す）")
     out = os.path.join(BASE, "out", a.name)
     if os.path.lexists(out):
         raise Stop(f"その本の名は既に使った（{a.name}）")
@@ -241,10 +350,11 @@ def run(a: argparse.Namespace, x: "Host") -> None:
     os.makedirs(out, mode=0o700)
     with open(os.path.join(work, "task.md"), encoding="utf-8") as f:
         task_text = f.read()
-    p = x.popen(claude_argv(a.model), cwd=work, env=trial_env(h, tmpdir), user=TRIAL)
-    p.stdin.write(task_text)
-    p.stdin.close()
-    res = supervise(p, os.path.join(out, "stream.jsonl"), a.kind, x.now, x.killpg, x.wait)
+    with open(os.path.join(out, "stderr.log"), "w", encoding="utf-8") as err:   # E の #219 の m3：止まった理由を残す
+        p = x.popen(claude_argv(a.model), cwd=work, env=trial_env(h, tmpdir), user=TRIAL, stderr=err)
+        p.stdin.write(task_text)
+        p.stdin.close()
+        res = supervise(p, os.path.join(out, "stream.jsonl"), a.kind, x.now, x.killpg, x.wait)
     res.update({"name": a.name, "kind": a.kind, "model": a.model,
                 "settings_sha256": hashlib.sha256(json.dumps(settings(), sort_keys=True).encode()).hexdigest(),
                 "claude": x.version()})
@@ -291,6 +401,16 @@ def clean(name: str, want: str, x: "Host", keep_work: bool = False) -> None:
         if n not in KEEP_CLAUDE:
             p = os.path.join(c, n)
             shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+    for n in skel_differs(h, x.root + "/etc/skel"):              # 初期の写しに戻す（前の本の書き置きを残さない）
+        dst, src = os.path.join(h, n), os.path.join(x.root + "/etc/skel", n)
+        if os.path.lexists(dst):
+            os.remove(dst)
+        if os.path.isfile(src):
+            shutil.copyfile(src, dst)
+            os.lchown(dst, uid, uid)
+    for w in WRITABLE + (f"/run/user/{uid}",):                    # 書ける場所の arh-trial の物（深い物から）
+        for p in sorted(owned_by(x.root + w, uid), key=len, reverse=True):
+            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
     cj = os.path.join(h, ".claude.json")
     if os.path.isfile(cj):                                        # projects の鍵だけを消す（中身は出さない）
         with open(cj, encoding="utf-8") as f:
@@ -304,12 +424,12 @@ def clean(name: str, want: str, x: "Host", keep_work: bool = False) -> None:
             shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
     shutil.rmtree(os.path.join(BASE, "out", name))
     os.remove(arc)
-    bad = leftovers(h, uid, x.tmp, x.proc)
+    bad = leftovers(h, uid, x.tmp, x.proc, x.root)
     if bad:
         raise Stop("消した後も残る：" + "；".join(bad))
 
 
-def score(name: str, tests: str, x: "Host") -> dict[str, Any]:
+def score(name: str, tests: str, entry: str, x: "Host") -> dict[str, Any]:
     t_uid, s_uid = uid_of(TRIAL), uid_of(SCORE)
     left = pids_of(t_uid, x.proc)
     print(f"== 採点の前の arh-trial の処理：{len(left)}（番号で読んだ）")
@@ -321,18 +441,24 @@ def score(name: str, tests: str, x: "Host") -> dict[str, Any]:
     place = os.path.join(BASE, "score", name)
     if os.path.lexists(place):
         raise Stop("採点の場所が既に在る（本ごとに新しく作る）")
-    shutil.copytree(src, os.path.join(place, "work"))
-    shutil.copytree(tests, os.path.join(place, "hidden"))
-    for root, dirs, files in os.walk(place):
+    plain_tree(src)
+    plain_tree(tests)
+    if not os.path.isfile(os.path.join(tests, entry)) or "/" in entry:
+        raise Stop(f"隠した試験の入口 {entry} が無い")
+    shutil.copytree(src, os.path.join(place, "work"), symlinks=True)
+    shutil.copytree(tests, os.path.join(place, "hidden"), symlinks=True)
+    plain_tree(place)                                             # 写した後にも（写す間に置かれた物を通さない）
+    for root, dirs, files in os.walk(place, followlinks=False):
         for n in [root] + [os.path.join(root, f) for f in files]:
-            os.chown(n, s_uid, s_uid)
+            os.lchown(n, s_uid, s_uid)
     os.chmod(place, 0o700)
     try:
         argv = (["unshare", "-n", "--", "setpriv", f"--reuid={s_uid}", f"--regid={s_uid}", "--init-groups", "--",
-                 "prlimit", *SCORE_LIMITS, "--", "timeout", str(SCORE_TIMEOUT), "python3", "-I", "hidden/run.py",
+                 "prlimit", *SCORE_LIMITS, "--", "timeout", "--kill-after=30", str(SCORE_TIMEOUT), "python3", "-I", f"hidden/{entry}",
                  "work"])
         p = x.call(argv, cwd=place)
-        res = {"name": name, "exit": p.returncode, "out": (p.stdout or "")[-4000:]}
+        lines = [ln[:200] for ln in (p.stdout or "").splitlines()[-20:]]   # 成果物の出す文字を長く出さない（C の軽微）
+        res = {"name": name, "exit": p.returncode, "out": lines}
     finally:
         left = pids_of(s_uid, x.proc)
         shutil.rmtree(place, ignore_errors=True)
@@ -340,17 +466,20 @@ def score(name: str, tests: str, x: "Host") -> dict[str, Any]:
     res["score_left"] = left
     print(json.dumps(res, ensure_ascii=False))
     if left:
-        raise Stop("採点の後に arh-score の処理が残る：番号 " + "・".join(map(str, left)))
+        raise Stop("採点の後に arh-score の処理が残る：番号 " + "・".join(map(str, left)) + "（止めるのは G が番号で）")
     return res
 
 
 class Host:
     """外との境（試験で差し替える）。"""
-    tmp, proc = "/tmp", "/proc"
+    tmp, proc, root = "/tmp", "/proc", ""
 
-    def popen(self, argv, cwd, env, user):
+    def uid(self):
+        return os.getuid()
+
+    def popen(self, argv, cwd, env, user, stderr):
         return subprocess.Popen(argv, cwd=cwd, env=env, user=user, group=user, extra_groups=[], text=True,
-                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
                                 start_new_session=True)
 
     def call(self, argv, cwd=None):
@@ -424,6 +553,13 @@ def proxy_conf() -> str:
         "\n".join("^" + re.escape(h) + "$" for h in ALLOW) + "\n"
 
 
+def stop_proxy(x: "Host") -> None:
+    pidf = os.path.join(BASE, "proxy.pid")
+    if os.path.isfile(pidf):
+        with open(pidf, encoding="utf-8") as f:
+            x.kill(int(f.read().strip()), signal.SIGTERM)          # 中継を番号で（名前で探さない）
+
+
 def main(argv: list[str] | None = None, x: Host | None = None) -> int:
     ap = argparse.ArgumentParser(prog="runner.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -443,11 +579,13 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
     sc = sub.add_parser("score")
     sc.add_argument("name")
     sc.add_argument("--tests", required=True)
+    sc.add_argument("--entry", required=True, help="隠した試験の入口のファイルの名（B の鍵の名のまま）")
     a = ap.parse_args(argv)
     x = x or Host()
     try:
         if os.environ.get("CLAUDECODE"):
             raise Stop("Claude の会話の中では流さない（承認した文の中で、試験用のホストの root でだけ）")
+        host_guard(x)
         if a.cmd == "setup":
             setup(x)
         elif a.cmd == "net-on":
@@ -456,20 +594,26 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
                 f.write(conf)
             with open(os.path.join(BASE, "proxy-allow"), "w", encoding="utf-8") as f:
                 f.write(allow)
-            x.call(["tinyproxy", "-c", os.path.join(BASE, "proxy.conf")]).check_returncode()
-            for rule in net_rules(True):
-                x.call(rule).check_returncode()
+            try:
+                x.call(["tinyproxy", "-c", os.path.join(BASE, "proxy.conf")]).check_returncode()
+                for rule in net_rules(True):
+                    x.call(rule).check_returncode()
+            except subprocess.CalledProcessError:                  # 途中で止まったら、入れた物を外す（C の軽微）
+                for rule in net_rules(False):
+                    x.call(rule)
+                stop_proxy(x)
+                raise
+            bad = net_ready(x)
+            if bad:
+                raise Stop("通信の絞りを入れた後の確かめが通らない：" + "；".join(bad))
             print("== 通信の絞り：arh-trial は中継（" + "・".join(ALLOW) + "）だけ、arh-score は全て拒む")
         elif a.cmd == "net-off":
             for rule in net_rules(False):
                 x.call(rule)
-            pidf = os.path.join(BASE, "proxy.pid")
-            if os.path.isfile(pidf):
-                with open(pidf, encoding="utf-8") as f:
-                    x.kill(int(f.read().strip()), signal.SIGTERM)   # 中継を番号で（名前で探さない）
+            stop_proxy(x)
             print("== 通信の絞りを外した（中継を番号で止めた）")
         elif a.cmd == "check":
-            bad = leftovers(home(TRIAL), uid_of(TRIAL), x.tmp, x.proc)
+            bad = leftovers(home(TRIAL), uid_of(TRIAL), x.tmp, x.proc, x.root)
             print("== 前の本の物：" + ("無い" if not bad else "；".join(bad)))
             return 1 if bad else 0
         elif a.cmd == "run":
@@ -480,13 +624,14 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
             clean(a.name, a.sha, x, a.keep_work)
             print(f"== {a.name} の物を全て消した（前の本の物：無い）")
         elif a.cmd == "score":
-            score(a.name, a.tests, x)
+            score(a.name, a.tests, a.entry, x)
         elif a.cmd == "teardown":
             for u in (TRIAL, SCORE):
                 if pids_of(uid_of(u), x.proc):
                     raise Stop(f"{u} の処理が残っている：消さない")
             for rule in net_rules(False):
                 x.call(rule)
+            stop_proxy(x)
             for u in (TRIAL, SCORE):
                 x.call(["userdel", "-r", u])
             shutil.rmtree(BASE, ignore_errors=True)
