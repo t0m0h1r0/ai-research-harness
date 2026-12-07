@@ -149,6 +149,16 @@ class SlowRoleRunTests(_DispatchEnv):
         if not held:
             t.join()
         self.assertTrue(held, f"1 つ目が鍵を取らなかった：{out.get('first')}")
+        # 鍵を取った後、1 つ目は開始の記録（running）を書く。書き終わる前に before を読むと、後の比べが競る（CI の揺れ、
+        # ai-research-harness #1 7492917587）：開始の記録が書かれるまで待ってから読む
+        started = False
+        for _ in range(200):
+            kind, rec = dp.read_record(self.paths, "a")
+            if kind == "ok" and isinstance(rec, dict) and rec.get("status") == "running":
+                started = True
+                break
+            threading.Event().wait(0.05)
+        self.assertTrue(started, f"1 つ目が開始の記録を書かなかった：{dp.read_record(self.paths, 'a')}")
         st, sess = dp.build_state(self.paths, ["a"])            # 動いている間の判定は、その役割を起こさない
         self.assertEqual(sess["a"]["state"], "running")
         # 判定を実際に 1 回流しても、役割 a を起こさない（a に仕事がある写しで。C の軽微 2・E の軽微 1 (ii)）
