@@ -103,15 +103,21 @@ def gh(run: Callable[..., Any], path: str) -> Any:
     return json.loads(p.stdout)
 
 
-def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str = "ce") -> tuple[bool | None, str]:
-    """1 つの相手が済んだか（True・False・None＝機械では読めない）と、その理由。"""
+def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str = "ce",
+                ats: list | None = None) -> tuple[bool | None, str]:
+    """1 つの相手が済んだか（True・False・None＝機械では読めない）と、その理由。済んでいれば、実際に済んだ時刻（マージ・閉じた・
+    判定・承認のコメント・終わりの印の更新の時刻。読めなければ None）を ats に足す（E の #195 の Major 2：F が見た時刻でなく）。"""
+    def done(why: str, at: Any) -> tuple[bool, str]:
+        if ats is not None:
+            ats.append(at if isinstance(at, str) else None)
+        return True, why
     if t.startswith("file:"):
         if not os.path.exists(t[5:]):
             return False, "終わりの印がまだ無い"
         at = _dt.datetime.fromtimestamp(os.path.getmtime(t[5:]), _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         if at < since:                                          # その 74 の B：待ち始めより古い終わりの印は、今の計算の物と読まない
             return False, f"終わりの印が待ち始めより古い（{at}）"
-        return True, "終わりの印が在る"
+        return done("終わりの印が在る", at)
     m = TARGET.fullmatch(t)
     if not m:
         raise Stop(f"相手の形が読めない（{t}）")
@@ -121,34 +127,40 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
     if "pull_request" in it:
         pr = gh(run, f"repos/{repo}/pulls/{n}")
         if pr.get("merged"):
-            return True, "マージ済み"
+            return done("マージ済み", pr.get("merged_at"))
         head = ((pr.get("head") or {}).get("sha") or "").lower()
     if it.get("state") == "closed":
-        return True, "閉じた"
+        return done("閉じた", it.get("closed_at"))
     if kind == "merge":
         return False, "まだ開いている"
     if kind == "user":
         return None, "人の答え（機械では読めない）"
     every = [c for c in gh(run, f"repos/{repo}/issues/{n}/comments?per_page=100") if c.get("author_association") in TRUSTED]
     cs = [c for c in every if c.get("created_at", "") >= since]
-    if kind == "verdict" and head:
-        # その 74 の B：PR の判定は、1 行目が今の head を名指す物だけを数える（待ち始める前の物も：書く前に済んでいた時）
-        def names_head(c: dict) -> bool:
-            return any(head.startswith(x) for x in HEX.findall(first_line(c.get("body") or "").lower()))
-        want = [w for w in ("C", "E") if w.lower() in by]
-        got = [w for w in want if any((c.get("body") or "").lstrip().startswith(REVIEWERS[w])
-                                      and word(c.get("body") or "") is not None and names_head(c) for c in every)]
-        return len(got) == len(want), (f"{'・'.join(want)} の今の head（{head[:7]}）への判定が来た" if len(got) == len(want) else
-                                       f"今の head（{head[:7]}）への判定の来た担当：{'・'.join(got) or 'なし'}／待つ担当：{'・'.join(want)}")
+
+    def first_at(w: str, pool: list[dict], extra=lambda c: True) -> str | None:
+        hits = sorted(c.get("created_at", "") for c in pool if (c.get("body") or "").lstrip().startswith(REVIEWERS[w])
+                      and word(c.get("body") or "") is not None and extra(c))
+        return hits[0] if hits else None
     if kind == "verdict":
         want = [w for w in ("C", "E") if w.lower() in by]
-        got = [w for w in want if any((c.get("body") or "").lstrip().startswith(REVIEWERS[w])
-                                           and word(c.get("body") or "") is not None for c in cs)]
-        return len(got) == len(want), (f"{'・'.join(want)} の判定が来た" if len(got) == len(want) else
-                                       f"判定の来た担当：{'・'.join(got) or 'なし'}／待つ担当：{'・'.join(want)}（待ち始めた後）")
+        if head:
+            # その 74 の B：PR の判定は、1 行目が今の head を名指す物だけを数える（待ち始める前の物も：書く前に済んでいた時）
+            def names_head(c: dict) -> bool:
+                return any(head.startswith(x) for x in HEX.findall(first_line(c.get("body") or "").lower()))
+            firsts = {w: first_at(w, every, names_head) for w in want}
+        else:
+            firsts = {w: first_at(w, cs) for w in want}
+        got = [w for w in want if firsts[w]]
+        if len(got) == len(want):
+            return done(f"{'・'.join(want)} の今の head（{head[:7]}）への判定が来た" if head else f"{'・'.join(want)} の判定が来た",
+                        max(firsts.values()))
+        return False, (f"今の head（{head[:7]}）への判定の来た担当：{'・'.join(got) or 'なし'}／待つ担当：{'・'.join(want)}" if head
+                       else f"判定の来た担当：{'・'.join(got) or 'なし'}／待つ担当：{'・'.join(want)}（待ち始めた後）")
     if kind == "approval":
-        ok = any((c.get("body") or "").lstrip().startswith("【F") and "承認" in (c.get("body") or "") for c in cs)
-        return ok, "F の承認が来た" if ok else "F の承認がまだ"
+        hits = sorted(c.get("created_at", "") for c in cs
+                      if (c.get("body") or "").lstrip().startswith("【F") and "承認" in (c.get("body") or ""))
+        return done("F の承認が来た", hits[0]) if hits else (False, "F の承認がまだ")
     return False, "まだ"
 
 
@@ -178,32 +190,37 @@ def record_done(work: str, rows: list[dict[str, Any]], stamp: str) -> None:
         if any(h.get("done_seen_for") == r["since"] for h in history(work, r["role"])):
             continue
         write(os.path.join(place(work), f"{r['role']}.log"),
-              json.dumps({"role": r["role"], "done_seen": stamp, "done_seen_for": r["since"]}, ensure_ascii=False) + "\n",
+              json.dumps({"role": r["role"], "done_seen": stamp, "done_seen_for": r["since"], "done_at": r.get("done_at")},
+                         ensure_ascii=False) + "\n",
               append=True)
 
 
 def _t(x: Any) -> _dt.datetime | None:
     try:
-        return _dt.datetime.fromisoformat(str(x).replace("Z", "+00:00"))
+        t = _dt.datetime.fromisoformat(str(x).replace("Z", "+00:00"))
     except ValueError:
         return None
+    return t if t.tzinfo else t.replace(tzinfo=_dt.timezone.utc)   # E の #195 の軽微：時差の無い時刻は UTC と読む
 
 
 def stats(work: str, now: _dt.datetime, hours: float) -> list[str]:
     """履歴から、直近 hours の役割ごとの数（読むだけ）。時間は時間の単位、小数 1 桁。"""
     lo = now - _dt.timedelta(hours=hours)
     lines = [f"== 待ちの実測（直近 {hours:g} 時間、このホストの履歴から）",
-             "| 役割 | 待ちの件数 | 待った時間の計 | 済んでから動くまで（件・平均） | 知らせてから動くまで（件・平均） | 今も開いている |",
+             "| 役割 | 待ちの件数 | 待った時間の計 | 済んでから動くまで（件・平均。済んだ時刻が読めない物は F が見た時刻から） | "
+             "知らせてから動くまで（件・平均） | 今も開いている |",
              "| --- | --- | --- | --- | --- | --- |"]
     for r in ROLES:
         cur, waits, total, done_lag, note_lag = None, 0, 0.0, [], []
         for h in history(work, r):
             if "kind" in h and _t(h.get("since")):
+                if cur and cur["since"] >= lo:                    # C の #195 の軽微：clear の前に set が重なった時、前の待ちは次の set まで
+                    total += (_t(h["since"]) - cur["since"]).total_seconds() / 3600
                 cur = {"since": _t(h["since"]), "since_s": h["since"], "done": None, "notified": None}
                 if cur["since"] >= lo:
                     waits += 1
             elif "done_seen" in h and cur and h.get("done_seen_for") == cur["since_s"]:
-                cur["done"] = _t(h["done_seen"])
+                cur["done"] = _t(h.get("done_at")) or _t(h["done_seen"])   # 実際に済んだ時刻。読めなければ F が見た時刻
             elif "notified" in h and cur:
                 cur["notified"] = _t(h["notified"])
             elif "clear" in h and cur and _t(h["clear"]):
@@ -254,10 +271,10 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[d
             if rec["kind"] == "empty":
                 done = [(q not in (None, 0), "キューに物が来た" if q else "キューは空のまま")]
             else:
-                done = []
+                done, ats = [], []
                 for t in rec.get("on", []):
                     try:
-                        done.append(target_done(run, rec["kind"], t, since, rec.get("by", "ce")))
+                        done.append(target_done(run, rec["kind"], t, since, rec.get("by", "ce"), ats))
                     except Exception as e:                      # noqa: BLE001
                         done.append(("err", f"読めない（{type(e).__name__}）"))
                         unread = True
@@ -267,6 +284,8 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[d
             elif any(d == "err" for d, _ in done):
                 row["state"] = "読めない（GitHub か相手の形）"
             elif done and all(d is True for d, _ in done):
+                if rec["kind"] != "empty" and len(ats) == len(done) and all(ats):
+                    row["done_at"] = max(ats)                      # 実際に済んだ時刻（相手の全てが済んだ時）
                 row["state"] = "済んでいる（動かす）"
             elif any(d is None for d, _ in done):
                 row["state"] = "機械では読めない" if not any(d is False for d, _ in done) else "待っている"
