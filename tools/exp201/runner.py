@@ -1,0 +1,502 @@
+#!/usr/bin/env python3
+"""#201 の比較の実験の、試験用の LXC の側の道具（G が SSH の経路 ssh_guarded.sh で、承認した文の中でだけ流す。root で）。
+
+    python3 -I runner.py setup                 利用者 arh-trial・arh-score、claude の写し、場所を作る（通信の絞りの前）
+    python3 -I runner.py net-on | net-off       arh-trial・arh-score の通信を、中継（Anthropic の API の宛先だけ）の外へ出さない
+    python3 -I runner.py check                 前の本の物が 1 つも無い事を確かめる（無ければ 0、在れば 1）
+    python3 -I runner.py run <本の名> --task <資材の場所> --manifest <SHA-256 の一覧> --arm <腕の CLAUDE.md>
+                             --model <モデル> --kind S|L
+    python3 -I runner.py pack <本の名>           回収する物を 1 つの tar.gz にし、SHA-256 を出す（G が base64 で取る）
+    python3 -I runner.py clean <本の名> --sha <pack の SHA-256> [--keep-work]   取った物の SHA-256 が合う時だけ、その本の物を
+                             全て消す（L は作業の場所を、採点まで root だけの <BASE>/keep/<本の名>/work へ退けてから）
+    python3 -I runner.py score <本の名> --tests <隠した試験の場所>   L1 の採点（arh-score・通信なし・上限つき）
+    python3 -I runner.py teardown              中継・規則・利用者・場所を消す
+
+守り（#201 の C 7495169526・E 7495263517・F の条件）：
+- 本の会話は arh-trial（root でない・sudo なし）で、本ごとの新しい場所（作業の場所と TMPDIR）で流す。MCP は 1 つも読ませない
+  （--strict-mcp-config と空の --mcp-config）。設定は全ての腕で同じ（通信の命令と Web の道具を拒む）。腕の差は ~/.claude/CLAUDE.md だけ。
+- 1 本の上限（F 7495107416）：時間（S 30 分・L 120 分）と加重トークン（入力＋5×出力＋0.1×キャッシュの読み＋1.25×キャッシュの書き。
+  S 2,000,000・L 8,000,000）。超えた最初の応答の後で、処理の組を番号で止める（SIGTERM、30 秒で残れば SIGKILL）。
+- 採点は arh-score で、通信の無い名前空間・時間・メモリ・プロセス数・ファイルの大きさの上限の中。採点の前に arh-trial の処理が 0 で
+  ある事を番号で読む。採点の場所は本ごとに新しく作り、採点の後に消す。
+- 認証の値は読まない・出さない（arh-trial のログインの印に触れない。.claude.json は projects の鍵だけを消す：中身を出さない）。
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tarfile
+import time
+from typing import Any, Callable
+
+TRIAL, SCORE = "arh-trial", "arh-score"
+BASE = "/var/lib/arh-exp201"          # root だけ（0700）：本の出力・回収の物・採点の場所
+OPT = "/opt/arh-exp201"               # claude の写し（全ての腕で同じ版）
+PROXY_PORT = 8901
+ALLOW = ("api.anthropic.com",)        # 中継が通す宛先（C の軽微：列挙する。足すのは承認した文で）
+CAPS = {"S": (30 * 60, 2_000_000), "L": (120 * 60, 8_000_000)}
+NAME = re.compile(r"r[0-9a-f]{8}")
+DENY = ["WebFetch", "WebSearch", "Bash(curl:*)", "Bash(wget:*)", "Bash(git:*)", "Bash(gh:*)", "Bash(ssh:*)",
+        "Bash(scp:*)", "Bash(pip:*)", "Bash(pip3:*)", "Bash(nc:*)", "Bash(apt:*)", "Bash(apt-get:*)"]
+ALLOWED_TOOLS = "Bash Read Edit Write Glob Grep"
+QUIET_ENV = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1",
+             "DISABLE_ERROR_REPORTING": "1"}
+SCORE_LIMITS = ["--as=4294967296", "--nproc=64", "--fsize=104857600", "--cpu=1200"]
+SCORE_TIMEOUT = 900
+TRIAL_LIMITS = ["--nproc=512", "--fsize=1073741824"]   # 試す会話の側の上限（C 7495207637 の軽微：処理の数・ファイルの大きさ）
+
+
+class Stop(Exception):
+    pass
+
+
+def weighted(u: dict[str, Any]) -> float:
+    g = lambda k: u.get(k) if isinstance(u.get(k), int) else 0
+    return (g("input_tokens") + 5 * g("output_tokens") + 0.1 * g("cache_read_input_tokens")
+            + 1.25 * g("cache_creation_input_tokens"))
+
+
+class Meter:
+    """stream-json の行から、応答（message.id）ごとに 1 回だけ加重トークンを足す（同じ応答の行は重ねない）。"""
+
+    def __init__(self) -> None:
+        self.seen: dict[str, float] = {}
+
+    def feed(self, line: str) -> None:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            return
+        m = d.get("message") if isinstance(d, dict) else None
+        if not (isinstance(d, dict) and d.get("type") == "assistant" and isinstance(m, dict)):
+            return
+        mid, u = m.get("id"), m.get("usage")
+        if isinstance(mid, str) and isinstance(u, dict):
+            self.seen[mid] = max(self.seen.get(mid, 0.0), weighted(u))   # 同じ応答の後の行は数え直し（大きい方）
+
+    @property
+    def total(self) -> float:
+        return sum(self.seen.values())
+
+
+def uid_of(user: str) -> int:
+    return pwd.getpwnam(user).pw_uid
+
+
+def pids_of(uid: int, proc: str = "/proc") -> list[int]:
+    """その利用者の処理の番号（/proc の status の Uid。名前で探さない）。"""
+    out = []
+    for n in os.listdir(proc):
+        if not n.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc, n, "status"), encoding="utf-8") as f:
+                for ln in f:
+                    if ln.startswith("Uid:") and int(ln.split()[1]) == uid:
+                        out.append(int(n))
+                        break
+        except (OSError, ValueError, IndexError):
+            continue
+    return sorted(out)
+
+
+def home(user: str) -> str:
+    return pwd.getpwnam(user).pw_dir
+
+
+KEEP = {".claude", ".claude.json", ".bashrc", ".profile", ".bash_logout", "runs"}
+KEEP_CLAUDE = {".credentials.json", "settings.json", "CLAUDE.md"}
+
+
+def leftovers(h: str, uid: int, tmp: str = "/tmp", proc: str = "/proc") -> list[str]:
+    """前の本の物（会話の記録・履歴・作業の場所・一時の物・処理）。空なら流してよい。"""
+    bad = [f"ホームの {n}" for n in sorted(os.listdir(h)) if n not in KEEP]
+    c = os.path.join(h, ".claude")
+    if os.path.isdir(c):
+        bad += [f"~/.claude/{n}" for n in sorted(os.listdir(c)) if n not in KEEP_CLAUDE]
+    r = os.path.join(h, "runs")
+    if os.path.isdir(r) and os.listdir(r):
+        bad.append("~/runs の下の本の場所")
+    cj = os.path.join(h, ".claude.json")
+    if os.path.isfile(cj):
+        try:
+            with open(cj, encoding="utf-8") as f:
+                d = json.load(f)
+            if isinstance(d, dict) and d.get("projects"):
+                bad.append("~/.claude.json の projects")
+        except (OSError, ValueError):
+            bad.append("~/.claude.json を読めない")
+    bad += [f"{tmp} の {n}" for n in sorted(os.listdir(tmp)) if os.lstat(os.path.join(tmp, n)).st_uid == uid]
+    ps = pids_of(uid, proc)
+    if ps:
+        bad.append("処理 " + "・".join(map(str, ps)))
+    return bad
+
+
+def settings() -> dict[str, Any]:
+    return {"permissions": {"deny": DENY}, "env": QUIET_ENV, "enableAllProjectMcpServers": False}
+
+
+def claude_argv(model: str) -> list[str]:
+    return ["prlimit", *TRIAL_LIMITS, "--", os.path.join(OPT, "claude"), "-p", "--model", model, "--output-format", "stream-json", "--verbose",
+            "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--allowedTools", ALLOWED_TOOLS]
+
+
+def trial_env(h: str, tmpdir: str) -> dict[str, str]:
+    proxy = f"http://127.0.0.1:{PROXY_PORT}"
+    return {"HOME": h, "USER": TRIAL, "LOGNAME": TRIAL, "PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8",
+            "TMPDIR": tmpdir, "HTTPS_PROXY": proxy, "HTTP_PROXY": proxy, "NO_PROXY": "", **QUIET_ENV}
+
+
+def verify_manifest(task: str, manifest: str) -> list[str]:
+    """資材の SHA-256 を、B の一覧（sha256sum の形）と照らす。照らした名を返す。合わなければ Stop。"""
+    names = []
+    with open(manifest, encoding="utf-8") as f:
+        for ln in f:
+            if not ln.strip():
+                continue
+            want, name = ln.split(None, 1)
+            name = name.strip()
+            rel = name.split("/", 1)[1] if "/" in name else name          # 一覧は <課題>/<名>
+            p = os.path.join(task, rel)
+            if os.path.islink(p) or not os.path.isfile(p):
+                raise Stop(f"資材が無い・リンク（{name}）")
+            with open(p, "rb") as g:
+                if hashlib.sha256(g.read()).hexdigest() != want:
+                    raise Stop(f"資材の SHA-256 が一覧と合わない（{name}）")
+            names.append(rel)
+    if not names:
+        raise Stop("資材の一覧が空")
+    return names
+
+
+def supervise(proc: Any, out_path: str, kind: str, now: Callable[[], float], kill: Callable[[int, int], None],
+              wait: Callable[[float], None]) -> dict[str, Any]:
+    """出力の行を残しながら数え、上限を超えた最初の応答の後で止める。"""
+    t_cap, w_cap = CAPS[kind]
+    m, t0, capped = Meter(), now(), None
+    with open(out_path, "w", encoding="utf-8") as out:
+        for line in proc.stdout:
+            out.write(line)
+            out.flush()
+            m.feed(line)
+            if capped is None and (now() - t0 > t_cap or m.total > w_cap):
+                capped = "time" if now() - t0 > t_cap else "tokens"
+                kill(proc.pid, signal.SIGTERM)
+                for _ in range(30):
+                    if proc.poll() is not None:
+                        break
+                    wait(1)
+                else:
+                    kill(proc.pid, signal.SIGKILL)
+                break
+    rc = proc.wait()
+    return {"exit": rc, "capped": capped, "weighted": m.total, "responses": len(m.seen), "seconds": round(now() - t0, 1)}
+
+
+def sha(path: str) -> str:
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def run(a: argparse.Namespace, x: "Host") -> None:
+    if not NAME.fullmatch(a.name):
+        raise Stop("本の名は r と 8 桁の 16 進（腕の名を含めない）")
+    h, uid = home(TRIAL), uid_of(TRIAL)
+    bad = leftovers(h, uid, x.tmp, x.proc)
+    if bad:
+        raise Stop("前の本の物が在る：" + "；".join(bad))
+    out = os.path.join(BASE, "out", a.name)
+    if os.path.lexists(out):
+        raise Stop(f"その本の名は既に使った（{a.name}）")
+    names = verify_manifest(a.task, a.manifest)
+    place = os.path.join(h, "runs", a.name)
+    work, tmpdir = os.path.join(place, "work"), os.path.join(place, "tmp")
+    for d in (place, work, tmpdir):
+        os.makedirs(d, mode=0o700)
+        os.chown(d, uid, uid)
+    for rel in names:
+        dst = os.path.join(work, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(os.path.join(a.task, rel), dst)
+        os.chown(dst, uid, uid)
+    c = os.path.join(h, ".claude")
+    os.makedirs(c, mode=0o700, exist_ok=True)
+    for n, body in (("settings.json", json.dumps(settings(), ensure_ascii=False, indent=2) + "\n"),):
+        with open(os.path.join(c, n), "w", encoding="utf-8") as f:
+            f.write(body)
+    shutil.copyfile(a.arm, os.path.join(c, "CLAUDE.md"))
+    for n in ("settings.json", "CLAUDE.md"):
+        os.chown(os.path.join(c, n), uid, uid)
+        os.chmod(os.path.join(c, n), 0o600)
+    os.makedirs(out, mode=0o700)
+    with open(os.path.join(work, "task.md"), encoding="utf-8") as f:
+        task_text = f.read()
+    p = x.popen(claude_argv(a.model), cwd=work, env=trial_env(h, tmpdir), user=TRIAL)
+    p.stdin.write(task_text)
+    p.stdin.close()
+    res = supervise(p, os.path.join(out, "stream.jsonl"), a.kind, x.now, x.killpg, x.wait)
+    res.update({"name": a.name, "kind": a.kind, "model": a.model,
+                "settings_sha256": hashlib.sha256(json.dumps(settings(), sort_keys=True).encode()).hexdigest(),
+                "claude": x.version()})
+    with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:   # E に渡す物：腕を示す物を入れない（伏せ）
+        json.dump(res, f, ensure_ascii=False, indent=2)
+    print(json.dumps({k: res[k] for k in ("name", "exit", "capped", "weighted", "responses", "seconds")}, ensure_ascii=False))
+    print(f"== 腕の CLAUDE.md の SHA-256（G の対応表に照らす。E に渡さない）：{sha(a.arm)}")
+
+
+def pack(name: str, x: "Host") -> str:
+    """回収する物：本の出力（stream・result）・作業の場所・会話の記録。"""
+    out, h = os.path.join(BASE, "out", name), home(TRIAL)
+    if not os.path.isdir(out):
+        raise Stop("その本の出力が無い")
+    arc = os.path.join(BASE, "out", f"{name}.tar.gz")
+    with tarfile.open(arc, "w:gz") as t:
+        t.add(out, arcname=f"{name}/out")
+        t.add(os.path.join(h, "runs", name, "work"), arcname=f"{name}/work")
+        proj = os.path.join(h, ".claude", "projects")
+        if os.path.isdir(proj):
+            t.add(proj, arcname=f"{name}/transcripts")
+    return sha(arc)
+
+
+def clean(name: str, want: str, x: "Host", keep_work: bool = False) -> None:
+    arc = os.path.join(BASE, "out", f"{name}.tar.gz")
+    if not os.path.isfile(arc) or sha(arc) != want:
+        raise Stop("回収した物の SHA-256 が合わない・無い：消さない")
+    h, uid = home(TRIAL), uid_of(TRIAL)
+    if pids_of(uid, x.proc):
+        raise Stop("arh-trial の処理が残っている：消さない（番号で確かめる）")
+    if keep_work:                                                 # 採点まで、arh-trial から読めない場所へ
+        dst = os.path.join(BASE, "keep", name, "work")
+        os.makedirs(os.path.dirname(dst), mode=0o700, exist_ok=True)
+        os.chmod(os.path.join(BASE, "keep"), 0o700)
+        shutil.move(os.path.join(h, "runs", name, "work"), dst)
+    shutil.rmtree(os.path.join(h, "runs", name), ignore_errors=True)
+    for n in os.listdir(h):                                       # ホームの、残す物の外（.cache・.local・写しの退避など）
+        if n not in KEEP:
+            p = os.path.join(h, n)
+            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+    c = os.path.join(h, ".claude")
+    for n in os.listdir(c) if os.path.isdir(c) else []:
+        if n not in KEEP_CLAUDE:
+            p = os.path.join(c, n)
+            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+    cj = os.path.join(h, ".claude.json")
+    if os.path.isfile(cj):                                        # projects の鍵だけを消す（中身は出さない）
+        with open(cj, encoding="utf-8") as f:
+            d = json.load(f)
+        d.pop("projects", None)
+        with open(cj, "w", encoding="utf-8") as f:
+            json.dump(d, f)
+    for n in os.listdir(x.tmp):
+        p = os.path.join(x.tmp, n)
+        if os.lstat(p).st_uid == uid:
+            shutil.rmtree(p) if os.path.isdir(p) and not os.path.islink(p) else os.remove(p)
+    shutil.rmtree(os.path.join(BASE, "out", name))
+    os.remove(arc)
+    bad = leftovers(h, uid, x.tmp, x.proc)
+    if bad:
+        raise Stop("消した後も残る：" + "；".join(bad))
+
+
+def score(name: str, tests: str, x: "Host") -> dict[str, Any]:
+    t_uid, s_uid = uid_of(TRIAL), uid_of(SCORE)
+    left = pids_of(t_uid, x.proc)
+    print(f"== 採点の前の arh-trial の処理：{len(left)}（番号で読んだ）")
+    if left:
+        raise Stop("arh-trial の処理が残っている：採点しない")
+    src = os.path.join(BASE, "keep", name, "work")
+    if not os.path.isdir(src):
+        raise Stop("その本の退けた作業の場所が無い（clean --keep-work の後に採点する）")
+    place = os.path.join(BASE, "score", name)
+    if os.path.lexists(place):
+        raise Stop("採点の場所が既に在る（本ごとに新しく作る）")
+    shutil.copytree(src, os.path.join(place, "work"))
+    shutil.copytree(tests, os.path.join(place, "hidden"))
+    for root, dirs, files in os.walk(place):
+        for n in [root] + [os.path.join(root, f) for f in files]:
+            os.chown(n, s_uid, s_uid)
+    os.chmod(place, 0o700)
+    try:
+        argv = (["unshare", "-n", "--", "setpriv", f"--reuid={s_uid}", f"--regid={s_uid}", "--init-groups", "--",
+                 "prlimit", *SCORE_LIMITS, "--", "timeout", str(SCORE_TIMEOUT), "python3", "-I", "hidden/run.py",
+                 "work"])
+        p = x.call(argv, cwd=place)
+        res = {"name": name, "exit": p.returncode, "out": (p.stdout or "")[-4000:]}
+    finally:
+        left = pids_of(s_uid, x.proc)
+        shutil.rmtree(place, ignore_errors=True)
+        shutil.rmtree(os.path.join(BASE, "keep", name), ignore_errors=True)
+    res["score_left"] = left
+    print(json.dumps(res, ensure_ascii=False))
+    if left:
+        raise Stop("採点の後に arh-score の処理が残る：番号 " + "・".join(map(str, left)))
+    return res
+
+
+class Host:
+    """外との境（試験で差し替える）。"""
+    tmp, proc = "/tmp", "/proc"
+
+    def popen(self, argv, cwd, env, user):
+        return subprocess.Popen(argv, cwd=cwd, env=env, user=user, group=user, extra_groups=[], text=True,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                start_new_session=True)
+
+    def call(self, argv, cwd=None):
+        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=SCORE_TIMEOUT + 60)
+
+    def killpg(self, pid, sig):
+        try:
+            os.killpg(pid, sig)                                   # 本の処理の組を番号で（名前で探さない）
+        except ProcessLookupError:
+            pass
+
+    def kill(self, pid, sig):
+        try:
+            os.kill(pid, sig)
+        except ProcessLookupError:
+            pass
+
+    def now(self):
+        return time.monotonic()
+
+    def wait(self, s):
+        time.sleep(s)
+
+    def version(self):
+        p = subprocess.run([os.path.join(OPT, "claude"), "--version"], capture_output=True, text=True, timeout=30)
+        return p.stdout.strip()
+
+
+def setup(x: Host) -> None:
+    for u, sh in ((TRIAL, "/bin/bash"), (SCORE, "/usr/sbin/nologin")):
+        try:
+            pwd.getpwnam(u)
+        except KeyError:
+            x.call(["useradd", "-m", "-s", sh, u]).check_returncode()
+    for u in (TRIAL, SCORE):
+        os.chmod(home(u), 0o700)
+    os.makedirs(BASE, mode=0o700, exist_ok=True)
+    os.chmod(BASE, 0o700)
+    os.makedirs(os.path.join(home(TRIAL), "runs"), mode=0o700, exist_ok=True)
+    os.chown(os.path.join(home(TRIAL), "runs"), uid_of(TRIAL), uid_of(TRIAL))
+    src = os.path.realpath(os.path.expanduser("~/.local/bin/claude"))
+    if not os.path.isfile(src):
+        raise Stop("root の claude が無い（同じ版を写す元）")
+    os.makedirs(OPT, mode=0o755, exist_ok=True)
+    shutil.copyfile(src, os.path.join(OPT, "claude"))
+    os.chmod(os.path.join(OPT, "claude"), 0o755)
+    print(f"== 用意した：{TRIAL}・{SCORE}・{OPT}/claude（{x.version()}）。次は人が {TRIAL} で claude にログインする")
+
+
+def net_rules(on: bool) -> list[list[str]]:
+    """利用者ごとの通信の絞り（owner の照合）。arh-trial は中継（127.0.0.1:PROXY_PORT）だけ、arh-score は全て拒む。"""
+    rules = []
+    for tool in ("iptables", "ip6tables"):
+        rules.append([tool, "-F", "ARH201"] if not on else [tool, "-N", "ARH201"])
+    if not on:
+        return rules + [[t, "-D", "OUTPUT", "-j", "ARH201"] for t in ("iptables", "ip6tables")] + \
+            [[t, "-X", "ARH201"] for t in ("iptables", "ip6tables")]
+    rules += [["iptables", "-A", "ARH201", "-m", "owner", "--uid-owner", TRIAL, "-d", "127.0.0.1", "-p", "tcp",
+               "--dport", str(PROXY_PORT), "-j", "ACCEPT"]]
+    for tool in ("iptables", "ip6tables"):
+        rules += [[tool, "-A", "ARH201", "-m", "owner", "--uid-owner", u, "-j", "REJECT"] for u in (TRIAL, SCORE)]
+        rules.append([tool, "-I", "OUTPUT", "1", "-j", "ARH201"])
+    return rules
+
+
+def proxy_conf() -> str:
+    filt = os.path.join(BASE, "proxy-allow")
+    return "\n".join([f"Port {PROXY_PORT}", "Listen 127.0.0.1", "Timeout 600", "MaxClients 20", "FilterDefaultDeny Yes",
+                      f"Filter \"{filt}\"", "FilterExtended Yes", "ConnectPort 443",
+                      f"PidFile \"{os.path.join(BASE, 'proxy.pid')}\"", ""]), \
+        "\n".join("^" + re.escape(h) + "$" for h in ALLOW) + "\n"
+
+
+def main(argv: list[str] | None = None, x: Host | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="runner.py")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for c in ("setup", "net-on", "net-off", "check", "teardown"):
+        sub.add_parser(c)
+    r = sub.add_parser("run")
+    r.add_argument("name")
+    for k in ("--task", "--manifest", "--arm", "--model"):
+        r.add_argument(k, required=True)
+    r.add_argument("--kind", choices=("S", "L"), required=True)
+    for c in ("pack",):
+        sub.add_parser(c).add_argument("name")
+    cl = sub.add_parser("clean")
+    cl.add_argument("name")
+    cl.add_argument("--sha", required=True)
+    cl.add_argument("--keep-work", action="store_true")
+    sc = sub.add_parser("score")
+    sc.add_argument("name")
+    sc.add_argument("--tests", required=True)
+    a = ap.parse_args(argv)
+    x = x or Host()
+    try:
+        if os.environ.get("CLAUDECODE"):
+            raise Stop("Claude の会話の中では流さない（承認した文の中で、試験用のホストの root でだけ）")
+        if a.cmd == "setup":
+            setup(x)
+        elif a.cmd == "net-on":
+            conf, allow = proxy_conf()
+            with open(os.path.join(BASE, "proxy.conf"), "w", encoding="utf-8") as f:
+                f.write(conf)
+            with open(os.path.join(BASE, "proxy-allow"), "w", encoding="utf-8") as f:
+                f.write(allow)
+            x.call(["tinyproxy", "-c", os.path.join(BASE, "proxy.conf")]).check_returncode()
+            for rule in net_rules(True):
+                x.call(rule).check_returncode()
+            print("== 通信の絞り：arh-trial は中継（" + "・".join(ALLOW) + "）だけ、arh-score は全て拒む")
+        elif a.cmd == "net-off":
+            for rule in net_rules(False):
+                x.call(rule)
+            pidf = os.path.join(BASE, "proxy.pid")
+            if os.path.isfile(pidf):
+                with open(pidf, encoding="utf-8") as f:
+                    x.kill(int(f.read().strip()), signal.SIGTERM)   # 中継を番号で（名前で探さない）
+            print("== 通信の絞りを外した（中継を番号で止めた）")
+        elif a.cmd == "check":
+            bad = leftovers(home(TRIAL), uid_of(TRIAL), x.tmp, x.proc)
+            print("== 前の本の物：" + ("無い" if not bad else "；".join(bad)))
+            return 1 if bad else 0
+        elif a.cmd == "run":
+            run(a, x)
+        elif a.cmd == "pack":
+            print(f"== 回収の物：{BASE}/out/{a.name}.tar.gz SHA-256 {pack(a.name, x)}")
+        elif a.cmd == "clean":
+            clean(a.name, a.sha, x, a.keep_work)
+            print(f"== {a.name} の物を全て消した（前の本の物：無い）")
+        elif a.cmd == "score":
+            score(a.name, a.tests, x)
+        elif a.cmd == "teardown":
+            for u in (TRIAL, SCORE):
+                if pids_of(uid_of(u), x.proc):
+                    raise Stop(f"{u} の処理が残っている：消さない")
+            for rule in net_rules(False):
+                x.call(rule)
+            for u in (TRIAL, SCORE):
+                x.call(["userdel", "-r", u])
+            shutil.rmtree(BASE, ignore_errors=True)
+            shutil.rmtree(OPT, ignore_errors=True)
+            print("== 後始末：利用者・場所・規則を消した")
+        return 0
+    except (Stop, OSError, subprocess.CalledProcessError, KeyError) as e:
+        print(f"=== EXP201 STOP：{e} ===")
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
