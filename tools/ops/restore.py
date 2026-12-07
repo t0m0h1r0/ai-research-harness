@@ -19,17 +19,27 @@
   クローン <作業>/basilisk-cupy と、その venv（requirements/cpu.lock。GPU は v0.1 の外）。
 守り：既に在る物は上書きしない（在れば止まる）。書庫のファイルの中の絶対パス・`..`・リンク・通常でない物は拒む。
   MANIFEST と合わない物が 1 つでもあれば、何も置かずに止まる。git の認証は保全と同じ（gh の認証、この呼び出しだけ）。
+差だけを戻す（v0.5 の T2、#206 の 5 節。既に戻した環境を、後の写しに合わせる）：
+    python3 -I tools/ops/restore.py --update --snapshot <写しの名> [--expect-base <前の写しの名>] [--dry-run] [--work …] [--home …]
+  置き先の名指しの写しの中の物（MANIFEST と照らす）のうち、戻し先と SHA-256 が違う・無い物だけを書く。同じ物は触れない。
+  戻し先の今の物は、書く前に <作業>/restore/before-<日時>/<写しの中の名> へ移す（消さない。記憶の場所に .md でない物を残さない：
+  保全が止まるため）。--expect-base：戻し先の今の物が、その前の写しの MANIFEST と同じ時だけ書く（1 つでも違えば何も書かずに止まる：
+  前の写しの後に、この環境で書き換えられた物を失わない。通しの S6）。許可の設定（claude/settings.json）は書かない（違えば
+  「人が確かめる」と出す）。写しに無く戻し先に在る物は消さない。道具・クローン・venv には触れない。リンク・通常でない戻し先は止まる。
+  全てを確かめてから書く（途中で止まった時は、同じ命令をもう 1 回流すと、書けた物は「同じ」として飛ばす）。
 終了の値：0 = 戻した（--dry-run は確かめが全て通った）、1 = 止まった。
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime as _dt
 import hashlib
 import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -43,6 +53,7 @@ RESEARCH = "https://github.com/t0m0h1r0/basilisk-cupy.git"
 HARNESS = "https://github.com/t0m0h1r0/ai-research-harness.git"
 HARNESS_ROLES = set("cefg")
 HOOKS = ("session_start.py", "no_wait.py")
+NO_UPDATE = ("claude/settings.json",)          # 差の戻しで書かない物（許可の設定）
 
 
 class Stop(Exception):
@@ -76,8 +87,8 @@ def safe_extract(arc: str, dest: str) -> str:
     return tops.pop()
 
 
-def fetch_snapshot(run, tmp: str, archive: str | None) -> str:
-    """写しの場所（MANIFEST.json の在る所）を返す。"""
+def fetch_snapshot(run, tmp: str, archive: str | None, name: str | None = None) -> str:
+    """写しの場所（MANIFEST.json の在る所）を返す。name が在れば、置き先のその名の写し（無ければ止まる）。"""
     if archive:
         top = safe_extract(archive, tmp)
         return os.path.join(tmp, top)
@@ -90,7 +101,69 @@ def fetch_snapshot(run, tmp: str, archive: str | None) -> str:
     snaps = sorted(n for n in os.listdir(os.path.join(clone, "snapshots")) if re.fullmatch(r"\d{8}T\d{6}Z", n))
     if not snaps:
         raise Stop("置き先に写しが無い")
+    if name is not None:
+        if name not in snaps:
+            raise Stop(f"置き先に写し {name} が無い")
+        return os.path.join(clone, "snapshots", name)
     return os.path.join(clone, "snapshots", snaps[-1])
+
+
+def sha_file(path: str) -> str | None:
+    """通常のファイルの SHA-256。無ければ None。リンク・通常でない物は Stop（たどらない・書き換えない）。"""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)   # FIFO で待たない
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Stop(f"戻し先がリンクか読めない（{path}）") from None
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise Stop(f"戻し先が通常のファイルでない（{path}）")
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def manifest(snap: str) -> dict[str, str]:
+    with open(os.path.join(snap, "MANIFEST.json"), encoding="utf-8") as f:
+        return {m["name"]: m["sha256"] for m in json.load(f)["files"]}
+
+
+def update_plan(snap: str, work: str, home: str, base: dict[str, str] | None) -> tuple[list, list, list]:
+    """(書く物 [(元, 先, 名, 在るか)], 同じ物の数の名, 人が確かめる物 [(名, 理由)])。
+    base（--expect-base の写しの MANIFEST）が在れば、戻し先の今の物が base と同じ時だけ書く（違えば Stop：何も書かない）。"""
+    want = manifest(snap)
+    pairs = plan(snap, work, home)                                # MANIFEST と照らす（合わなければ Stop）
+    write, same, human = [], [], []
+    for src, dst in pairs:
+        name = os.path.relpath(src, snap)
+        have = sha_file(dst)
+        if have == want[name]:
+            same.append(name)
+            continue
+        if name in NO_UPDATE:                                     # 許可の設定：道具は書かない（#206 の守る物）
+            human.append((name, "違う（許可の設定。道具は書き換えない：人が確かめる）"))
+            continue
+        if base is not None and have != base.get(name):
+            raise Stop(f"戻し先の今の物が、前の写しと違う（{name}）：その後に書き換えられた。何も書かない")
+        write.append((src, dst, name, have is not None))
+    return write, same, human
+
+
+def apply_update(write: list, work: str, stamp: str) -> str:
+    """書く。在る物は <作業>/restore/before-<日時>/<名> へ移してから（記憶の場所に .md でない物を残さない：保全が止まるため）。"""
+    aside = os.path.join(work, "restore", f"before-{stamp}")
+    for src, dst, name, there in write:
+        if there:
+            keep = os.path.join(aside, name)
+            os.makedirs(os.path.dirname(keep), mode=0o700, exist_ok=True)
+            if os.path.lexists(keep):
+                raise Stop(f"退ける先が既に在る（{keep}）")
+            os.rename(dst, keep)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        claude = f"{os.sep}.claude{os.sep}" in dst
+        fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600 if claude else 0o644)
+        with open(src, "rb") as f, os.fdopen(fd, "wb") as g:
+            g.write(f.read())
+    return aside
 
 
 def plan(snap: str, work: str, home: str) -> list[tuple[str, str]]:
@@ -212,10 +285,15 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     ap.add_argument("--no-clone", action="store_true")
     ap.add_argument("--no-venv", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--update", action="store_true")
+    ap.add_argument("--snapshot")
+    ap.add_argument("--expect-base")
     a = ap.parse_args(argv)
     if not re.fullmatch(r"[a-g]+", a.roles):
         print("=== RESTORE STOP：--roles は a〜g の文字 ===", file=out)
         return 1
+    if a.update or a.snapshot or a.expect_base:
+        return update(a, run, out)
     tmp = tempfile.mkdtemp(prefix="arh-restore-")
     placed = False
     try:
@@ -246,6 +324,42 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             print(f"== 写しは置いた後に止まった。もう一度流す前に、置いた物を退けるか消す：{a.work}/CLAUDE.md・"
                   f"{a.work}/session-*・{a.work}/basilisk-cupy・{a.home}/.claude/settings.json・{a.home}/.claude/projects・"
                   f"{a.opt}/arh-tool・{a.opt}/arh-hooks・{a.opt}/arh-tool-local（中身を確かめてから）", file=out)
+        return 1
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def update(a: argparse.Namespace, run: Callable[..., Any], out) -> int:
+    tmp = tempfile.mkdtemp(prefix="arh-restore-")
+    try:
+        names = [n for n in (a.snapshot, a.expect_base) if n is not None]
+        if not a.update or a.snapshot is None:
+            raise Stop("差の戻しは --update --snapshot <写しの名> の形（--expect-base はその時だけ）")
+        if a.from_archive:
+            raise Stop("差の戻しは置き先の写しから（--from-archive は使わない）")
+        if not all(re.fullmatch(r"\d{8}T\d{6}Z", n) for n in names):
+            raise Stop("写しの名は YYYYMMDDTHHMMSSZ")
+        snap = fetch_snapshot(run, tmp, None, a.snapshot)
+        base = manifest(os.path.join(os.path.dirname(snap), a.expect_base)) if a.expect_base else None
+        write, same, human = update_plan(snap, a.work, a.home, base)
+        print(f"== 写し：{a.snapshot}（MANIFEST と全て一致）。同じ {len(same)}・書く {len(write)}"
+              f"（うち今の物を退ける {sum(1 for w in write if w[3])}）・人が確かめる {len(human)}"
+              + (f"。前の写し {a.expect_base} と、書く先の今の物が全て同じ" if base is not None else ""), file=out)
+        for _, _, name, there in write:
+            print(f"  {'替える' if there else '足す'}：{name}", file=out)
+        for name, why in human:
+            print(f"  {why}：{name}", file=out)
+        if a.dry_run:
+            print("=== RESTORE UPDATE DRY-RUN（何も書いていない） ===", file=out)
+            return 0
+        stamp = _dt.datetime.now(_dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        aside = apply_update(write, a.work, stamp)
+        if any(w[3] for w in write):
+            print(f"== 今の物を退けた：{aside}", file=out)
+        print(f"=== RESTORE UPDATE DONE（書いた {len(write)}） ===", file=out)
+        return 0
+    except (Stop, OSError, ValueError, KeyError) as e:
+        print(f"=== RESTORE STOP：{e} ===", file=out)
         return 1
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
