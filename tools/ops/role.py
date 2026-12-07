@@ -30,6 +30,7 @@
   いた（利用枠の枯渇・処理の終了。印は古い）時は、start が同じ物を、古い印の画面の記録から作る。start は、止めた印を見つけると、
   始めの文に「前回の止まり方と、引き継ぎ・止めた印の場所」を添え、--task が無ければ前回の名指しの仕事を引き継ぐ。起こせたら、
   止めた印を消さずに .used-<日時> に名を替える。1 つの命令（start <x>）で戻れる。
+作業の紙（v0.5）：<作業>/session-<x>/handover/now.md が在れば（リンクでない）、始めの文に「最初に読む」を添える（memo.py）。
 状態（status）：役割ごとに、印・生きているか・窓・作業の場所が合う claude の処理・橋の有無。読むだけ。壊れた印は、その役割の行に
   「読めない」と出して続ける。--queue（v0.2.0-3）：研究と基盤のリポジトリの開いている Issue・PR を 1 回ずつ読み（gh、読むだけ）、
   役割ごとに owner:<x>・needs:<x> の物を並べる。ラベルは今の最優先を表さない事が在る（v0.1 の既知の制約）。
@@ -681,6 +682,9 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
         os.remove(lock_path(work, role))                          # 窓を作る前：取った印を返す
         raise
     text = start_text(role, work, task, trial)
+    memo = os.path.join(place, "handover", "now.md")             # v0.5：役割ごとの作業の紙（#1 G 7489020594・F 7489029389）
+    if os.path.isfile(memo) and not os.path.islink(memo):
+        text += f"作業の紙 {memo} を最初に読んでください（この環境の中。GitHub には書かない）。"
     if prev:
         text += (f"前回のこの役割は {prev.get('stopped')} に止まった（理由：{prev.get('reason')}）。"
                  f"止めた時の事実と最後の画面は {prev.get('handover') or '（作れなかった）'}、その時のキューは "

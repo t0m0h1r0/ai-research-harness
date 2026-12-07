@@ -785,5 +785,22 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
         self.assertIn("書いてよい環境の印を確かめられない", out)
 
 
+    # v0.5 の作業の紙
+    def test_start_adds_the_memo_when_present(self):
+        memo = os.path.join(self.work, "session-a", "handover", "now.md")
+        os.makedirs(os.path.dirname(memo))
+        with open(memo, "w") as f:
+            f.write("# 今の仕事\n")
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.assertIn(f"作業の紙 {memo} を最初に読んでください（この環境の中。GitHub には書かない）。", self.wait_argv("a"))
+        self.assertEqual(self.main("stop", "a")[0], 0)
+        os.remove(os.path.join(self.work, "session-a", "argv.txt"))
+        other = os.path.join(self.root, "other.md")
+        os.rename(memo, other)
+        os.symlink(other, memo)                                                # リンクは添えない
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.assertNotIn("作業の紙", self.wait_argv("a"))
+
+
 if __name__ == "__main__":
     unittest.main()

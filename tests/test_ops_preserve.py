@@ -628,7 +628,8 @@ class PreserveTests(unittest.TestCase):
             "session-a/jobs/cc2_job", "session-a/jobs/cc2_resume", "session-a/jobs/cc2_out.json",
             "session-b/blindtest2", "session-b/usage_scan.py", "session-b/CLAUDE.md.draft",
             "session-c/tmpd/*.py", "session-c/bin", "session-e/keep",
-            "ref/bas-run", "ref/*.log", "next_session_prompt.md", "pr-step4c1-gpu.md"))
+            "ref/bas-run", "ref/*.log", "next_session_prompt.md", "pr-step4c1-gpu.md",
+            "session-*/handover/now.md"))                                       # v0.5 の作業の紙（F 7489029389）
         self.assertEqual(PV.SOURCES_GIT, ("ref/TwoPhaseFlow", "ref/basilisk-C"))
 
     def test_archive_dir_readable_by_others_stops(self):
