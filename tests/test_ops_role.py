@@ -308,6 +308,9 @@ class RoleTests(unittest.TestCase):
                                                           "gh: Not Found (HTTP 404)")
 
         def run(argv, **kw):
+            if argv[0] == "gh" and argv[2:3] == ["repos/t0m0h1r0/ai-research-preserve"]:   # 印の置き先が読めるか
+                self.assertNotIn("-X", argv)
+                return getattr(self, "dest_reply", subprocess.CompletedProcess([], 0, "t0m0h1r0/ai-research-preserve\n", ""))
             if argv[0] == "gh" and "contents/active/writer.json" in argv[-1]:
                 self.assertEqual(argv[:2], ["gh", "api"])
                 self.assertNotIn("-X", argv)                                  # role.py は印を読むだけ
@@ -758,6 +761,13 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
         self.assertIn("別の環境 env-00000000 が書いてよい", out)
         self.assertIn("envmark.py claim だけ", out)
         self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "b.json")))
+        self.mark_reply = subprocess.CompletedProcess([], 1, '{"message":"Not Found","status":"404"}', "")
+        self.dest_reply = subprocess.CompletedProcess([], 1, '{"message":"Not Found","status":"404"}',
+                                                      "gh: Not Found (HTTP 404)")     # C の #184：置き先そのものが 404
+        code, out = self.main("start", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("印の置き先を読めない", out)
+        del self.dest_reply
         self.mark_reply = subprocess.CompletedProcess([], 1, "", "HTTP 502")    # 読めない：起こさない
         code, out = self.main("start", "b")
         self.assertEqual(code, 1)

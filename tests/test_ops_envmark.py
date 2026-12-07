@@ -34,10 +34,14 @@ class EnvmarkTests(unittest.TestCase):
         self.calls = []
         self.put_rc = 0
         self.get_rc = None
+        self.dest_rc = 0
 
     def run_(self, argv, **kw):
         self.calls.append(argv)
         self.assertEqual(argv[:2], ["gh", "api"])
+        if argv[2] == f"repos/{preserve.DEST}" and argv[3:] == ["--jq", ".full_name"]:   # 印の置き先が読めるか
+            return subprocess.CompletedProcess(argv, self.dest_rc, "" if self.dest_rc else preserve.DEST + "\n",
+                                               "gh: Not Found (HTTP 404)" if self.dest_rc else "")
         if argv[2] == f"repos/{preserve.DEST}":                                # 非公開の確かめ
             v = self.vis.pop(0) if len(self.vis) > 1 else self.vis[0]
             return subprocess.CompletedProcess(argv, 0, json.dumps(v), "")
@@ -99,6 +103,14 @@ class EnvmarkTests(unittest.TestCase):
         self.get_rc = None
         self.mark = {"env": "壊れ"}
         self.assertIn("印の中身が壊れている", self.main("status")[1])
+        self.mark = None
+        self.dest_rc = 1                                                       # C の #184：置き先そのものが読めない
+        code, out = self.main("status")
+        self.assertEqual(code, 1)
+        self.assertIn("印の置き先を読めない", out)
+        code, out = self.main("claim", "--from", "none", "--old-stopped")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.puts(), [])
 
     def test_claim_first_and_switch_and_lost_old_env(self):
         code, out = self.main("claim", "--from", "none")

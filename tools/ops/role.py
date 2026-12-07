@@ -559,6 +559,9 @@ def env_name(work: str) -> str | None:
 
 def read_mark(run: Callable[..., Any]) -> tuple[dict[str, Any] | None, str | None]:
     """(印, その版の sha)。印が無ければ (None, None)。読めなければ Stop。"""
+    q = run(["gh", "api", f"repos/{MARK_DEST}", "--jq", ".full_name"], capture_output=True, text=True, timeout=30)
+    if q.returncode != 0:                                         # C の #184：置き先そのものの 404 を「印が無い」と読まない
+        raise Stop(f"印の置き先を読めない（gh の終了 {q.returncode}。無いか、権限が無い）")
     p = run(["gh", "api", f"repos/{MARK_DEST}/contents/{MARK}"], capture_output=True, text=True, timeout=30)
     if p.returncode != 0:
         if '"status":"404"' in (p.stdout or "").replace(" ", ""):   # gh api の実物：本文の JSON に "status":"404"
