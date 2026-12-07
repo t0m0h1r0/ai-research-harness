@@ -65,11 +65,13 @@ class Stop(Exception):
     pass
 
 
-def tty_ask(text: str) -> str:
-    with open("/dev/tty", "r+", encoding="utf-8") as t:
-        t.write(text + "（はい／いいえ）：")
-        t.flush()
-        return t.readline().strip()
+def tty_ask(text: str, path: str = "/dev/tty") -> str:
+    """端末で問う。書きと読みを別に開く（"r+" の 1 つで開くと、端末は seek できず落ちる：E の #216 の Major 1）。"""
+    with open(path, "w", encoding="utf-8") as w:
+        w.write(text + "（はい／いいえ）：")
+        w.flush()
+    with open(path, encoding="utf-8") as r:
+        return r.readline().strip()
 
 
 class Through:
