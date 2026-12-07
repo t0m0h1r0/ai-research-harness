@@ -340,6 +340,11 @@ class EnvmarkTests(unittest.TestCase):
         self.see(402, ["/opt/fake-place/claude/versions/9.9.9", "x"], place)
         self.assertIn("作業の場所が合う claude c", self.main("release", "--snapshot", "20261207T120000Z")[1])
         shutil.rmtree(os.path.join(self.proc, "402"))
+        self.see(403, ["/opt/fake-place/claude/versions/9.9.9", "--print", "x"], self.work)   # 橋の子の形（E の #211）
+        code, out = self.main("release", "--snapshot", "20261207T120000Z")
+        self.assertEqual(code, 1, out)
+        self.assertIn("そのほかの claude の処理（番号 403。橋の子を含む", out)
+        shutil.rmtree(os.path.join(self.proc, "403"))
         self.windows = "role-d 403\n"
         self.assertIn("窓 role-d", self.main("release", "--snapshot", "20261207T120000Z")[1])
         self.windows = ""

@@ -406,7 +406,8 @@ def fill_lock(work: str, role: str, data: dict[str, Any]) -> None:
 
 
 def busy(work: str, tm: Tmux, ps: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
-    """このホストで役割が動いている形（橋・印の生きた役割・窓・作業の場所が合う claude の処理）と、読めない印の役割。"""
+    """このホストで役割が動いている形（橋・印の生きた役割・窓・作業の場所が合う claude の処理・そのほかの全ての claude の処理）と、
+    読めない印の役割。そのほかの claude の処理は作業の場所に依らず数える（橋の子は作業の場所が <作業> そのもの：E の #211）。"""
     br = bridge(ps)
     wins = tm.windows()
     alive_, broken = [], []
@@ -418,10 +419,12 @@ def busy(work: str, tm: Tmux, ps: list[dict[str, Any]]) -> tuple[list[str], list
             continue
         if lk and alive(lk):
             alive_.append(r)
-    here = sorted({os.path.basename(p["cwd"])[len("session-"):] for p in ps
-                   if os.path.dirname(p["cwd"]) == work and os.path.basename(p["cwd"]).startswith("session-")})
+    mine = [p for p in ps if os.path.dirname(p["cwd"]) == work and os.path.basename(p["cwd"]).startswith("session-")]
+    here = sorted({os.path.basename(p["cwd"])[len("session-"):] for p in mine})
+    rest = sorted(p["pid"] for p in ps if p["pid"] not in br and p not in mine)   # E の #211 の Major 1：橋の子（作業の場所＝<作業>）
     found = [f"橋（番号 {'・'.join(map(str, br))}）"] * bool(br) + [f"印の生きた役割 {'・'.join(alive_)}"] * bool(alive_) + \
-        [f"窓 {'・'.join(sorted(wins))}"] * bool(wins) + [f"作業の場所が合う claude {'・'.join(here)}"] * bool(here)
+        [f"窓 {'・'.join(sorted(wins))}"] * bool(wins) + [f"作業の場所が合う claude {'・'.join(here)}"] * bool(here) + \
+        [f"そのほかの claude の処理（番号 {'・'.join(map(str, rest))}。橋の子を含む。作業の場所に依らない）"] * bool(rest)
     return found, broken
 
 
