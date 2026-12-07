@@ -62,9 +62,9 @@ class WaitsTests(unittest.TestCase):
         code, out = self.main("check", "--json", at=at)
         return code, {r["role"]: r for r in json.loads(out)}
 
-    def pr(self, key, state="open", merged=False):
+    def pr(self, key, state="open", merged=False, head="cc2eaf8" + "0" * 33):
         self.issues[key] = {"state": state, "pull_request": {"url": "x"}}
-        self.pulls[key] = {"merged": merged, "state": state, "head": {"sha": "a" * 40}}
+        self.pulls[key] = {"merged": merged, "state": state, "head": {"sha": head}}
 
     def test_set_and_clear_write_local_records(self):
         code, out = self.main("set", "g", "verdict", "ai-research-harness#181", "--note", "C・E の判定待ち")
@@ -95,31 +95,42 @@ class WaitsTests(unittest.TestCase):
             self.assertIn(word, out, args)
         self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-waits", "g.json")))
 
-    def test_verdict_needs_both_after_since(self):
+    def test_verdict_names_the_current_head(self):
+        """その 74 の B：PR の判定は 1 行目が今の head を名指す物だけ。待ち始める前の物も数える（書く前に済んでいた時）。"""
         self.pr("ai-research-harness#181")
         self.main("set", "g", "verdict", "ai-research-harness#181")
         self.comments["ai-research-harness#181"] = [
-            c("E 品質保証", "#181 head `cc2eaf8`：**判定：OK**", "2026-12-07T09:00:00Z"),          # 待ち始める前：数えない
+            c("E 品質保証", "#181 head `1111111`：**判定：OK**", "2026-12-07T10:20:00Z"),          # 古い head：数えない
             c("C 監修", "#181 head `cc2eaf8`：**判定：要修正**", "2026-12-07T10:30:00Z"),
             c("E 品質保証", "判定：OK cc2eaf8", "2026-12-07T10:40:00Z", assoc="NONE")]             # 持ち主でない：数えない
         _, r = self.rows(T0 + dt.timedelta(hours=1))
         self.assertEqual(r["g"]["state"], "待っている")
-        self.assertIn("判定の来た担当：C／待つ担当：C・E（待ち始めた後）", r["g"]["targets"][0])
+        self.assertIn("今の head（cc2eaf8）への判定の来た担当：C／待つ担当：C・E", r["g"]["targets"][0])
         self.assertEqual(r["g"]["hours"], 1.0)
         self.comments["ai-research-harness#181"].append(c("E 品質保証", "#181 head `cc2eaf8`：**判定：OK**",
-                                                          "2026-12-07T10:50:00Z"))
+                                                          "2026-12-07T09:00:00Z"))          # 待ち始める前でも、今の head なら
         _, r = self.rows(T0 + dt.timedelta(hours=1))
         self.assertEqual(r["g"]["state"], "済んでいる（動かす）")              # 要修正でも、待っていた役割が動く番
+
+    def test_verdict_on_an_issue_counts_after_since(self):
+        """Issue（head が無い）への判定は、前のとおり待ち始めた後の物を数える。"""
+        self.issues["basilisk-cupy#145"] = {"state": "open"}
+        self.main("set", "g", "verdict", "basilisk-cupy#145")
+        self.comments["basilisk-cupy#145"] = [c("C 監修", "判定：OK", "2026-12-07T09:00:00Z"),
+                                              c("E 品質保証", "判定：OK", "2026-12-07T10:10:00Z")]
+        _, r = self.rows(T0)
+        self.assertEqual(r["g"]["state"], "待っている")
+        self.assertIn("判定の来た担当：E／待つ担当：C・E（待ち始めた後）", r["g"]["targets"][0])
 
     def test_verdict_by_one_reviewer(self):
         """C の #182 の要修正 2：E の OK が既に有効で、C の取り直しだけを待つ（--by c）。E は待ち始める前・C は後 → 済んでいる。"""
         self.pr("basilisk-cupy#575")
         code, out = self.main("set", "a", "verdict", "basilisk-cupy#575", "--by", "c")
         self.assertIn("C・E の判定（C）", out)
-        self.comments["basilisk-cupy#575"] = [c("E 品質保証", "head `abc1234`：**判定：OK**", "2026-12-07T09:00:00Z")]
+        self.comments["basilisk-cupy#575"] = [c("E 品質保証", "head `1111111`：**判定：OK**", "2026-12-07T09:00:00Z")]
         _, r = self.rows(T0)
         self.assertEqual(r["a"]["state"], "待っている")
-        self.comments["basilisk-cupy#575"].append(c("C 監修", "head `abc1234`：**判定：OK**", "2026-12-07T10:20:00Z"))
+        self.comments["basilisk-cupy#575"].append(c("C 監修", "head `cc2eaf8`：**判定：OK**", "2026-12-07T10:20:00Z"))
         _, r = self.rows(T0)
         self.assertEqual(r["a"]["state"], "済んでいる（動かす）")
         self.main("set", "a", "verdict", "basilisk-cupy#575", "--by", "c,e")        # 既定と同じ：両方
@@ -208,7 +219,7 @@ class WaitsTests(unittest.TestCase):
             c("F 研究執行", "承認します", at, assoc="NONE")]                     # 持ち主でない：数えない
         _, r = self.rows(T0)
         self.assertEqual((r["g"]["state"], r["f"]["state"]), ("待っている", "待っている"))
-        self.comments["ai-research-harness#182"] += [c("C 監修", "c9fca1c 判定：OK", at), c("F 研究執行", "承認します", at)]
+        self.comments["ai-research-harness#182"] += [c("C 監修", "cc2eaf8 判定：OK", at), c("F 研究執行", "承認します", at)]
         _, r = self.rows(T0)
         self.assertEqual((r["g"]["state"], r["f"]["state"]), ("済んでいる（動かす）", "済んでいる（動かす）"))
 
@@ -291,6 +302,32 @@ class WaitsTests(unittest.TestCase):
             json.dump({"kind": "later", "since": "2026-12-07T10:00:00Z", "on": []}, f)  # 知らない種類
         code, r = self.rows(T0)
         self.assertEqual((code, r["b"]["state"]), (1, "記録が壊れている"))
+
+
+    # その 74 の B
+    def test_old_job_mark_is_not_the_end(self):
+        job = os.path.join(self.work, "end.mark")
+        open(job, "w").close()
+        os.utime(job, (T0.timestamp() - 3600, T0.timestamp() - 3600))         # 待ち始めの 1 時間前
+        self.main("set", "e", "job", f"file:{job}")
+        _, r = self.rows(T0)
+        self.assertEqual(r["e"]["state"], "待っている")
+        self.assertIn("終わりの印が待ち始めより古い", r["e"]["targets"][0])
+        os.utime(job, (T0.timestamp() + 60, T0.timestamp() + 60))
+        _, r = self.rows(T0)
+        self.assertEqual(r["e"]["state"], "済んでいる（動かす）")
+
+    def test_notified_time_is_kept(self):
+        self.pr("basilisk-cupy#518")
+        self.pulls["basilisk-cupy#518"]["merged"] = True
+        self.main("set", "c", "merge", "basilisk-cupy#518")
+        code, out = self.main("notified", "c", at=T0 + dt.timedelta(minutes=30))
+        self.assertEqual(code, 0, out)
+        _, r = self.rows(T0 + dt.timedelta(hours=2, minutes=30))
+        self.assertEqual((r["c"]["state"], r["c"]["notified_hours"]), ("済んでいる（動かす）", 2.0))
+        code, out = self.main("check", at=T0 + dt.timedelta(hours=2, minutes=30))
+        self.assertIn("| c | 済んでいる（動かす）（F が知らせてから 2.0 時間） |", out)
+        self.assertIn("記録が無いか壊れている", self.main("notified", "d")[1])
 
 
 if __name__ == "__main__":
