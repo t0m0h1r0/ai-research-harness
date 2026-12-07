@@ -207,6 +207,8 @@ class SwitchTests(unittest.TestCase):
         wt = os.path.join(self.work, "session-f", "wt")                         # git worktree の作業木（.git がファイル）
         os.makedirs(os.path.dirname(wt))
         self.git("worktree", "add", "-q", "-b", "wt-branch", wt, cwd=os.path.join(self.work, "session-g/clean"))
+        self.git("worktree", "add", "-q", "-b", "top-branch", os.path.join(self.work, "topwt"),
+                 cwd=os.path.join(self.work, "session-g/clean"))                 # 作業の場所の直下の作業木
         clean = os.path.join(self.work, "session-g/clean")
         f0 = os.path.join(clean, "session-g_clean.txt")
         os.utime(f0, (T := os.path.getmtime(f0) + 10, T))                       # 中身は同じで時刻だけ新しい：status は index を書き直したがる
@@ -216,12 +218,12 @@ class SwitchTests(unittest.TestCase):
         state, text = r["5 成果の取りこぼし（手の変更・push していない commit）"][:2]
         self.assertEqual(state, "まだ")
         self.assertEqual(text, "session-c/ahead：push していない 1；session-e/noup：手の変更 1・上流なし；"
-                               "session-f/wt：上流なし；session-g/dirty：手の変更 1 |")
+                               "session-f/wt：上流なし；session-g/dirty：手の変更 1；topwt：上流なし |")
         self.assertEqual((os.stat(idx).st_mtime_ns, open(idx, "rb").read()), before)   # C の #198：ほかのクローンの index を書き換えない
         for k in ("6 役割の待ちに載っていない計算（包みを通さずに流した物）が無い", "7 役割の外の後ろの処理が無い",
                   "8 最新の写しで、予備の側の復元の空流しが通る"):
             self.assertEqual(r[k][0], "人が確かめる")
-        for place in ("session-f/wt", "session-g/dirty", "session-c/ahead", "session-e/noup", "basilisk-cupy", "session-g/clean"):
+        for place in ("topwt", "session-f/wt", "session-g/dirty", "session-c/ahead", "session-e/noup", "basilisk-cupy", "session-g/clean"):
             shutil.rmtree(os.path.join(self.work, place))
         self.git("clone", "-q", bare, os.path.join(self.work, "session-a", "x"))
         code, r, _ = self.rows()
