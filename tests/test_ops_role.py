@@ -311,6 +311,8 @@ class RoleTests(unittest.TestCase):
             if argv[0] == "gh" and argv[2:3] == ["repos/t0m0h1r0/ai-research-preserve"]:   # 印の置き先が読めるか
                 self.assertNotIn("-X", argv)
                 return getattr(self, "dest_reply", subprocess.CompletedProcess([], 0, "t0m0h1r0/ai-research-preserve\n", ""))
+            if argv[0] == "gh" and "commits?path=active/writer.json" in argv[-1]:   # 印の履歴（既定は無い）
+                return subprocess.CompletedProcess([], 0, "[]", "")
             if argv[0] == "gh" and "contents/active/writer.json" in argv[-1]:
                 self.assertEqual(argv[:2], ["gh", "api"])
                 self.assertNotIn("-X", argv)                                  # role.py は印を読むだけ

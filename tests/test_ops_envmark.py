@@ -35,6 +35,8 @@ class EnvmarkTests(unittest.TestCase):
         self.put_rc = 0
         self.get_rc = None
         self.dest_rc = 0
+        self.history = []          # gh api repos/R/commits?path=… の実物の形（コミットの配列。sha を見る）
+        self.last = None
 
     def run_(self, argv, **kw):
         self.calls.append(argv)
@@ -54,6 +56,11 @@ class EnvmarkTests(unittest.TestCase):
             self.mark = json.loads(base64.b64decode(f["content"]))
             self.sha = "s" + str(len(self.calls))
             return subprocess.CompletedProcess(argv, 0, "{}", "")
+        if "commits?path=active/writer.json" in argv[2]:                       # 印の履歴（新しい順）
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.history), "")
+        if "?ref=" in argv[2]:                                                 # 消える前の最後の印
+            body = base64.b64encode(json.dumps(self.last).encode()).decode()
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"content": body, "sha": "old"}), "")
         self.assertEqual(argv[2], f"repos/{preserve.DEST}/contents/active/writer.json")
         if self.get_rc:
             return subprocess.CompletedProcess(argv, self.get_rc, "", "HTTP 502")
@@ -124,6 +131,33 @@ class EnvmarkTests(unittest.TestCase):
         with self.assertRaises(role.Stop) as cm:                               # start も起こさない
             role.start(self.work, "g", None, True, "/bin/true", tm, [], io.StringIO(), lambda: NOW, self.run_)
         self.assertIn("この環境は名なし", str(cm.exception))
+
+    def test_vanished_mark_is_not_none(self):
+        """その 74 の A：運用を始めた後に印が消えた時は「印が無い」と読まない。start も status も止まり、戻すのは --from vanished だけ。"""
+        self.main("init")
+        me = self.name()
+        self.history = [{"sha": "d" * 40}, {"sha": "w" * 40}]                   # 消した書き込み・その前の書き込み
+        self.last = {"env": "env-0000abcd", "gen": 7, "since": "2026-12-07T09:00:00Z"}
+        code, out = self.main("status")
+        self.assertEqual(code, 1)
+        self.assertIn("印が消えた（前は在った。最後は env-0000abcd（世代 7））", out)
+        os.makedirs(os.path.join(self.work, "session-g"))
+        tm = role.Tmux(lambda *a, **k: subprocess.CompletedProcess([], 1, "", ""), "/nonexistent/sock")
+        with self.assertRaises(role.Stop) as cm:
+            role.start(self.work, "g", None, True, "/bin/true", tm, [], io.StringIO(), lambda: NOW, self.run_)
+        self.assertIn("印が消えた", str(cm.exception))
+        code, out = self.main("claim", "--from", "none", "--old-stopped")       # 初めての形では戻せない
+        self.assertEqual(code, 1)
+        self.assertIn("印は vanished（--from none と合わない）", out)
+        self.assertEqual(self.puts(), [])
+        code, out = self.main("claim", "--from", "vanished", "--old-stopped")
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.mark["env"], self.mark["gen"]), (me, 8))          # 世代は消える前の続き
+        self.assertIn("前の環境を止めた事は、人の申告（--old-stopped）で確かめた。技術の強制ではない", out)
+        self.history = [{"sha": "d" * 40}]                                     # 最後の中身が読めない形
+        self.mark = None
+        code, out = self.main("status")
+        self.assertIn("最後の中身は読めない", out)
 
     def test_claim_first_and_switch_and_lost_old_env(self):
         code, out = self.main("claim", "--from", "none")

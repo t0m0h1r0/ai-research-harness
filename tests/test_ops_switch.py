@@ -45,6 +45,8 @@ class SwitchTests(unittest.TestCase):
             if self.snap_rc:
                 return subprocess.CompletedProcess(argv, 1, NF, "")
             return subprocess.CompletedProcess(argv, 0, json.dumps([{"name": n, "type": "dir"} for n in self.snaps]), "")
+        if "commits?path=" in argv[2]:                                        # 印の履歴（既定は無い）
+            return subprocess.CompletedProcess(argv, 0, "[]", "")
         if argv[2] == f"repos/{role.MARK_DEST}":
             return subprocess.CompletedProcess(argv, 0, role.MARK_DEST + "\n", "")
         if self.mark is None:

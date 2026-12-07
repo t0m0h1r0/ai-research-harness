@@ -3,7 +3,7 @@
 
     python3 -I tools/ops/envmark.py init
     python3 -I tools/ops/envmark.py status
-    python3 -I tools/ops/envmark.py claim --from <前の環境の名 | none> --old-stopped [--note <短い文>]
+    python3 -I tools/ops/envmark.py claim --from <前の環境の名 | none | vanished> --old-stopped [--note <短い文>]
 
 環境の名：作業の場所の `.arh-env`（0600、`env-` と 8 桁の 16 進）。init が 1 回だけ作る（在れば作らない）。識別なので公開の場所に書かない。
 印：保全と同じ非公開の置き先（preserve.DEST）の `active/writer.json`＝{環境の名・いつから・短い文}。印は `active/` の下だけに置き、
@@ -71,19 +71,23 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         me = env_name(work)
         if me is None:
             raise Stop("この環境の名が無い（先に init）")
-        if not (a.frm == "none" or NAME.fullmatch(a.frm)):
-            raise Stop("--from は前の環境の名（env-…）か none")
+        if not (a.frm in ("none", "vanished") or NAME.fullmatch(a.frm)):
+            raise Stop("--from は前の環境の名（env-…）か none（初めて）か vanished（消えた印を戻す）")
         if not a.old_stopped:
             raise Stop("--old-stopped が要る（前の環境の役割を止め・定期の起動を無効にした事を、人が確かめてから）")
         if len(a.note) > 100:
             raise Stop("--note は 100 字まで")
         visibility(run)                                           # 書く前：置き先が非公開か
-        mark, sha = read_mark(run)
-        have = mark["env"] if mark else "none"
+        try:
+            mark, sha = read_mark(run)
+            have = mark["env"] if mark else "none"
+        except role.Vanished as v:                                # その 74 の A：消えた印は --from vanished でだけ戻す
+            mark, sha, have = v.last, None, "vanished"
+            print(f"== {v}", file=out)
         if have == me:
             print(f"== この環境 {me} が既に書いてよい（替えない）", file=out)
             return 0
-        if have != a.frm:
+        if have != a.frm:                                         # 取り合いに負けた時も、取り直さずに止まる（その 74 の A）
             raise Stop(f"印は {have}（--from {a.frm} と合わない）。status で今の印を確かめる")
         gen = (mark.get("gen") if mark and isinstance(mark.get("gen"), int) else 0) + 1
         body = json.dumps({"env": me, "gen": gen, "since": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "note": a.note},
@@ -97,6 +101,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         if p.returncode != 0:
             raise Stop(f"印を書けない（gh の終了 {p.returncode}。その間に印が替わったか、権限）")
         print(f"== 印を替えた：{a.frm} → {me}（世代 {gen}）", file=out)
+        print("== 前の環境を止めた事は、人の申告（--old-stopped）で確かめた。技術の強制ではない（既知の制約）", file=out)
         return 0
     except (Stop, role.Stop) as e:
         print(f"=== ENVMARK STOP：{e} ===", file=out)
