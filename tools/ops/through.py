@@ -13,8 +13,8 @@
 research（S2・S6・S7）：
   1 準備を待つ：#1 に F の「通しの準備」の 1 行目が在るまで待つ（印の文は、書き手が OWNER・MEMBER・COLLABORATOR の物だけ数える）。
   2 人の確かめ 3 つ（端末で 1 回だけ。いいえなら何も変えずに止まる）。
-  3 取りこぼし（switch.py の段 5）が 0 である事。橋（claude rc）を番号と起動の時刻を照らして止め（SIGTERM。止まらなければ止まる）、
-    このホストで役割が動いていない事を読む。
+  3 取りこぼし（switch.py の段 5）が 0 である事。橋（claude rc）を番号と起動の時刻を照らして止め（SIGTERM）、橋の子を含む
+    このホストの全ての claude の処理が消えるまで待つ（60 秒。消えなければ止まる。SIGKILL はしない）。
   4 最後の保全（preserve.py）→ 5 印を手放す（envmark.py release --snapshot）。
   6 予備の側が手放すまで待つ → 7 予備の写しから差を戻す（restore.py --update --expect-base <4 の写し>。空流しの後）。
   8 印を取る（envmark.py claim --from <予備の名> --old-stopped：根拠は 2 の人の確かめと、予備が書いた手放しの機械の読み）。
@@ -54,6 +54,7 @@ READY = "【F 研究執行】v0.5 通しの準備：済み"
 DONE = "【B 総監督】v0.5 通しの確かめ：終わり"
 POLL = 60
 CAP = 4 * 3600
+FAILS = 60                     # 待ちの読みが続けて失敗した時に止まる回数（60 秒ごとで 1 時間）
 SNAP_LINE = re.compile(r"=== PRESERVE (?:DONE：snapshots/|SAME：最新の写し snapshots/)(\d{8}T\d{6}Z)")
 QUESTIONS = ("待ちの記録に載っていない計算（包みを通さずに流した物）が無いか、確かめましたか",
              "claude.ai の会話の一覧に、ほかに動いている会話が無いか、確かめましたか",
@@ -146,14 +147,19 @@ class Through:
         return out
 
     def until(self, what: str, cond: Callable[[], bool], cap_at: _dt.datetime | None = None) -> bool:
-        """cond が真になるまで POLL 秒ごとに読む。cap_at を過ぎたら偽。読めない時は次の回に読み直す（止めない）。"""
-        n = 0
+        """cond が真になるまで POLL 秒ごとに読む。cap_at を過ぎたら偽。読めない時は次の回に読み直す（止めない。続けて
+        FAILS 回読めない時だけ止まる：E の #211 の Major 3）。"""
+        n, bad = 0, 0
         while True:
             try:
                 if cond():
                     return True
-            except role.Stop as e:
-                self.say(f"== 読めない（{e}）：次の回に読み直す")
+                bad = 0
+            except (role.Stop, Stop) as e:
+                bad += 1
+                self.say(f"== 読めない（{e}）：次の回に読み直す（続けて {bad} 回）")
+                if bad >= FAILS:
+                    raise Stop(f"続けて {FAILS} 回読めない：{what}") from None
             if cap_at is not None and self.now() >= cap_at:
                 return False
             if n % 10 == 0:
@@ -233,15 +239,14 @@ def research(t: Through, form: str) -> None:
                 raise Stop(f"橋の番号 {pid} の起動の時刻を読めない・替わった：止めない")
             t.kill(pid, signal.SIGTERM)
             t.say(f"== 橋を止めた（番号 {pid}、SIGTERM）")
-        for _ in range(60):
-            if not [p for p in role.bridge(role.procs(t.proc)) if p in seen]:
+        for _ in range(60):                                       # 橋と、その子（作業の場所が <作業> の claude）が消えるまで
+            b = t.busy()
+            if not b:
                 break
             t.wait(1)
         else:
-            raise Stop("橋が 60 秒で止まらない：番号で確かめる（SIGKILL はしない）。戻すなら橋を起こし直す")
-        b = t.busy()
-        if b:
-            raise Stop("このホストで役割が動いている（" + "・".join(b) + "）：戻すなら橋を起こし直す")
+            raise Stop("橋か claude の処理が 60 秒で止まらない（" + "・".join(b) + "）：番号で確かめる（SIGKILL はしない）。"
+                       "戻すなら橋を起こし直す")
         left, bad, _ = switch.unsaved(t.work, t.run)
         if left or bad:
             raise Stop("橋を止めた後に取りこぼしが在る：戻すなら橋を起こし直して、役割に push させる。" + "；".join(left))

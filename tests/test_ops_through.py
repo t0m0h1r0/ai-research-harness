@@ -57,6 +57,7 @@ class World(unittest.TestCase):
         self.opened = []
         self.on_wait = []             # 待つたびに呼ぶ（相手の側の動きを真似る）
         self.restore_saw = []
+        self.children = {}            # 橋の番号 → 子の番号（kill_ で一緒に消す）
 
     # 偽の run
     def run_(self, argv, **kw):
@@ -105,7 +106,8 @@ class World(unittest.TestCase):
 
     def kill_(self, pid, sig):
         self.killed.append((pid, sig))
-        shutil.rmtree(os.path.join(self.proc, str(pid)))
+        for p in [pid] + self.children.get(pid, []):                         # 橋が止まると子も消える形
+            shutil.rmtree(os.path.join(self.proc, str(p)))
 
     def see(self, pid, argv, cwd, st="100"):
         d = os.path.join(self.proc, str(pid))
@@ -228,6 +230,45 @@ class ResearchTests(World):
         self.assertEqual(code, 1, out)
         self.assertIn("起動の時刻を読めない・替わった", out)
         self.assertEqual(self.killed, [])
+
+    def test_bridge_children_must_go_too(self):
+        """E の #211 の Major 1：橋の子（作業の場所が <作業>）が残れば進まない。子が橋と一緒に消えれば進む。"""
+        self.comments = [TH.READY]
+        self.see(501, ["claude", "rc"], self.work)
+        self.see(502, ["/opt/fake-place/claude/versions/9.9.9", "--print", "x"], self.work)
+        code, out = self.main("research", "--form", "beta")                    # 子が残る
+        self.assertEqual(code, 1, out)
+        self.assertIn("そのほかの claude の処理（番号 502", out)
+        self.assertEqual(self.tools, [])                                          # 保全も手放しもしない
+        shutil.rmtree(os.path.join(self.work, ".arh-through"))
+        self.see(511, ["claude", "rc"], self.work)
+        self.children = {511: [502]}
+        self.on_wait = [lambda: None, lambda: None] + [  # 予備の側
+            lambda: setattr(self, "mark", {"env": OTHER, "gen": 4, "since": "z"}),
+            lambda: setattr(self, "mark", {"env": OTHER, "gen": 4, "since": "z",
+                                           "released": {"at": "w", "snapshot": THEIRS, "note": ""}})]
+        code, out = self.main("research", "--form", "alpha")
+        self.assertEqual(code, 0, out)
+
+    def test_one_failed_read_does_not_break_the_wait(self):
+        """E の #211 の Major 3：gh の一時の失敗で待ちを止めない。続けて 60 回で止まる。"""
+        real = self.run_
+        fails = [1]
+        def run(argv, **kw):
+            if "--paginate" in argv and fails and fails.pop():
+                return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
+            return real(argv, **kw)
+        self.run_ = run
+        self.comments = [TH.READY]
+        self.answers = ["いいえ"]                                                 # 準備の後の問いで止める（待ちは通った）
+        code, out = self.main("research", "--form", "beta")
+        self.assertIn("読めない（#1 のコメントを読めない（gh の終了 1））：次の回に読み直す（続けて 1 回）", out)
+        self.assertIn("人の確かめが「はい」でない", out)
+        shutil.rmtree(os.path.join(self.work, ".arh-through"))
+        self.run_ = lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "HTTP 502") if "--paginate" in argv else real(argv, **kw)
+        code, out = self.main("research", "--form", "beta")
+        self.assertEqual(code, 1)
+        self.assertIn("続けて 60 回読めない", out)
 
     def test_bridge_that_does_not_stop(self):
         self.comments = [TH.READY]
