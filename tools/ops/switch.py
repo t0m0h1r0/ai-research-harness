@@ -69,7 +69,8 @@ def check(work: str, run: Callable[..., Any], tm: role.Tmux, ps: list[dict[str, 
                      f"{found}。前の環境の側（{side_text}）は、前のホストで switch.py check を流して確かめる"))
     else:
         where = {"this": "このホスト＝印の指す環境", "none": "印が無い：どちらの側か読めない"}.get(side, "印を読めない：どちらの側か読めない")
-        rows.append(("1・2 このホストの役割を閉じた", "済み" if not busy and not broken else "まだ", f"{found}（{where}）"))
+        ok = "済み" if side == "this" else "このホストに無い（どちらの側か読めない）"   # C の #194 の軽微：語そのものに出す
+        rows.append(("1・2 このホストの役割を閉じた", ok if not busy and not broken else "まだ", f"{found}（{where}）"))
     rows.append(("1 定期の起動（F・B）を無効にした", "人が確かめる", "claude.ai の側"))
     rows.append(("2 claude.ai の会話の一覧に動いている会話が無い", "人が確かめる", "このホストの外の会話は読めない"))
     try:
