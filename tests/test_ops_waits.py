@@ -262,5 +262,35 @@ class WaitsTests(unittest.TestCase):
         self.assertEqual(r["a"]["state"], "記録なし（キューを読めない）")
 
 
+    # v0.3.0 の受け渡しの 1 行と、#182 の E の軽微
+    def test_lines_for_f(self):
+        self.pr("basilisk-cupy#518", merged=True)
+        self.pr("ai-research-harness#182")
+        self.main("set", "c", "merge", "basilisk-cupy#518")
+        self.main("set", "g", "verdict", "ai-research-harness#182")
+        self.queue["t0m0h1r0/ai-research-harness"] = [{"number": 1, "title": "x", "labels": [{"name": "owner:a"}]}]
+        code, out = self.main("check", "--lines")
+        self.assertEqual(code, 0)
+        lines = out.splitlines()
+        self.assertIn("c\tGitHub のキューを確認：basilisk-cupy#518（待っていたマージが済んだ。waits.py clear c の後に続きを）", lines)
+        self.assertIn("d\t（キューが空：B が先の仕事を足す）", lines)
+        self.assertIn("b\t（キューが空：F が先の仕事を足す）", lines)
+        self.assertFalse([x for x in lines if x.startswith(("g\t", "a\t"))])      # 待っている・キューあり は出さない
+        with self.assertRaises(SystemExit):                                       # 2 つの出し方は同時に選べない
+            self.main("check", "--lines", "--json")
+
+    def test_user_with_open_target_and_unknown_kind(self):
+        self.pr("ai-research-harness#1")
+        self.main("set", "a", "user", "ai-research-harness#1")
+        _, r = self.rows(T0)
+        self.assertEqual(r["a"]["state"], "機械では読めない")                         # 相手が開いている人の答え
+        self.assertEqual(r["a"]["targets"], ["ai-research-harness#1：人の答え（機械では読めない）"])
+        d = os.path.join(self.work, ".arh-waits")
+        with open(os.path.join(d, "b.json"), "w") as f:
+            json.dump({"kind": "later", "since": "2026-12-07T10:00:00Z", "on": []}, f)  # 知らない種類
+        code, r = self.rows(T0)
+        self.assertEqual((code, r["b"]["state"]), (1, "記録が壊れている"))
+
+
 if __name__ == "__main__":
     unittest.main()
