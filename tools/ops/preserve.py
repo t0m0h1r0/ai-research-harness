@@ -64,6 +64,8 @@ EXTRA = (
     "session-e/keep",
     # 共通の場所（B 7454844491）：参考の計算の場所とログ、役割を分ける前の始めの文 2 つ
     "ref/bas-run", "ref/*.log", "next_session_prompt.md", "pr-step4c1-gpu.md",
+    # v0.5 の作業の紙（G 7489020594・F 7489029389）：役割ごとの短い紙。文だけ・門を通る
+    "session-*/handover/now.md",
 )
 SOURCES_GIT = ("ref/TwoPhaseFlow", "ref/basilisk-C")      # 取り直せる参考の実装：出所だけ（B 7454844491）
 SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules"}
