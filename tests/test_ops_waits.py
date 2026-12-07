@@ -222,12 +222,15 @@ class WaitsTests(unittest.TestCase):
         os.remove(d)
         os.makedirs(d, mode=0o700)
         target = os.path.join(self.work, "target.txt")
-        open(target, "w").close()
+        valid = json.dumps({"role": "g", "kind": "empty", "on": [], "since": "2026-12-07T09:00:00Z", "note": ""})
+        with open(target, "w") as f:
+            f.write(valid)                                                     # 正しい形の記録をリンクの先に置く
         os.symlink(target, os.path.join(d, "g.json"))
         code, out = self.main("set", "g", "user")
         self.assertEqual(code, 1)
         self.assertIn("g.json に書けない", out)
-        self.assertEqual(os.path.getsize(target), 0)                            # リンクの先に書かない
+        with open(target) as f:
+            self.assertEqual(f.read(), valid)                                   # リンクの先に書かない
         code, r = self.rows(T0)
         self.assertEqual((code, r["g"]["state"]), (1, "記録が壊れている"))
 
