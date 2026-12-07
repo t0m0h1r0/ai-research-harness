@@ -196,6 +196,13 @@ class SwitchTests(unittest.TestCase):
                 self.git("push", "-q", "origin", "HEAD:main", cwd=d)
                 self.git("fetch", "-q", cwd=d)
                 self.git("branch", "-q", "--set-upstream-to=origin/main", cwd=d)
+        dd = os.path.join(self.work, "session-g/dirty")                         # 今の枝でない枝の push していない commit
+        self.git("checkout", "-q", "-b", "side", "--track", "origin/main", cwd=dd)
+        with open(os.path.join(dd, "side.txt"), "w") as f:
+            f.write("s\n")
+        self.git(*g, "add", "-A", cwd=dd)
+        self.git(*g, "commit", "-qm", "side", cwd=dd)
+        self.git("checkout", "-q", "main", cwd=dd)
         with open(os.path.join(self.work, "session-g/dirty/session-g_dirty.txt"), "w") as f:
             f.write("変えた\n")
         d = os.path.join(self.work, "session-c/ahead")
@@ -213,13 +220,19 @@ class SwitchTests(unittest.TestCase):
         f0 = os.path.join(clean, "session-g_clean.txt")
         os.utime(f0, (T := os.path.getmtime(f0) + 10, T))                       # 中身は同じで時刻だけ新しい：status は index を書き直したがる
         idx = os.path.join(clean, ".git", "index")
-        before = (os.stat(idx).st_mtime_ns, open(idx, "rb").read())
+        with open(idx, "rb") as f:
+            before = (os.stat(idx).st_mtime_ns, f.read())
         code, r, _ = self.rows()
         state, text = r["5 成果の取りこぼし（手の変更・push していない commit）"][:2]
         self.assertEqual(state, "まだ")
-        self.assertEqual(text, "session-c/ahead：push していない 1；session-e/noup：手の変更 1・上流なし；"
-                               "session-f/wt：上流なし；session-g/dirty：手の変更 1；topwt：上流なし |")
-        self.assertEqual((os.stat(idx).st_mtime_ns, open(idx, "rb").read()), before)   # C の #198：ほかのクローンの index を書き換えない
+        self.assertTrue(text.startswith("session-c/ahead：push していない枝 1（main）；"
+                                        "session-e/noup：手の変更の在る作業木 1（session-e/noup）・上流なしの枝 1（local-only）；"
+                                        "session-g/clean：上流なしの枝 2（top-branch・wt-branch）；"
+                                        "session-g/dirty：手の変更の在る作業木 1（session-g/dirty）・push していない枝 1（side）"),
+                        text)
+        self.assertIn("（見た範囲：リポジトリ 5 個・作業木 7 個（作業の場所の外の作業木を含む）・全ての枝） |", text)
+        with open(idx, "rb") as f:
+            self.assertEqual((os.stat(idx).st_mtime_ns, f.read()), before)   # C の #198：ほかのクローンの index を書き換えない
         for k in ("6 役割の待ちに載っていない計算（包みを通さずに流した物）が無い", "7 役割の外の後ろの処理が無い",
                   "8 最新の写しで、予備の側の復元の空流しが通る"):
             self.assertEqual(r[k][0], "人が確かめる")
@@ -227,7 +240,8 @@ class SwitchTests(unittest.TestCase):
             shutil.rmtree(os.path.join(self.work, place))
         self.git("clone", "-q", bare, os.path.join(self.work, "session-a", "x"))
         code, r, _ = self.rows()
-        self.assertEqual(r["5 成果の取りこぼし（手の変更・push していない commit）"][:2], ["済み", "クローン 1 個、全て 0 |"])
+        self.assertEqual(r["5 成果の取りこぼし（手の変更・push していない commit）"][:2],
+                         ["済み", "リポジトリ 1 個・作業木 1 個（作業の場所の外の作業木を含む）・全ての枝、全て 0 |"])
         self.git_fail = True
         code, r, _ = self.rows()
         self.assertEqual((code, r["5 成果の取りこぼし（手の変更・push していない commit）"][0]), (1, "読めない"))

@@ -10,10 +10,10 @@
   3 最新の保全 … 非公開の置き先の最新の写しの日時と、その後の経過（読むだけ）
   4 印 … envmark の status と同じ読み（この環境が書いてよいか・別の環境か・世代）
   v0.5 の前の確かめ（B 7488418223 の 2。読むだけで足せる物だけ）：
-  5 成果の取りこぼし … 作業の場所の下の各クローン（<作業>/<名>・<作業>/session-<x>/<名> の git の場所。git worktree の作業木を
-        含む）の「手の変更」の数と
-        「push していない commit」の数（上流の無い枝は「上流なし」）。全て 0 なら「済み」。git は --no-optional-locks で読む
-        （index を書き直さない・ロックを取らない：ほかの役割のクローンを書き換えない）
+  5 成果の取りこぼし … 作業の場所の下のクローン（<作業>/<名>・<作業>/session-<x>/<名>）から見つけた各リポジトリの、全ての
+        作業木（git worktree list。作業の場所の外の物も）の手の変更と、全ての枝の「push していない」「上流なし」
+        （for-each-ref の upstream:track）。全て 0 なら「済み」。行に見た範囲（リポジトリ・作業木の数）を書く。git は
+        --no-optional-locks で読む（index を書き直さない・ロックを取らない：ほかの役割のクローンを書き換えない）
   6・7・8 … 役割の待ちに載っていない計算・役割の外の後ろの処理・その写しで予備の側の復元の空流しが通る事は「人が確かめる」
 終了の値：0（読めない段が在れば 1）。
 """
@@ -57,26 +57,56 @@ def clones(work: str) -> list[str]:
     return out
 
 
-def unsaved(work: str, run: Callable[..., Any]) -> tuple[list[str], bool]:
-    """各クローンの手の変更・push していない commit（読むだけ）。(取りこぼしの行、読めない物が在ったか)。"""
-    lines, bad = [], False
+def _git(run: Callable[..., Any], *args: str) -> Any:
+    # C・E の #198：status は既定で .git/index を書き直し index.lock を取る（ほかの役割のクローンを書き換えない）
+    return run(["git", "--no-optional-locks", *args], capture_output=True, text=True, timeout=60)
+
+
+def unsaved(work: str, run: Callable[..., Any]) -> tuple[list[str], bool, str]:
+    """各リポジトリの取りこぼし（読むだけ）：全ての作業木（git worktree。作業の場所の外の物も）の手の変更と、全ての枝の
+    「push していない」「上流なし」。(取りこぼしの行、読めない物が在ったか、数えた範囲の文)。"""
+    lines, bad, n_repo, n_wt = [], False, 0, 0
+    seen: set[str] = set()
     for c in clones(work):
-        name = os.path.relpath(c, work)
-        # C の #198：status は既定で .git/index を書き直し index.lock を取る（ほかの役割のクローンを書き換えない）
-        st = run(["git", "--no-optional-locks", "-C", c, "status", "--porcelain"], capture_output=True, text=True, timeout=60)
-        up = run(["git", "--no-optional-locks", "-C", c, "rev-list", "--count", "@{u}..HEAD"],
-                 capture_output=True, text=True, timeout=60)
-        if st.returncode != 0:
-            lines.append(f"{name}：読めない")
+        wl = _git(run, "-C", c, "worktree", "list", "--porcelain")
+        if wl.returncode != 0:
+            lines.append(f"{os.path.relpath(c, work)}：読めない")
             bad = True
             continue
-        dirty = len([x for x in st.stdout.splitlines() if x.strip()])
-        ahead = up.stdout.strip() if up.returncode == 0 and up.stdout.strip().isdigit() else None
-        parts = ([f"手の変更 {dirty}"] if dirty else []) + \
-            ([f"push していない {ahead}"] if ahead not in (None, "0") else []) + (["上流なし"] if ahead is None else [])
+        trees = [ln[len("worktree "):] for ln in wl.stdout.splitlines() if ln.startswith("worktree ")]
+        top = os.path.realpath(trees[0]) if trees else os.path.realpath(c)
+        if top in seen:                                           # 同じリポジトリ（作業木から見つけた物）は 1 回
+            continue
+        seen.add(top)
+        n_repo += 1
+        name = os.path.relpath(trees[0], work) if trees and trees[0].startswith(work) else os.path.relpath(c, work)
+        dirty = []
+        for tdir in trees:
+            n_wt += 1
+            st = _git(run, "-C", tdir, "status", "--porcelain")
+            if st.returncode != 0:
+                dirty.append(f"{os.path.basename(tdir)}（読めない）")
+                bad = True
+            elif any(x.strip() for x in st.stdout.splitlines()):
+                dirty.append(os.path.relpath(tdir, work) if tdir.startswith(work) else tdir)
+        br = _git(run, "-C", c, "for-each-ref", "--format=%(refname:short)\t%(upstream)\t%(upstream:track)", "refs/heads")
+        if br.returncode != 0:
+            lines.append(f"{name}：枝を読めない")
+            bad = True
+            continue
+        ahead, noup = [], []
+        for ln in br.stdout.splitlines():
+            b, up, track = (ln.split("\t") + ["", ""])[:3]
+            if not up:
+                noup.append(b)
+            elif "ahead" in track:
+                ahead.append(b)
+        parts = ([f"手の変更の在る作業木 {len(dirty)}（{'・'.join(dirty[:5])}{' ほか' if len(dirty) > 5 else ''}）"] if dirty else []) + \
+            ([f"push していない枝 {len(ahead)}（{'・'.join(ahead[:5])}{' ほか' if len(ahead) > 5 else ''}）"] if ahead else []) + \
+            ([f"上流なしの枝 {len(noup)}（{'・'.join(noup[:5])}{' ほか' if len(noup) > 5 else ''}）"] if noup else [])
         if parts:
             lines.append(f"{name}：{'・'.join(parts)}")
-    return lines, bad
+    return lines, bad, f"リポジトリ {n_repo} 個・作業木 {n_wt} 個（作業の場所の外の作業木を含む）・全ての枝"
 
 
 def check(work: str, run: Callable[..., Any], tm: role.Tmux, ps: list[dict[str, Any]],
@@ -131,9 +161,9 @@ def check(work: str, run: Callable[..., Any], tm: role.Tmux, ps: list[dict[str, 
         unread = True
     else:
         rows.append(("4 書いてよい環境の印", {"this": "この環境", "other": "別の環境", "none": "印が無い"}[side], side_text))
-    left, bad = unsaved(work, run)
+    left, bad, span = unsaved(work, run)
     rows.append(("5 成果の取りこぼし（手の変更・push していない commit）", "読めない" if bad else "まだ" if left else "済み",
-                 "；".join(left) or f"クローン {len(clones(work))} 個、全て 0"))
+                 ("；".join(left) + f"（見た範囲：{span}）") if left else f"{span}、全て 0"))
     unread = unread or bad
     rows.append(("6 役割の待ちに載っていない計算（包みを通さずに流した物）が無い", "人が確かめる", "待ちの記録と終わりの印に無い物は読めない"))
     rows.append(("7 役割の外の後ろの処理が無い", "人が確かめる", "このホストの処理の一覧で"))
