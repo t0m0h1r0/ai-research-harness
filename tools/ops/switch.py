@@ -66,8 +66,11 @@ def check(work: str, run: Callable[..., Any], tm: role.Tmux, ps: list[dict[str, 
         m = SNAP.fullmatch(snap)
         at = _dt.datetime.strptime(m.group(1) + m.group(2), "%Y%m%d%H%M%S").replace(tzinfo=_dt.timezone.utc)
         hours = (now - at).total_seconds() / 3600
-        rows.append(("3 最新の保全", "済み" if hours < 24 else "まだ",
-                     f"snapshots/{snap}（{hours:.1f} 時間前。24 時間を超えたら取り直す）"))
+        if hours < 0:                                             # C の #187：未来の日時の名を「新しい」と読まない
+            rows.append(("3 最新の保全", "まだ", f"snapshots/{snap} の日時が今より先（時計か名を確かめる）"))
+        else:
+            rows.append(("3 最新の保全", "済み" if hours < 24 else "まだ",
+                         f"snapshots/{snap}（{hours:.1f} 時間前。24 時間を超えたら取り直す）"))
     except (role.Stop, ValueError, OSError) as e:
         rows.append(("3 最新の保全", "読めない", str(e)))
         unread = True

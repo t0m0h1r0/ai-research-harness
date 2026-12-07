@@ -102,6 +102,12 @@ class SwitchTests(unittest.TestCase):
         code, r, _ = self.rows()
         self.assertEqual((code, r["3 最新の保全"][0]), (1, "読めない"))
 
+    def test_future_snapshot_is_not_fresh(self):
+        self.snaps = ["20261208T000000Z"]                                     # 今（12-07 14:00）より先
+        code, r, _ = self.rows()
+        self.assertEqual(r["3 最新の保全"][0], "まだ")
+        self.assertIn("今より先", r["3 最新の保全"][1])
+
     def test_other_env_mark(self):
         self.mark = {"env": "env-0000abcd", "gen": 5, "since": "2026-12-07T09:00:00Z"}
         code, r, _ = self.rows()
