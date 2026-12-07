@@ -1,0 +1,162 @@
+"""tools/ops/waits.py（v0.3.0：待ちの理由の記録と止まりの検出）の試験。gh は偽（鍵の名は gh api の実物の出力から：
+issues の state・pull_request、pulls の merged、comments の body・created_at・updated_at・author_association）。"""
+import datetime as dt
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "tools", "ops"))
+spec = importlib.util.spec_from_file_location("waits", os.path.join(HERE, "..", "tools", "ops", "waits.py"))
+WT = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(WT)
+T0 = dt.datetime(2026, 12, 7, 10, 0, 0, tzinfo=dt.timezone.utc)
+
+
+def c(who, body, at, assoc="OWNER"):
+    return {"body": f"【{who}】{body}", "created_at": at, "updated_at": at, "author_association": assoc}
+
+
+class WaitsTests(unittest.TestCase):
+    def setUp(self):
+        self.work = tempfile.mkdtemp(prefix="arh-waits-test-")
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.issues = {}     # "repo#n" -> issue dict
+        self.pulls = {}
+        self.comments = {}
+        self.queue = {"t0m0h1r0/basilisk-cupy": [], "t0m0h1r0/ai-research-harness": []}
+        self.fail_gh = False
+
+    def run_(self, argv, **kw):
+        self.assertEqual(argv[:2], ["gh", "api"])                             # 読むだけ
+        self.assertNotIn("-X", argv)
+        path = argv[-1]
+        if self.fail_gh:
+            return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
+        if "/issues?state=open" in path:
+            repo = path.split("/issues")[0][len("repos/"):]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.queue[repo]), "")
+        parts = path.split("?")[0].split("/")                                 # repos/o/r/issues/n[/comments] or pulls/n
+        key = f"{parts[2]}#{parts[4]}"
+        data = (self.comments.get(key, []) if parts[-1] == "comments" else
+                self.pulls[key] if parts[3] == "pulls" else self.issues[key])
+        return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
+
+    def main(self, *args, at=T0):
+        out = io.StringIO()
+        code = WT.main(["--work", self.work, *args], run=self.run_, out=out, now=lambda: at)
+        return code, out.getvalue()
+
+    def rows(self, at):
+        code, out = self.main("check", "--json", at=at)
+        return code, {r["role"]: r for r in json.loads(out)}
+
+    def pr(self, key, state="open", merged=False):
+        self.issues[key] = {"state": state, "pull_request": {"url": "x"}}
+        self.pulls[key] = {"merged": merged, "state": state, "head": {"sha": "a" * 40}}
+
+    def test_set_and_clear_write_local_records(self):
+        code, out = self.main("set", "g", "verdict", "ai-research-harness#181", "--note", "C・E の判定待ち")
+        self.assertEqual(code, 0, out)
+        d = os.path.join(self.work, ".arh-waits")
+        self.assertEqual(os.stat(d).st_mode & 0o777, 0o700)
+        self.assertEqual(os.stat(os.path.join(d, "g.json")).st_mode & 0o777, 0o600)
+        with open(os.path.join(d, "g.json")) as f:
+            self.assertEqual(json.load(f), {"role": "g", "kind": "verdict", "on": ["ai-research-harness#181"],
+                                            "since": "2026-12-07T10:00:00Z", "note": "C・E の判定待ち"})
+        self.assertEqual(self.main("clear", "g")[0], 0)
+        self.assertFalse(os.path.exists(os.path.join(d, "g.json")))
+        with open(os.path.join(d, "g.log")) as f:
+            self.assertEqual(len(f.readlines()), 2)                               # 履歴は足すだけ
+
+    def test_set_refuses_bad_input(self):
+        for args, word in ((["set", "h", "merge", "basilisk-cupy#1"], "a〜g"),
+                           (["set", "g", "wait", "basilisk-cupy#1"], "種類は"),
+                           (["set", "g", "merge", "other-repo#1"], "相手は"),
+                           (["set", "g", "merge", "file:/x"], "相手は"),
+                           (["set", "g", "verdict"], "相手が要る"),
+                           (["set", "g", "user", "--note", "x" * 201], "200 字")):
+            code, out = self.main(*args)
+            self.assertEqual(code, 1, args)
+            self.assertIn(word, out, args)
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-waits", "g.json")))
+
+    def test_verdict_needs_both_after_since(self):
+        self.pr("ai-research-harness#181")
+        self.main("set", "g", "verdict", "ai-research-harness#181")
+        self.comments["ai-research-harness#181"] = [
+            c("E 品質保証", "#181 head `cc2eaf8`：**判定：OK**", "2026-12-07T09:00:00Z"),          # 待ち始める前：数えない
+            c("C 監修", "#181 head `cc2eaf8`：**判定：要修正**", "2026-12-07T10:30:00Z"),
+            c("E 品質保証", "判定：OK cc2eaf8", "2026-12-07T10:40:00Z", assoc="NONE")]             # 持ち主でない：数えない
+        _, r = self.rows(T0 + dt.timedelta(hours=1))
+        self.assertEqual(r["g"]["state"], "待っている")
+        self.assertIn("判定の来た担当：C（待ち始めた後）", r["g"]["targets"][0])
+        self.assertEqual(r["g"]["hours"], 1.0)
+        self.comments["ai-research-harness#181"].append(c("E 品質保証", "#181 head `cc2eaf8`：**判定：OK**",
+                                                          "2026-12-07T10:50:00Z"))
+        _, r = self.rows(T0 + dt.timedelta(hours=1))
+        self.assertEqual(r["g"]["state"], "済んでいる（動かす）")              # 要修正でも、待っていた役割が動く番
+
+    def test_approval_merge_closed_user_job_empty(self):
+        self.pr("ai-research-harness#181")
+        self.pr("basilisk-cupy#518")
+        self.issues["basilisk-cupy#20"] = {"state": "closed"}
+        job = os.path.join(self.work, "end.mark")
+        self.main("set", "f", "approval", "ai-research-harness#181")
+        self.main("set", "c", "merge", "basilisk-cupy#518")
+        self.main("set", "a", "user", "basilisk-cupy#20")
+        self.main("set", "d", "user", "ai-research-harness#181")
+        self.main("set", "e", "job", f"file:{job}")
+        self.main("set", "b", "empty")
+        _, r = self.rows(T0)
+        self.assertEqual({k: r[k]["state"] for k in "abcdef"},
+                         {"a": "済んでいる（動かす）", "b": "待っている", "c": "待っている", "d": "機械では読めない",
+                          "e": "待っている", "f": "待っている"})
+        self.comments["ai-research-harness#181"] = [c("F 研究執行", "#181 を承認します", "2026-12-07T10:10:00Z")]
+        self.pulls["basilisk-cupy#518"]["merged"] = True
+        open(job, "w").close()
+        self.queue["t0m0h1r0/basilisk-cupy"] = [{"number": 9, "title": "x", "labels": [{"name": "owner:b"}]}]
+        _, r = self.rows(T0)
+        self.assertEqual({k: r[k]["state"] for k in "bcef"}, {k: "済んでいる（動かす）" for k in "bcef"})
+
+    def test_no_record_with_and_without_queue(self):
+        self.queue["t0m0h1r0/ai-research-harness"] = [
+            {"number": 1, "title": "x", "labels": [{"name": "owner:g"}]},
+            {"number": 2, "title": "y", "labels": [{"name": "needs:c"}], "pull_request": {}}]
+        code, r = self.rows(T0)
+        self.assertEqual(code, 0)
+        self.assertEqual((r["g"]["state"], r["g"]["queue"]), ("記録なし・キューあり", 1))
+        self.assertEqual(r["c"]["state"], "記録なし・キューあり")
+        self.assertEqual(r["a"]["state"], "記録なし・キューが空")
+
+    def test_unreadable_is_reported(self):
+        d = os.path.join(self.work, ".arh-waits")
+        os.makedirs(d, mode=0o700)
+        with open(os.path.join(d, "a.json"), "w") as f:
+            f.write("{壊れ")
+        code, r = self.rows(T0)
+        self.assertEqual(code, 1)
+        self.assertEqual(r["a"]["state"], "記録が壊れている")
+        self.main("set", "g", "merge", "basilisk-cupy#518")
+        self.fail_gh = True
+        code, r = self.rows(T0)
+        self.assertEqual(code, 1)
+        self.assertEqual(r["g"]["state"], "読めない（GitHub か相手の形）")
+        self.assertIn("basilisk-cupy#518：読めない（Stop）", r["g"]["targets"][0])
+        self.assertIsNone(r["g"]["queue"])
+
+    def test_table_output(self):
+        code, out = self.main("check")
+        self.assertEqual(code, 0)
+        self.assertIn("| 役割 | 状態 | 種類 | 相手 | 待ち（時間） | キュー |", out)
+        self.assertEqual(len([x for x in out.splitlines() if x.startswith("| ")]), 9)
+
+
+if __name__ == "__main__":
+    unittest.main()
