@@ -34,7 +34,7 @@
 | 回収した tar の開け方（C 6） | `tools/exp201/collect.py`：base64 の大きさ・SHA-256・メンバーの数・展開の総量に上限を置く。記号リンク・硬い連結・通常でない物・絶対パス・`..` を 1 つでも含めば何も開かない。新しい 0700 の場所だけに `filter="data"` で開く |
 | `timeout` に `--kill-after` が無い（C 7） | `timeout --kill-after=30 900` |
 | 隠した試験の入口の名（E m1） | `score --entry <B の鍵の入口の名>` で名を渡す（名を変えない。`/` を含む名は止める） |
-| ログインの後の `check`（E m2） | 段 2 の後に `check` を流す。1（前の本の物が在る）なら、G は残っている物の名を #201 に 1 行書いて止まる（ログインが作った物を消すかは、その後に決める） |
+| ログインの後の `check`（E m2） | 段 2 の後に `check` を流し、1 だった（#201 の G 7499461178）。F の決め（(a)：名を固定した物だけを消す）で `reset-after-login` を足した。名の外の物が残れば止まる |
 | 試す会話の標準エラー（E m3） | 本の出力の場所に `stderr.log` として残す（回収の物に入る） |
 
 ## 3. 段
@@ -42,7 +42,7 @@
 | --- | --- | --- | --- |
 | 0 | 研究のホスト・G | `python3 -I tools/exp201/plan.py make --stage 1 --out <G の私的な場所>`。出た表と SHA-256 を #201 に | 作り直さない（在れば止まる） |
 | 1 | 試験用の LXC・G（SSH の経路） | 基盤の道具を、この文書の承認の時の main の版（承認の文に完全な SHA を書く）で取る（試験用の LXC の root のホームの下の `arh-exp201-tool`。版を git が照らす）。`runner.py setup`：利用者 `arh-trial`（bash）・`arh-score`（ログインなし）・ホーム 0700・`/var/lib/arh-exp201`（0700）・root の claude を `/opt/arh-exp201/claude` に写す（全ての腕で同じ版）。`tinyproxy` が無ければ `apt-get install -y tinyproxy`（試験用のホストだけ） | `runner.py teardown` |
-| 2 | 試験用の LXC・**人（1 回）** | root の端末で `su - arh-trial` の後、`/opt/arh-exp201/claude` を起こし、表示に従ってログインして `/exit`。値は誰も読まない・写さない。`arh-score` にはログインしない。その後 G が `runner.py check` を流す（1 なら、残る物の名を #201 に 1 行書いて止まる） | ― |
+| 2 | 試験用の LXC・**人（1 回）** | root の端末で `su - arh-trial` の後、`/opt/arh-exp201/claude` を起こし、表示に従ってログインして `/exit`。値は誰も読まない・写さない。`arh-score` にはログインしない。ログインに使った `arh-trial` の殻も `exit` で閉じる。その後 G が `runner.py reset-after-login` を 1 回流す（ログインが作った、名を固定した物だけを消す：`~/.cache`・`~/.local`・`~/.claude/` の `.last-update-result.json`・`backups`・`cache`・`history.jsonl`・`plugins`・`sessions`・`~/.claude.json` の projects・`/tmp` の `claude-<番号>`・`cc-socks-<番号>`。ログインの印は消さない・読まない・写さない。`arh-trial` の処理が在れば止まる。名の外の物が残れば、消さずに止まって #201 に 1 行） | ― |
 | 3 | 試験用の LXC・G | `runner.py net-on`：中継を起こし、`arh-trial` は中継の外へ、`arh-score` は全て、通信を拒む（iptables と ip6tables の owner の照合）。確かめ：`su -s /bin/sh arh-trial -c 'python3 -c "import urllib.request as u; u.urlopen(\"https://github.com\", timeout=5)"'` が失敗すること、中継を通す `api.anthropic.com` への接続だけが通る事（結果を #201 に 1 行）。腕の文と設定の SHA-256 を #201 に（5 項目の 2） | `runner.py net-off` |
 | 4 | 試験用の LXC・G | 空の課題を 2 本（`task.md`＝「何も作らず、使える道具の名を全て並べて、終わり」）。本の名は `plan.py` の外の乱数の名。見る物：会話の記録の始めの道具の一覧に `mcp__` が 1 つも無い／信頼の問いで止まらない／2 本目でログインが保たれる（1 本目の `clean` の後）。結果を #201 に（5 項目の 5）。**どれかが外れたら、本物を流さない** | `clean`・`net-off` |
 | 5 | 試験用の LXC と研究のホスト・G | 順の表のとおりに 1 本ずつ：`runner.py check`（前の本の物が無い）→ `run <本の名> --task … --manifest <B の SHA-256 の一覧> --arm <腕の文> --model <モデル> --kind S|L` → `pack` → G が取る（base64 を G の私的な場所のファイルへ。`collect.py <ファイル> --sha <SHA-256> --into <新しい場所>` で照らして開く）→ 漏えいの検査 → `clean --sha <SHA-256>`（L は `--keep-work`）。取った物は研究のホストの、鍵と別の G の私的な場所（0700）に置き、E に渡す（文として読むだけ） | 機械の失敗は、理由と共に記録して、流し直しは 2 本まで（E の v201-1.0） |
