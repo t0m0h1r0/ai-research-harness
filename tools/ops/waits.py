@@ -37,7 +37,7 @@ from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from role import ROLES, queue_rows  # noqa: E402
-from verdict import REVIEWERS, TRUSTED, word  # noqa: E402
+from verdict import HEX, REVIEWERS, TRUSTED, first_line, word  # noqa: E402
 
 KINDS = {"verdict": "C・E の判定", "approval": "F の承認", "merge": "マージ", "job": "計算の終わり", "user": "ユーザー",
          "empty": "キューが空"}
@@ -102,24 +102,40 @@ def gh(run: Callable[..., Any], path: str) -> Any:
 def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str = "ce") -> tuple[bool | None, str]:
     """1 つの相手が済んだか（True・False・None＝機械では読めない）と、その理由。"""
     if t.startswith("file:"):
-        return (os.path.exists(t[5:]), "終わりの印が在る" if os.path.exists(t[5:]) else "終わりの印がまだ無い")
+        if not os.path.exists(t[5:]):
+            return False, "終わりの印がまだ無い"
+        at = _dt.datetime.fromtimestamp(os.path.getmtime(t[5:]), _dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if at < since:                                          # その 74 の B：待ち始めより古い終わりの印は、今の計算の物と読まない
+            return False, f"終わりの印が待ち始めより古い（{at}）"
+        return True, "終わりの印が在る"
     m = TARGET.fullmatch(t)
     if not m:
         raise Stop(f"相手の形が読めない（{t}）")
     repo, n = f"{OWNER}/{m.group(1)}", m.group(2)
     it = gh(run, f"repos/{repo}/issues/{n}")
+    head = ""
     if "pull_request" in it:
         pr = gh(run, f"repos/{repo}/pulls/{n}")
         if pr.get("merged"):
             return True, "マージ済み"
+        head = ((pr.get("head") or {}).get("sha") or "").lower()
     if it.get("state") == "closed":
         return True, "閉じた"
     if kind == "merge":
         return False, "まだ開いている"
     if kind == "user":
         return None, "人の答え（機械では読めない）"
-    cs = [c for c in gh(run, f"repos/{repo}/issues/{n}/comments?per_page=100")
-          if c.get("author_association") in TRUSTED and c.get("created_at", "") >= since]
+    every = [c for c in gh(run, f"repos/{repo}/issues/{n}/comments?per_page=100") if c.get("author_association") in TRUSTED]
+    cs = [c for c in every if c.get("created_at", "") >= since]
+    if kind == "verdict" and head:
+        # その 74 の B：PR の判定は、1 行目が今の head を名指す物だけを数える（待ち始める前の物も：書く前に済んでいた時）
+        def names_head(c: dict) -> bool:
+            return any(head.startswith(x) for x in HEX.findall(first_line(c.get("body") or "").lower()))
+        want = [w for w in ("C", "E") if w.lower() in by]
+        got = [w for w in want if any((c.get("body") or "").lstrip().startswith(REVIEWERS[w])
+                                      and word(c.get("body") or "") is not None and names_head(c) for c in every)]
+        return len(got) == len(want), (f"{'・'.join(want)} の今の head（{head[:7]}）への判定が来た" if len(got) == len(want) else
+                                       f"今の head（{head[:7]}）への判定の来た担当：{'・'.join(got) or 'なし'}／待つ担当：{'・'.join(want)}")
     if kind == "verdict":
         want = [w for w in ("C", "E") if w.lower() in by]
         got = [w for w in want if any((c.get("body") or "").lstrip().startswith(REVIEWERS[w])
@@ -156,6 +172,12 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[d
                 age = None
             row.update(kind=rec["kind"], on=rec.get("on", []), since=since, hours=None if age is None else round(age, 1),
                        note=rec.get("note"))
+            if isinstance(rec.get("notified"), str):             # その 74 の B：F が知らせた後も記録が消えない
+                try:
+                    row["notified_hours"] = round((now - _dt.datetime.fromisoformat(
+                        rec["notified"].replace("Z", "+00:00"))).total_seconds() / 3600, 1)
+                except ValueError:
+                    pass
             if rec["kind"] == "empty":
                 done = [(q not in (None, 0), "キューに物が来た" if q else "キューは空のまま")]
             else:
@@ -194,6 +216,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     s1.add_argument("--by", default="c,e", help="verdict で待つ担当（c・e・c,e）")
     s2 = sub.add_parser("clear")
     s2.add_argument("role")
+    s4 = sub.add_parser("notified", help="F が知らせた時刻を、その役割の記録に足す（check が知らせてからの時間を出す）")
+    s4.add_argument("role")
     s3 = sub.add_parser("check")
     g3 = s3.add_mutually_exclusive_group()
     g3.add_argument("--json", action="store_true")
@@ -201,7 +225,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     a = ap.parse_args(argv)
     work = os.path.abspath(a.work)
     try:
-        if a.cmd in ("set", "clear") and (len(a.role) != 1 or a.role not in ROLES):
+        if a.cmd in ("set", "clear", "notified") and (len(a.role) != 1 or a.role not in ROLES):
             raise Stop("役割は a〜g の 1 文字")
         stamp = now().strftime("%Y-%m-%dT%H:%M:%SZ")
         if a.cmd == "set":
@@ -227,6 +251,17 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             print(f"== 待ちを記録した：{a.role}・{KINDS[a.kind]}{'（' + '・'.join(by.upper()) + '）' if a.kind == 'verdict' else ''}・"
                   f"{' '.join(a.on) or '―'}（{stamp} から）", file=out)
             return 0
+        if a.cmd == "notified":
+            rec = read(work, a.role)
+            if rec is None or rec.get("broken"):
+                raise Stop(f"役割 {a.role} の待ちの記録が無いか壊れている（知らせた時刻を足せない）")
+            rec["notified"] = stamp
+            d = place(work)
+            write(os.path.join(d, f"{a.role}.json"), json.dumps(rec, ensure_ascii=False) + "\n")
+            write(os.path.join(d, f"{a.role}.log"),
+                  json.dumps({"role": a.role, "notified": stamp}, ensure_ascii=False) + "\n", append=True)
+            print(f"== 知らせた時刻を記録した：{a.role}（{stamp}）", file=out)
+            return 0
         if a.cmd == "clear":
             d = place(work)
             p = os.path.join(d, f"{a.role}.json")
@@ -251,7 +286,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             print("| 役割 | 状態 | 種類 | 相手 | 待ち（時間） | キュー |", file=out)
             print("| --- | --- | --- | --- | --- | --- |", file=out)
             for r in rows:
-                print(f"| {r['role']} | {r['state']} | {KINDS.get(r.get('kind'), '―')} | "
+                note = f"（F が知らせてから {r['notified_hours']} 時間）" if "notified_hours" in r else ""
+                print(f"| {r['role']} | {r['state']}{note} | {KINDS.get(r.get('kind'), '―')} | "
                       f"{'；'.join(r.get('targets', [])) or '―'} | {r.get('hours', '―')} | "
                       f"{'読めない' if r['queue'] is None else r['queue']} |", file=out)
         return 1 if unread else 0
