@@ -376,12 +376,14 @@ class WaitsTests(unittest.TestCase):
         self.main("set", "g", "user", at=T0 + dt.timedelta(hours=1))            # 開いたまま
         code, out = self.main("stats", at=T0 + dt.timedelta(hours=3))
         self.assertEqual(code, 0)
-        self.assertIn("| c | 1 | 1.2 | 1・1.1 | 1・0.7 | ― |", out)
-        self.assertIn("| g | 1 | 0.0 | 0・― | 0・― | 2.0 時間 |", out)
-        self.assertIn("| a | 0 | 0.0 | 0・― | 0・― | ― |", out)
+        # t1 10:05（マージ）・t2 10:10（初めて見た）・t3 10:30（知らせ）・t4 11:11（記録を消した）
+        self.assertIn("| c | 1 | 1.2 | 1・0.1・未計測 0 | 1・1.0・未計測 0 | 1・0.7・未計測 0 | ― |", out)
+        self.assertIn("| g | 1 | 0.0 | 0・―・未計測 0 | 0・―・未計測 0 | 0・―・未計測 0 | 2.0 時間 |", out)
+        self.assertIn("| a | 0 | 0.0 | 0・―・未計測 0 | 0・―・未計測 0 | 0・―・未計測 0 | ― |", out)
+        self.assertIn("研究の仕事へ戻ったか（t5）は見ていない（未計測）", out)
         code, out = self.main("stats", "--hours", "1", at=T0 + dt.timedelta(hours=3))   # 窓の外の待ちは数えない
         self.assertIn("| c | 0 | 0.0 |", out)
-        self.assertIn("| g | 0 | 0.0 | 0・― | 0・― | 2.0 時間 |", out)
+        self.assertIn("| g | 0 | 0.0 | 0・―・未計測 0 | 0・―・未計測 0 | 0・―・未計測 0 | 2.0 時間 |", out)
 
     def test_check_without_record_writes_nothing(self):
         self.pr("basilisk-cupy#518", merged=True)
@@ -410,14 +412,16 @@ class WaitsTests(unittest.TestCase):
         s = lambda h, m=0: (T0 + dt.timedelta(hours=h, minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.log("c",
                  {"role": "c", "kind": "merge", "on": ["basilisk-cupy#1"], "since": s(0), "note": ""},
-                 {"role": "c", "done_seen": s(0, 30), "done_seen_for": s(0), "done_at": s(0, 20)},
-                 {"role": "c", "clear": s(1, 20)},                               # 済んでから 1.0
+                 {"role": "c", "done_seen": s(0, 20), "done_seen_for": s(0), "done_at": s(0, 10)},
+                 {"role": "c", "clear": s(1, 20)},                               # t1→t2 0.17、t2→t4 1.0
                  {"role": "c", "kind": "merge", "on": ["basilisk-cupy#2"], "since": s(2), "note": ""},
                  {"role": "c", "done_seen": s(3), "done_seen_for": s(2), "done_at": None},          # 済んだ時刻が読めない
                  {"role": "c", "done_seen": s(4), "done_seen_for": s(0), "done_at": s(0, 50)},       # 前の待ちの物：付かない
                  {"role": "c", "clear": s(6)})                                    # F が見てから 3.0
         code, out = self.main("stats", at=T0 + dt.timedelta(hours=7))
-        self.assertIn("| c | 2 | 5.3 | 2・2.0 | 0・― | ― |", out)              # 平均 (1.0 + 3.0) / 2
+        # t1→t2：1 件（0.17）・未計測 1（2 件目は済んだ時刻が読めない：F が見た時刻で埋めない）
+        # t2→t4：平均 (1.0 + 3.0) / 2。t3→t4：知らせが無い 2 件は未計測
+        self.assertIn("| c | 2 | 5.3 | 1・0.2・未計測 1 | 2・2.0・未計測 0 | 0・―・未計測 2 | ― |", out)
 
     def test_default_window_is_72_hours(self):
         s = lambda h: (T0 - dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")
