@@ -303,8 +303,15 @@ class RoleTests(unittest.TestCase):
 
     def qrun(self, fail=None):
         self.gh_timeouts = []
+        if not hasattr(self, "mark_reply"):                                   # gh api の実物の 404 の形（v0.3.1 の印が無い）
+            self.mark_reply = subprocess.CompletedProcess([], 1, '{"message":"Not Found","status":"404"}',
+                                                          "gh: Not Found (HTTP 404)")
 
         def run(argv, **kw):
+            if argv[0] == "gh" and "contents/active/writer.json" in argv[-1]:
+                self.assertEqual(argv[:2], ["gh", "api"])
+                self.assertNotIn("-X", argv)                                  # role.py は印を読むだけ
+                return self.mark_reply
             if argv[0] == "gh":
                 self.gh_timeouts.append(kw.get("timeout"))
                 self.assertEqual(argv[:3], ["gh", "api", "--paginate"])              # 読むだけ
@@ -723,6 +730,38 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
         self.assertEqual(code, 0, out)
         self.assertIn("前回の止めた印の名を替えられない（OSError）。役割は起きている", out)
         self.assertIsNotNone(RL.start_time(self.lock("a")["pid"]))
+
+
+    # v0.3.1：「いま書いてよい環境」の印
+    def test_start_with_mark_none_this_other(self):
+        code, out = self.main("start", "a")                                   # 印が無い：注意だけで起こす
+        self.assertEqual(code, 0, out)
+        self.assertIn("注意：書いてよい環境の印が無い", out)
+        self.wait_argv("a")
+        self.assertEqual(self.main("stop", "a")[0], 0)
+        os.remove(os.path.join(self.work, "session-a", "argv.txt"))
+        with open(os.path.join(self.work, ".arh-env"), "w") as f:
+            f.write("env-1234abcd\n")
+        import base64
+        def reply(env):
+            body = base64.b64encode(json.dumps({"env": env, "since": "2026-12-07T10:00:00Z"}).encode()).decode()
+            return subprocess.CompletedProcess([], 0, json.dumps({"content": body, "sha": "s1"}), "")
+        self.mark_reply = reply("env-1234abcd")                               # この環境
+        code, out = self.main("start", "a")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("印が無い", out)
+        self.wait_argv("a")
+        self.assertEqual(self.main("stop", "a")[0], 0)
+        self.mark_reply = reply("env-00000000")                               # 別の環境
+        code, out = self.main("start", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("別の環境 env-00000000 が書いてよい", out)
+        self.assertIn("envmark.py claim だけ", out)
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "b.json")))
+        self.mark_reply = subprocess.CompletedProcess([], 1, "", "HTTP 502")    # 読めない：起こさない
+        code, out = self.main("start", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("書いてよい環境の印を確かめられない", out)
 
 
 if __name__ == "__main__":

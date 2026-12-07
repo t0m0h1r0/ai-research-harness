@@ -1,0 +1,158 @@
+"""tools/ops/envmark.py（v0.3.1：「いま書いてよい環境」の印）の試験。gh は偽（応答の形は gh api の実物から：無い時は終了 1 で
+本文に "status":"404"、在る時は content〔base64〕と sha）。本物の gh は呼ばない（run を差し替える）。"""
+import base64
+import datetime as dt
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(HERE, "..", "tools", "ops"))
+spec = importlib.util.spec_from_file_location("envmark", os.path.join(HERE, "..", "tools", "ops", "envmark.py"))
+EM = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(EM)
+import preserve  # noqa: E402
+import role  # noqa: E402
+
+NOW = dt.datetime(2026, 12, 7, 12, 0, 0, tzinfo=dt.timezone.utc)
+NOTFOUND = '{"message":"Not Found","documentation_url":"https://docs.github.com/rest/repos/contents","status":"404"}'
+
+
+class EnvmarkTests(unittest.TestCase):
+    def setUp(self):
+        self.work = tempfile.mkdtemp(prefix="arh-envmark-test-")
+        self.addCleanup(shutil.rmtree, self.work, True)
+        self.mark = None          # 置き先の印（dict）と sha
+        self.sha = None
+        self.vis = [{"private": True, "visibility": "private"}]
+        self.calls = []
+        self.put_rc = 0
+        self.get_rc = None
+
+    def run_(self, argv, **kw):
+        self.calls.append(argv)
+        self.assertEqual(argv[:2], ["gh", "api"])
+        if argv[2] == f"repos/{preserve.DEST}":                                # 非公開の確かめ
+            v = self.vis.pop(0) if len(self.vis) > 1 else self.vis[0]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(v), "")
+        if "-X" in argv:
+            self.assertEqual(argv[2:5], ["-X", "PUT", f"repos/{preserve.DEST}/contents/active/writer.json"])
+            if self.put_rc:
+                return subprocess.CompletedProcess(argv, self.put_rc, "", "HTTP 409")
+            f = dict(x.split("=", 1) for x in argv[5:] if "=" in x)
+            self.assertEqual(f.get("sha"), self.sha)                           # 今の版を渡す（無い時は渡さない）
+            self.mark = json.loads(base64.b64decode(f["content"]))
+            self.sha = "s" + str(len(self.calls))
+            return subprocess.CompletedProcess(argv, 0, "{}", "")
+        self.assertEqual(argv[2], f"repos/{preserve.DEST}/contents/active/writer.json")
+        if self.get_rc:
+            return subprocess.CompletedProcess(argv, self.get_rc, "", "HTTP 502")
+        if self.mark is None:
+            return subprocess.CompletedProcess(argv, 1, NOTFOUND, "gh: Not Found (HTTP 404)")
+        body = base64.b64encode(json.dumps(self.mark).encode()).decode()
+        return subprocess.CompletedProcess(argv, 0, json.dumps({"content": body, "sha": self.sha, "encoding": "base64"}), "")
+
+    def main(self, *args):
+        out = io.StringIO()
+        code = EM.main(["--work", self.work, *args], run=self.run_, out=out, now=lambda: NOW)
+        return code, out.getvalue()
+
+    def name(self):
+        with open(os.path.join(self.work, ".arh-env")) as f:
+            return f.read().strip()
+
+    def puts(self):
+        return [c for c in self.calls if "-X" in c]
+
+    def test_same_dest_as_preserve(self):
+        self.assertEqual(role.MARK_DEST, preserve.DEST)
+
+    def test_init_once(self):
+        code, out = self.main("init")
+        self.assertEqual(code, 0)
+        n = self.name()
+        self.assertRegex(n, r"^env-[0-9a-f]{8}$")
+        self.assertEqual(os.stat(os.path.join(self.work, ".arh-env")).st_mode & 0o777, 0o600)
+        self.assertIn("既に在る", self.main("init")[1])
+        self.assertEqual(self.name(), n)
+
+    def test_status(self):
+        self.main("init")
+        me = self.name()
+        self.assertEqual(self.main("status")[0], 3)                            # 印が無い
+        self.mark, self.sha = {"env": me, "since": "2026-12-07T11:00:00Z"}, "s0"
+        code, out = self.main("status")
+        self.assertEqual(code, 0)
+        self.assertIn(f"この環境 {me} が書いてよい", out)
+        self.mark = {"env": "env-00000000", "since": "2026-12-07T10:00:00Z"}
+        code, out = self.main("status")
+        self.assertEqual(code, 2)
+        self.assertIn("別の環境 env-00000000 が書いてよい（2026-12-07T10:00:00Z から）", out)
+        self.get_rc = 1
+        self.assertEqual(self.main("status")[0], 1)                            # 読めない
+        self.get_rc = None
+        self.mark = {"env": "壊れ"}
+        self.assertIn("印の中身が壊れている", self.main("status")[1])
+
+    def test_claim_first_and_switch_and_lost_old_env(self):
+        code, out = self.main("claim", "--from", "none")
+        self.assertEqual(code, 1)
+        self.assertIn("先に init", out)
+        self.main("init")
+        me = self.name()
+        code, out = self.main("claim", "--from", "none", "--note", "初めの印")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.mark, {"env": me, "since": "2026-12-07T12:00:00Z", "note": "初めの印"})
+        self.assertIn("この環境", self.main("claim", "--from", "none")[1])     # 既にこの環境：替えない
+        self.assertEqual(len(self.puts()), 1)
+        self.mark, self.sha = {"env": "env-0000abcd", "since": "2026-12-07T09:00:00Z"}, "s9"   # 古い環境が失われた
+        code, out = self.main("claim", "--from", "none")
+        self.assertEqual(code, 1)
+        self.assertIn("印は env-0000abcd（--from none と合わない）", out)
+        code, out = self.main("status")
+        self.assertIn("env-0000abcd", out)                                     # status が前の環境の名を出す
+        code, out = self.main("claim", "--from", "env-0000abcd")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.mark["env"], me)
+
+    def test_claim_refusals(self):
+        self.main("init")
+        for args, word in ((["claim", "--from", "x"], "--from は"), (["claim", "--from", "none", "--note", "x" * 101], "100 字"),
+                           (["claim", "--from", "none", "--note", "token=ghp_" + "a" * 36], "門に当たった")):
+            code, out = self.main(*args)
+            self.assertEqual(code, 1, args)
+            self.assertIn(word, out, args)
+        self.vis = [{"private": False, "visibility": "public"}]
+        self.assertIn("非公開でない", self.main("claim", "--from", "none")[1])
+        self.vis = [{"private": True, "visibility": "private"}, {"private": False, "visibility": "public"}]
+        self.assertIn("非公開でない", self.main("claim", "--from", "none")[1])  # 書く直前にもう一度
+        self.vis = [{"private": True, "visibility": "private"}]
+        self.put_rc = 1
+        self.assertIn("印を書けない", self.main("claim", "--from", "none")[1])
+        self.assertEqual(self.mark, None)
+
+    def test_role_start_obeys_the_mark(self):
+        os.makedirs(os.path.join(self.work, "session-g"))
+        self.main("init")
+        self.mark, self.sha = {"env": "env-00000000", "since": "2026-12-07T10:00:00Z"}, "s0"
+        out = io.StringIO()
+        ps = []
+        tm = role.Tmux(lambda *a, **k: subprocess.CompletedProcess([], 1, "", ""), "/nonexistent/sock")
+        with self.assertRaises(role.Stop) as cm:
+            role.start(self.work, "g", None, True, "/bin/true", tm, ps, out, lambda: NOW, self.run_)
+        self.assertIn("別の環境 env-00000000", str(cm.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "g.json")))
+        self.get_rc = 1
+        with self.assertRaises(role.Stop) as cm:
+            role.start(self.work, "g", None, True, "/bin/true", tm, ps, out, lambda: NOW, self.run_)
+        self.assertIn("印を確かめられない", str(cm.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,6 +11,7 @@
     再開する」）と、--trial の頼み（GitHub に書かない）を足して claude を起こす。窓は tmux の `arh-roles` の `role-<x>`。
   - 起こした処理の番号と起動の時刻（/proc の starttime）を <作業>/.arh-roles/<x>.json（場所 0700、ファイル 0600）に書く。
 重複の防ぎ（(6)）：次のどれかなら起こさない（止まる）。
+  - 「いま書いてよい環境」の印（envmark.py、v0.3.1）が別の環境を指す・読めない（印が無い時は注意の 1 行だけ）。
   - その役割の印が在り、印の処理が生きている（番号と起動の時刻が合う）。生きていない印は、古い印として退けて続ける。
   - tmux に `role-<x>` の窓が在る。
   - 作業の場所が <作業>/session-<x> の claude の処理が在る（手で起こした物も見つける）。
@@ -38,6 +39,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as _dt
 import json
 import os
@@ -535,6 +537,57 @@ def after_stop(work: str, role: str, lk: dict[str, Any], reason: str, signal_: s
         print(f"== 止めた印を残せなかった（{type(e).__name__}）。役割は止めた", file=out)
 
 
+MARK_DEST = "t0m0h1r0/ai-research-preserve"   # 保全と同じ非公開の置き先（preserve.DEST と同じ：envmark.py が照らす）
+ENV_FILE = ".arh-env"
+NAME = re.compile(r"env-[0-9a-f]{8}")
+MARK = "active/writer.json"
+
+
+def env_name(work: str) -> str | None:
+    try:
+        fd = os.open(os.path.join(work, ENV_FILE), os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise Stop("この環境の名のファイルを読めない（リンクか）") from None
+    with os.fdopen(fd, encoding="utf-8") as f:
+        name = f.read().strip()
+    if not NAME.fullmatch(name):
+        raise Stop("この環境の名のファイルが壊れている")
+    return name
+
+
+def read_mark(run: Callable[..., Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """(印, その版の sha)。印が無ければ (None, None)。読めなければ Stop。"""
+    p = run(["gh", "api", f"repos/{MARK_DEST}/contents/{MARK}"], capture_output=True, text=True, timeout=30)
+    if p.returncode != 0:
+        if '"status":"404"' in (p.stdout or "").replace(" ", ""):   # gh api の実物：本文の JSON に "status":"404"
+            return None, None
+        raise Stop(f"印を読めない（gh の終了 {p.returncode}）")
+    try:
+        d = json.loads(p.stdout)
+        mark = json.loads(base64.b64decode(d["content"]).decode("utf-8"))
+        sha = d["sha"]
+    except (ValueError, KeyError, TypeError):
+        raise Stop("印を読めない（形が違う）") from None
+    if not (isinstance(mark, dict) and isinstance(mark.get("env"), str) and NAME.fullmatch(mark["env"])):
+        raise Stop("印の中身が壊れている")
+    return mark, sha
+
+
+def writer_state(work: str, run: Callable[..., Any]) -> tuple[str, str]:
+    """("this" | "other" | "none", 文)。読めない・この環境の名が無い時は Stop（通る側に倒さない）。"""
+    me = env_name(work)
+    mark, _ = read_mark(run)
+    if mark is None:
+        return "none", "印が無い"
+    if me is None:
+        raise Stop(f"この環境の名が無い（init）。印は別の環境 {mark['env']}（{mark.get('since')} から）")
+    if mark["env"] == me:
+        return "this", f"この環境 {me} が書いてよい（{mark.get('since')} から）"
+    return "other", f"別の環境 {mark['env']} が書いてよい（{mark.get('since')} から）"
+
+
 def task_ok(task: str) -> bool:
     return task.count("#") == 1 and task.split("#")[1].isdigit() and "/" in task.split("#")[0]
 
@@ -561,6 +614,14 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
         raise Stop(f"作業の場所が {place} の claude の処理が既に在る（番号 {'・'.join(map(str, here))}。手で起こした物か）")
     if task is not None and not task_ok(task):
         raise Stop("--task は <owner/repo#番号> の形")
+    try:                                                          # v0.3.1：「いま書いてよい環境」の印（B 7481429272）
+        state, mark_text = writer_state(work, run or subprocess.run)
+    except Stop as e:
+        raise Stop(f"書いてよい環境の印を確かめられない（{e}）：起こさない") from None
+    if state == "other":
+        raise Stop(f"{mark_text}：この環境では起こさない（進む道は、切り替えの手順の envmark.py claim だけ）")
+    if state == "none":
+        print("== 注意：書いてよい環境の印が無い（envmark.py。今の運用は止めない）", file=out)
     if lk:                                                        # 生きていない印：退けて続ける（消さずに名を替える）
         old = aside(lock_path(work, role), "stale-" + now().strftime("%Y%m%dT%H%M%SZ"))
         print(f"== 古い印を退けた（{os.path.basename(old)}：番号 {lk['pid']} は生きていない）", file=out)

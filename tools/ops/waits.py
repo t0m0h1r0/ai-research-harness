@@ -205,7 +205,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             if a.kind not in KINDS:
                 raise Stop("種類は " + "・".join(KINDS))
             for t in a.on:
-                if not (TARGET.fullmatch(t) or (t.startswith("file:") and a.kind == "job")):
+                if not (TARGET.fullmatch(t) or (t.startswith("file:") and a.kind == "job"
+                                                 and not any(ord(ch) < 32 or ord(ch) == 127 for ch in t))):   # E の #183
                     raise Stop(f"相手は <basilisk-cupy|ai-research-harness>#番号（job は file:<場所>）：{t}")
             if a.kind not in ("empty", "user") and not a.on:
                 raise Stop(f"{a.kind} は相手が要る")
