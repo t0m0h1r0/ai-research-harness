@@ -270,6 +270,24 @@ class ResearchTests(World):
         self.assertEqual(code, 1)
         self.assertIn("続けて 60 回読めない", out)
 
+    def test_failures_must_be_in_a_row(self):
+        """読めた回が挟まれば数え直す：交互の失敗が 60 回を超えても止まらない。"""
+        real = self.run_
+        n = [0]
+        def run(argv, **kw):
+            if "--paginate" in argv:
+                n[0] += 1
+                if n[0] > 140:
+                    self.comments = [TH.READY]
+                elif n[0] % 2:
+                    return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
+            return real(argv, **kw)
+        self.run_ = run
+        self.answers = ["いいえ"]
+        code, out = self.main("research", "--form", "beta")
+        self.assertNotIn("続けて 60 回読めない", out)
+        self.assertIn("人の確かめが「はい」でない", out)
+
     def test_bridge_that_does_not_stop(self):
         self.comments = [TH.READY]
         self.see(501, ["claude", "rc"], self.work)
