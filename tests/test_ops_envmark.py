@@ -112,6 +112,19 @@ class EnvmarkTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.puts(), [])
 
+    def test_status_without_name_is_other(self):
+        """名の無い環境で印が在る時は「別の環境」（終了 2）。読めないと取り違えない（v0.3.1 の予備の LXC の文の偽物の流しで見つけた）。"""
+        self.mark, self.sha = {"env": "env-0000abcd", "gen": 1, "since": "2026-12-07T13:00:00Z"}, "s1"
+        code, out = self.main("status")
+        self.assertEqual(code, 2)
+        self.assertIn("別の環境 env-0000abcd が書いてよい（世代 1、2026-12-07T13:00:00Z から。この環境は名なし）", out)
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-env")))   # status は名を作らない
+        os.makedirs(os.path.join(self.work, "session-g"))
+        tm = role.Tmux(lambda *a, **k: subprocess.CompletedProcess([], 1, "", ""), "/nonexistent/sock")
+        with self.assertRaises(role.Stop) as cm:                               # start も起こさない
+            role.start(self.work, "g", None, True, "/bin/true", tm, [], io.StringIO(), lambda: NOW, self.run_)
+        self.assertIn("この環境は名なし", str(cm.exception))
+
     def test_claim_first_and_switch_and_lost_old_env(self):
         code, out = self.main("claim", "--from", "none")
         self.assertEqual(code, 1)

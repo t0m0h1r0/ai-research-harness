@@ -584,8 +584,9 @@ def writer_state(work: str, run: Callable[..., Any]) -> tuple[str, str]:
     mark, _ = read_mark(run)
     if mark is None:
         return "none", "印が無い"
-    if me is None:
-        raise Stop(f"この環境の名が無い（init）。印は別の環境 {mark['env']}（{mark.get('since')} から）")
+    if me is None:                                                # 名の無い環境は、書いてよい環境ではない（別の環境と同じ扱い）
+        return "other", (f"別の環境 {mark['env']} が書いてよい（世代 {mark.get('gen', '―')}、{mark.get('since')} から。"
+                         "この環境は名なし）")
     if mark["env"] == me:
         return "this", f"この環境 {me} が書いてよい（世代 {mark.get('gen', '―')}、{mark.get('since')} から）"
     return "other", f"別の環境 {mark['env']} が書いてよい（世代 {mark.get('gen', '―')}、{mark.get('since')} から）"
