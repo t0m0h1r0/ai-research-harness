@@ -40,7 +40,7 @@ class SwitchTests(unittest.TestCase):
 
     def run_(self, argv, **kw):
         if argv[0] == "git":                                                  # 試験の場所の中の本物の git（読むだけ）
-            if self.git_fail:
+            if self.git_fail is True or (self.git_fail and any(x in argv for x in self.git_fail)):
                 return subprocess.CompletedProcess(argv, 128, "", "fatal")
             return subprocess.run(argv, env=GIT_ENV, **kw)
         if argv[0] == "tmux":
@@ -242,9 +242,13 @@ class SwitchTests(unittest.TestCase):
         code, r, _ = self.rows()
         self.assertEqual(r["5 成果の取りこぼし（手の変更・push していない commit）"][:2],
                          ["済み", "リポジトリ 1 個・作業木 1 個（作業の場所の外の作業木を含む）・全ての枝、全て 0 |"])
-        self.git_fail = True
-        code, r, _ = self.rows()
-        self.assertEqual((code, r["5 成果の取りこぼし（手の変更・push していない commit）"][0]), (1, "読めない"))
+        k5 = "5 成果の取りこぼし（手の変更・push していない commit）"
+        for fail, word in ((True, "x：読めない"), ({"worktree"}, "x：読めない"), ({"status"}, "x（読めない）"),
+                           ({"for-each-ref"}, "x：枝を読めない")):           # E の #198：3 つの読めない枝
+            self.git_fail = fail
+            code, r, _ = self.rows()
+            self.assertEqual((code, r[k5][0]), (1, "読めない"), fail)
+            self.assertIn(word, r[k5][1], fail)
 
     def test_other_env_mark(self):
         self.mark = {"env": "env-0000abcd", "gen": 5, "since": "2026-12-07T09:00:00Z"}
