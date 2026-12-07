@@ -349,6 +349,7 @@ class WaitsTests(unittest.TestCase):
         with open(os.path.join(self.work, ".arh-waits", "c.log")) as f:
             lines = [json.loads(x) for x in f]
         self.assertEqual(lines[-1], {"role": "c", "notified": "2026-12-07T10:05:00Z"})   # 履歴に足す
+        self.assertEqual(len(lines), 2)                                         # 上書きでなく足す（C の #191 の軽微）
 
     def test_job_mark_in_the_same_second(self):
         job = os.path.join(self.work, "end.mark")
@@ -357,6 +358,36 @@ class WaitsTests(unittest.TestCase):
         self.main("set", "e", "job", f"file:{job}")
         _, r = self.rows(T0)
         self.assertEqual(r["e"]["state"], "済んでいる（動かす）")
+
+
+    # v0.4 の実測
+    def test_record_done_once_and_stats(self):
+        self.pr("basilisk-cupy#518", merged=True)
+        self.main("set", "c", "merge", "basilisk-cupy#518")                     # 10:00 から待つ
+        for m in (10, 20):                                                      # 2 回見ても 1 回だけ足す
+            code, _ = self.main("check", "--record", at=T0 + dt.timedelta(minutes=m))
+            self.assertEqual(code, 0)
+        with open(os.path.join(self.work, ".arh-waits", "c.log")) as f:
+            seen = [json.loads(x) for x in f if "done_seen" in x]
+        self.assertEqual(seen, [{"role": "c", "done_seen": "2026-12-07T10:10:00Z", "done_seen_for": "2026-12-07T10:00:00Z"}])
+        self.main("notified", "c", at=T0 + dt.timedelta(minutes=30))
+        self.main("clear", "c", at=T0 + dt.timedelta(minutes=70))              # 済んでから 1 時間、知らせてから 40 分で動いた
+        self.main("set", "g", "user", at=T0 + dt.timedelta(hours=1))            # 開いたまま
+        code, out = self.main("stats", at=T0 + dt.timedelta(hours=3))
+        self.assertEqual(code, 0)
+        self.assertIn("| c | 1 | 1.2 | 1・1.0 | 1・0.7 | ― |", out)
+        self.assertIn("| g | 1 | 0.0 | 0・― | 0・― | 2.0 時間 |", out)
+        self.assertIn("| a | 0 | 0.0 | 0・― | 0・― | ― |", out)
+        code, out = self.main("stats", "--hours", "1", at=T0 + dt.timedelta(hours=3))   # 窓の外の待ちは数えない
+        self.assertIn("| c | 0 | 0.0 |", out)
+        self.assertIn("| g | 0 | 0.0 | 0・― | 0・― | 2.0 時間 |", out)
+
+    def test_check_without_record_writes_nothing(self):
+        self.pr("basilisk-cupy#518", merged=True)
+        self.main("set", "c", "merge", "basilisk-cupy#518")
+        self.main("check")
+        with open(os.path.join(self.work, ".arh-waits", "c.log")) as f:
+            self.assertEqual(len(f.readlines()), 1)                              # set の 1 行だけ
 
 
 if __name__ == "__main__":

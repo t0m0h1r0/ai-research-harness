@@ -3,7 +3,8 @@
 
     python3 -I tools/ops/waits.py set <a〜g> <種類> [<repo#番号> | file:<場所> ...] [--by c,e] [--note <短い文>]
     python3 -I tools/ops/waits.py clear <a〜g>
-    python3 -I tools/ops/waits.py check [--json | --lines]
+    python3 -I tools/ops/waits.py check [--json | --lines] [--record]
+    python3 -I tools/ops/waits.py stats [--hours 72]
 
 記録（set・clear）：役割が待ちで回を終える時に、`<作業>/.arh-waits/<x>.json`（場所 0700、ファイル 0600）に、誰が・何を・種類・
 いつからの 1 件を書く（前の物は置き換える。履歴は同じ場所の <x>.log に 1 行ずつ足す）。回を始めたら clear。ラベルや更新の時刻から
@@ -20,7 +21,10 @@ user（ユーザー）・empty（キューが空）。
   読めない                … 相手を GitHub で読めなかった（終了の値 1）
   記録なし・キューあり     … 待ちの記録が無いのに、その役割の owner・needs が在る（動いているか、記録漏れ）
   記録なし・キューが空     … キューが空（B・F が先の仕事を足す）
-F の定期の確認の中で読む（常駐の物を足さない）。--lines（v0.3.0 の受け渡し）：「済んでいる（動かす）」の役割と、記録なし・
+F の定期の確認の中で読む（常駐の物を足さない）。--record（v0.4 の実測）：「済んでいる（動かす）」を初めて見た時刻を、その役割の
+履歴（<x>.log）に 1 回だけ足す（このホストの中のファイルだけ。GitHub には書かない）。
+stats（v0.4、読むだけ）：履歴から、直近 --hours の、役割ごとの待ちの件数・待った時間（set → clear）・相手が済んでから動くまで
+（--record の「済んでいるを見た」→ clear）・知らせてから動くまで（notified → clear）・今も開いている待ちを出す。--lines（v0.3.0 の受け渡し）：「済んでいる（動かす）」の役割と、記録なし・
 キューが空の役割について、F が送る 1 行（「GitHub のキューを確認：<相手>（…）」）を 1 行ずつ出す（送るのは F。自動で起こさない）。終了の値：0（読めない相手が在れば 1）。
 """
 
@@ -148,6 +152,75 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
     return False, "まだ"
 
 
+def history(work: str, role: str) -> list[dict[str, Any]]:
+    p = os.path.join(work, DIR, f"{role}.log")
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return []
+    out = []
+    with os.fdopen(fd, encoding="utf-8") as f:
+        for ln in f:
+            try:
+                d = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(d, dict):
+                out.append(d)
+    return out
+
+
+def record_done(work: str, rows: list[dict[str, Any]], stamp: str) -> None:
+    """「済んでいる」を初めて見た時刻を、今の待ち（since）ごとに 1 回だけ履歴に足す。"""
+    for r in rows:
+        if r.get("state") != "済んでいる（動かす）" or not r.get("since"):
+            continue
+        if any(h.get("done_seen_for") == r["since"] for h in history(work, r["role"])):
+            continue
+        write(os.path.join(place(work), f"{r['role']}.log"),
+              json.dumps({"role": r["role"], "done_seen": stamp, "done_seen_for": r["since"]}, ensure_ascii=False) + "\n",
+              append=True)
+
+
+def _t(x: Any) -> _dt.datetime | None:
+    try:
+        return _dt.datetime.fromisoformat(str(x).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def stats(work: str, now: _dt.datetime, hours: float) -> list[str]:
+    """履歴から、直近 hours の役割ごとの数（読むだけ）。時間は時間の単位、小数 1 桁。"""
+    lo = now - _dt.timedelta(hours=hours)
+    lines = [f"== 待ちの実測（直近 {hours:g} 時間、このホストの履歴から）",
+             "| 役割 | 待ちの件数 | 待った時間の計 | 済んでから動くまで（件・平均） | 知らせてから動くまで（件・平均） | 今も開いている |",
+             "| --- | --- | --- | --- | --- | --- |"]
+    for r in ROLES:
+        cur, waits, total, done_lag, note_lag = None, 0, 0.0, [], []
+        for h in history(work, r):
+            if "kind" in h and _t(h.get("since")):
+                cur = {"since": _t(h["since"]), "since_s": h["since"], "done": None, "notified": None}
+                if cur["since"] >= lo:
+                    waits += 1
+            elif "done_seen" in h and cur and h.get("done_seen_for") == cur["since_s"]:
+                cur["done"] = _t(h["done_seen"])
+            elif "notified" in h and cur:
+                cur["notified"] = _t(h["notified"])
+            elif "clear" in h and cur and _t(h["clear"]):
+                end = _t(h["clear"])
+                if cur["since"] >= lo:
+                    total += (end - cur["since"]).total_seconds() / 3600
+                    if cur["done"]:
+                        done_lag.append((end - cur["done"]).total_seconds() / 3600)
+                    if cur["notified"]:
+                        note_lag.append((end - cur["notified"]).total_seconds() / 3600)
+                cur = None
+        avg = lambda xs: f"{len(xs)}・{sum(xs) / len(xs):.1f}" if xs else "0・―"
+        open_ = f"{(now - cur['since']).total_seconds() / 3600:.1f} 時間" if cur else "―"
+        lines.append(f"| {r} | {waits} | {total:.1f} | {avg(done_lag)} | {avg(note_lag)} | {open_} |")
+    return lines
+
+
 def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[dict[str, Any]], bool]:
     try:
         rows, bad = queue_rows(run, timeout=30)
@@ -222,6 +295,9 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     g3 = s3.add_mutually_exclusive_group()
     g3.add_argument("--json", action="store_true")
     g3.add_argument("--lines", action="store_true", help="F が送る 1 行（済んでいる・キューが空）")
+    s3.add_argument("--record", action="store_true", help="済んでいるを初めて見た時刻を履歴に足す（v0.4 の実測）")
+    s5 = sub.add_parser("stats")
+    s5.add_argument("--hours", type=float, default=72.0)
     a = ap.parse_args(argv)
     work = os.path.abspath(a.work)
     try:
@@ -271,7 +347,13 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                   json.dumps({"role": a.role, "clear": stamp}, ensure_ascii=False) + "\n", append=True)
             print(f"== 待ちを消した：{a.role}（{stamp}）", file=out)
             return 0
+        if a.cmd == "stats":
+            for line in stats(work, now(), a.hours):
+                print(line, file=out)
+            return 0
         rows, unread = check(work, run, now())
+        if a.record:
+            record_done(work, rows, stamp)
         if a.lines:
             for r in rows:
                 if r["state"] == "済んでいる（動かす）":
