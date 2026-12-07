@@ -86,6 +86,7 @@ class WaitsTests(unittest.TestCase):
                            (["set", "g", "wait", "basilisk-cupy#1"], "種類は"),
                            (["set", "g", "merge", "other-repo#1"], "相手は"),
                            (["set", "g", "merge", "file:/x"], "相手は"),
+                           (["set", "g", "job", "file:/x\nfile:/y"], "相手は"),
                            (["set", "g", "verdict"], "相手が要る"),
                            (["set", "g", "user", "--note", "x" * 201], "200 字"),
                            (["set", "g", "verdict", "basilisk-cupy#1", "--by", "f"], "--by は")):
