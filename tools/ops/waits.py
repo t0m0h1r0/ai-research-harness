@@ -51,15 +51,18 @@ class Stop(Exception):
 
 def place(work: str) -> str:
     d = os.path.join(work, DIR)
-    os.makedirs(d, mode=0o700, exist_ok=True)
     if os.path.islink(d):
         raise Stop("記録の場所がリンク")
+    os.makedirs(d, mode=0o700, exist_ok=True)
     return d
 
 
 def write(path: str, text: str, append: bool = False) -> None:
     flags = os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | (os.O_APPEND if append else os.O_TRUNC)
-    fd = os.open(path, flags, 0o600)
+    try:
+        fd = os.open(path, flags, 0o600)
+    except OSError as e:
+        raise Stop(f"{os.path.basename(path)} に書けない（リンクか、{type(e).__name__}）") from None
     with os.fdopen(fd, "a" if append else "w", encoding="utf-8") as f:
         f.write(text)
 
@@ -70,12 +73,21 @@ def read(work: str, role: str) -> dict[str, Any] | None:
         fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
         return None
+    except OSError:                                             # リンクなど：読まずに壊れていると扱う
+        return {"broken": True}
     with os.fdopen(fd, encoding="utf-8") as f:
         try:
             d = json.load(f)
         except ValueError:
             return {"broken": True}
-    return d if isinstance(d, dict) else {"broken": True}
+    return d if isinstance(d, dict) and well_formed(d) else {"broken": True}
+
+
+def well_formed(d: dict[str, Any]) -> bool:
+    """E の #182：型の壊れた記録（手の編集など）で check 全体を落とさない。"""
+    return (d.get("kind") in KINDS and isinstance(d.get("since"), str) and isinstance(d.get("on", []), list)
+            and all(isinstance(t, str) for t in d.get("on", [])) and isinstance(d.get("note", ""), str)
+            and (d.get("by", "ce") if isinstance(d.get("by", "ce"), str) else "x") in ("c", "e", "ce"))
 
 
 def gh(run: Callable[..., Any], path: str) -> Any:
@@ -133,7 +145,7 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[d
         row: dict[str, Any] = {"role": r, "queue": q}
         if rec is None:
             row["state"] = "記録なし・キューが空" if q == 0 else "記録なし・キューあり" if q else "記録なし（キューを読めない）"
-        elif rec.get("broken") or rec.get("kind") not in KINDS:
+        elif rec.get("broken"):
             row["state"], unread = "記録が壊れている", True
         else:
             since = rec.get("since", "")

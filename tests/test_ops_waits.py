@@ -32,11 +32,16 @@ class WaitsTests(unittest.TestCase):
         self.comments = {}
         self.queue = {"t0m0h1r0/basilisk-cupy": [], "t0m0h1r0/ai-research-harness": []}
         self.fail_gh = False
+        self.raise_on = None
 
     def run_(self, argv, **kw):
         self.assertEqual(argv[:2], ["gh", "api"])                             # 読むだけ
         self.assertNotIn("-X", argv)
         path = argv[-1]
+        if "comments" in path or "/issues?state=open" in path:
+            self.assertIn("--paginate", argv)                                 # 100 件を超える物も 1 つの配列で読む
+        if self.raise_on and self.raise_on in path:
+            raise OSError("偽の失敗")
         if self.fail_gh:
             return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
         if "/issues?state=open" in path:
@@ -179,6 +184,79 @@ class WaitsTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("| 役割 | 状態 | 種類 | 相手 | 待ち（時間） | キュー |", out)
         self.assertEqual(len([x for x in out.splitlines() if x.startswith("| ")]), 9)
+
+
+    # #182 の E の要修正
+    def test_all_targets_must_be_done(self):
+        self.pr("basilisk-cupy#518")
+        self.pr("basilisk-cupy#575", merged=True)
+        self.main("set", "c", "merge", "basilisk-cupy#518", "basilisk-cupy#575")
+        _, r = self.rows(T0)
+        self.assertEqual(r["c"]["state"], "待っている")                          # 一部だけ済んでも動かさない
+        self.assertEqual(r["c"]["targets"], ["basilisk-cupy#518：まだ開いている", "basilisk-cupy#575：マージ済み"])
+
+    def test_what_counts_as_verdict_and_approval(self):
+        self.pr("ai-research-harness#182")
+        self.main("set", "g", "verdict", "ai-research-harness#182", "--by", "c")
+        self.main("set", "f", "approval", "ai-research-harness#182")
+        at = "2026-12-07T10:00:00Z"                                            # 待ち始めた時刻ちょうどは数える
+        self.comments["ai-research-harness#182"] = [
+            c("C 監修", "確かめを始めます（引き継ぎの連絡）", at),                 # 判定の語が無い：数えない
+            c("F 研究執行", "#182 の確かめの範囲の決め", at),                     # 「承認」が無い：数えない
+            c("C 監修", "承認します", at),                                       # 【F でない：承認と数えない
+            c("F 研究執行", "承認します", at, assoc="NONE")]                     # 持ち主でない：数えない
+        _, r = self.rows(T0)
+        self.assertEqual((r["g"]["state"], r["f"]["state"]), ("待っている", "待っている"))
+        self.comments["ai-research-harness#182"] += [c("C 監修", "c9fca1c 判定：OK", at), c("F 研究執行", "承認します", at)]
+        _, r = self.rows(T0)
+        self.assertEqual((r["g"]["state"], r["f"]["state"]), ("済んでいる（動かす）", "済んでいる（動かす）"))
+
+    def test_links_are_refused(self):
+        d = os.path.join(self.work, ".arh-waits")
+        other = os.path.join(self.work, "other")
+        os.makedirs(other)
+        os.symlink(other, d)
+        code, out = self.main("set", "g", "user")
+        self.assertEqual(code, 1)
+        self.assertIn("記録の場所がリンク", out)
+        os.remove(d)
+        os.makedirs(d, mode=0o700)
+        target = os.path.join(self.work, "target.txt")
+        open(target, "w").close()
+        os.symlink(target, os.path.join(d, "g.json"))
+        code, out = self.main("set", "g", "user")
+        self.assertEqual(code, 1)
+        self.assertIn("g.json に書けない", out)
+        self.assertEqual(os.path.getsize(target), 0)                            # リンクの先に書かない
+        code, r = self.rows(T0)
+        self.assertEqual((code, r["g"]["state"]), (1, "記録が壊れている"))
+
+    def test_broken_records_do_not_break_check(self):
+        d = os.path.join(self.work, ".arh-waits")
+        os.makedirs(d, mode=0o700)
+        bad = {"a": {"kind": "merge", "since": 5, "on": []}, "b": {"kind": "merge", "since": None, "on": []},
+               "c": {"kind": "merge", "since": "x", "on": None}, "d": {"kind": "merge", "since": "x", "on": "a#1"},
+               "e": {"kind": "verdict", "since": "x", "on": [], "by": 5}, "f": ["not", "a", "dict"]}
+        for k, v in bad.items():
+            with open(os.path.join(d, f"{k}.json"), "w") as f:
+                json.dump(v, f)
+        self.main("set", "g", "empty")
+        code, r = self.rows(T0)
+        self.assertEqual(code, 1)
+        self.assertEqual({k: r[k]["state"] for k in "abcdef"}, {k: "記録が壊れている" for k in "abcdef"})
+        self.assertEqual(r["g"]["state"], "待っている")                          # ほかの役割は読める
+
+    def test_unreadable_parts_set_exit_1(self):
+        self.pr("basilisk-cupy#518")
+        self.main("set", "c", "merge", "basilisk-cupy#518")
+        self.raise_on = "pulls/518"                                            # 相手だけが読めない
+        code, r = self.rows(T0)
+        self.assertEqual((code, r["c"]["state"]), (1, "読めない（GitHub か相手の形）"))
+        self.raise_on = "/issues?state=open"                                   # キューの読みが例外
+        code, r = self.rows(T0)
+        self.assertEqual(code, 1)
+        self.assertIsNone(r["c"]["queue"])
+        self.assertEqual(r["a"]["state"], "記録なし（キューを読めない）")
 
 
 if __name__ == "__main__":
