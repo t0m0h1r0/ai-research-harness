@@ -3,7 +3,7 @@
 
     python3 -I tools/ops/waits.py set <a〜g> <種類> [<repo#番号> | file:<場所> ...] [--by c,e] [--note <短い文>]
     python3 -I tools/ops/waits.py clear <a〜g>
-    python3 -I tools/ops/waits.py check [--json]
+    python3 -I tools/ops/waits.py check [--json | --lines]
 
 記録（set・clear）：役割が待ちで回を終える時に、`<作業>/.arh-waits/<x>.json`（場所 0700、ファイル 0600）に、誰が・何を・種類・
 いつからの 1 件を書く（前の物は置き換える。履歴は同じ場所の <x>.log に 1 行ずつ足す）。回を始めたら clear。ラベルや更新の時刻から
@@ -20,7 +20,8 @@ user（ユーザー）・empty（キューが空）。
   読めない                … 相手を GitHub で読めなかった（終了の値 1）
   記録なし・キューあり     … 待ちの記録が無いのに、その役割の owner・needs が在る（動いているか、記録漏れ）
   記録なし・キューが空     … キューが空（B・F が先の仕事を足す）
-F の定期の確認の中で読む（常駐の物を足さない）。終了の値：0（読めない相手が在れば 1）。
+F の定期の確認の中で読む（常駐の物を足さない）。--lines（v0.3.0 の受け渡し）：「済んでいる（動かす）」の役割と、記録なし・
+キューが空の役割について、F が送る 1 行（「GitHub のキューを確認：<相手>（…）」）を 1 行ずつ出す（送るのは F。自動で起こさない）。終了の値：0（読めない相手が在れば 1）。
 """
 
 from __future__ import annotations
@@ -194,7 +195,9 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     s2 = sub.add_parser("clear")
     s2.add_argument("role")
     s3 = sub.add_parser("check")
-    s3.add_argument("--json", action="store_true")
+    g3 = s3.add_mutually_exclusive_group()
+    g3.add_argument("--json", action="store_true")
+    g3.add_argument("--lines", action="store_true", help="F が送る 1 行（済んでいる・キューが空）")
     a = ap.parse_args(argv)
     work = os.path.abspath(a.work)
     try:
@@ -233,7 +236,15 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             print(f"== 待ちを消した：{a.role}（{stamp}）", file=out)
             return 0
         rows, unread = check(work, run, now())
-        if a.json:
+        if a.lines:
+            for r in rows:
+                if r["state"] == "済んでいる（動かす）":
+                    on = "・".join(r.get("on") or []) or "自分のキュー"
+                    print(f"{r['role']}\tGitHub のキューを確認：{on}（待っていた{KINDS[r['kind']]}が済んだ。"
+                          f"waits.py clear {r['role']} の後に続きを）", file=out)
+                elif r["state"] == "記録なし・キューが空":
+                    print(f"{r['role']}\t（キューが空：{'B' if r['role'] == 'd' else 'F'} が先の仕事を足す）", file=out)
+        elif a.json:
             print(json.dumps(rows, ensure_ascii=False, indent=1), file=out)
         else:
             print("| 役割 | 状態 | 種類 | 相手 | 待ち（時間） | キュー |", file=out)
