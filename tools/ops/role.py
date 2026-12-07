@@ -411,13 +411,14 @@ def status(work: str, tm: Tmux, ps: list[dict[str, Any]], out) -> int:
 REPOS = ("t0m0h1r0/basilisk-cupy", "t0m0h1r0/ai-research-harness")
 
 
-def queue_rows(run: Callable[..., Any], repos: tuple[str, ...] = REPOS) -> tuple[dict[str, dict[str, list[str]]], list[str]]:
+def queue_rows(run: Callable[..., Any], repos: tuple[str, ...] = REPOS,
+               timeout: int = 120) -> tuple[dict[str, dict[str, list[str]]], list[str]]:
     """役割ごとの owner:<x>・needs:<x> の開いている Issue・PR の行と、読めなかったリポジトリ（gh api、読むだけ）。"""
     rows: dict[str, dict[str, list[str]]] = {r: {"owner": [], "needs": []} for r in ROLES}
     bad = []
     for repo in repos:
         p = run(["gh", "api", "--paginate", f"repos/{repo}/issues?state=open&per_page=100"],
-                capture_output=True, text=True, timeout=120)
+                capture_output=True, text=True, timeout=timeout)
         try:
             items = json.loads(p.stdout) if p.returncode == 0 else None
         except ValueError:
@@ -456,6 +457,16 @@ def queue(run: Callable[..., Any], out, repos: tuple[str, ...] = REPOS) -> int:
     return 0
 
 
+def aside(path: str, tag: str) -> str:
+    """消さずに名を替える（同じ名が在れば -2、-3 … を付け、前に退けた物を上書きしない：C の #179 の軽微）。新しい名を返す。"""
+    for n in range(1, 1000):
+        new = f"{path}.{tag}" if n == 1 else f"{path}.{tag}-{n}"
+        if not os.path.lexists(new):
+            os.rename(path, new)
+            return new
+    raise Stop(f"{path} を退ける名が尽きた")
+
+
 def stopped_path(work: str, role: str) -> str:
     return os.path.join(work, LOCKDIR, f"{role}.stopped.json")
 
@@ -465,7 +476,7 @@ def leave_stopped(work: str, role: str, data: dict[str, Any], stamp: str) -> Non
     p = stopped_path(work, role)
     _lockdir(work)
     if os.path.lexists(p):
-        os.rename(p, f"{p}.old-{stamp}")
+        aside(p, f"old-{stamp}")
     if not write_new(p, json.dumps(data, ensure_ascii=False, indent=1) + "\n"):
         raise Stop(f"止めた印 {p} を書けない")
 
@@ -510,7 +521,7 @@ def after_stop(work: str, role: str, lk: dict[str, Any], reason: str, signal_: s
     q: list[str] | str = "読んでいない"
     if run is not None:
         try:
-            rows, bad = queue_rows(run)
+            rows, bad = queue_rows(run, timeout=15)               # E の #179 の軽微：止めた後に長く待たない
             q = [f"{k}：{x}" for k in ("owner", "needs") for x in rows[role][k]] + [f"読めない：{b}" for b in bad]
         except Exception as e:                                    # noqa: BLE001
             q = f"読めない（{type(e).__name__}）"
@@ -522,6 +533,10 @@ def after_stop(work: str, role: str, lk: dict[str, Any], reason: str, signal_: s
         print(f"== 止めた印を残した：{stopped_path(work, role)}（次の start {role} がこれを読んで再開する）", file=out)
     except Exception as e:                                        # noqa: BLE001
         print(f"== 止めた印を残せなかった（{type(e).__name__}）。役割は止めた", file=out)
+
+
+def task_ok(task: str) -> bool:
+    return task.count("#") == 1 and task.split("#")[1].isdigit() and "/" in task.split("#")[0]
 
 
 def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: Tmux,
@@ -544,15 +559,16 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
     here = [p["pid"] for p in ps if p["cwd"] == place]
     if here:
         raise Stop(f"作業の場所が {place} の claude の処理が既に在る（番号 {'・'.join(map(str, here))}。手で起こした物か）")
-    if task is not None and not (task.count("#") == 1 and task.split("#")[1].isdigit() and "/" in task.split("#")[0]):
+    if task is not None and not task_ok(task):
         raise Stop("--task は <owner/repo#番号> の形")
     if lk:                                                        # 生きていない印：退けて続ける（消さずに名を替える）
-        old = lock_path(work, role) + ".stale-" + now().strftime("%Y%m%dT%H%M%SZ")
-        os.rename(lock_path(work, role), old)
+        old = aside(lock_path(work, role), "stale-" + now().strftime("%Y%m%dT%H%M%SZ"))
         print(f"== 古い印を退けた（{os.path.basename(old)}：番号 {lk['pid']} は生きていない）", file=out)
         after_stop(work, role, lk, "処理が自分で終わっていた（利用枠の枯渇・処理の終了など。印は古い）", "なし", run, out, now)
     prev = read_stopped(work, role)
     if prev and task is None and prev.get("task"):
+        if not (isinstance(prev["task"], str) and task_ok(prev["task"])):   # C の #179 の軽微：--task と同じ形で照らす
+            raise Stop(f"止めた印の名指しの仕事が <owner/repo#番号> の形でない（{prev['task']!r}）：中身を確かめてから退ける")
         task = prev["task"]
         print(f"== 前回の名指しの仕事を引き継ぐ：{task}", file=out)
     started = now().strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -587,9 +603,11 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
     print(f"== 見る：tmux {' '.join(tm.base[1:]) + ' ' if len(tm.base) > 1 else ''}attach -t {SESSION}（窓を替える：Ctrl-b の後に窓の番号）。"
           f"止める：role.py stop {role}", file=out)
     if prev:
-        used = f"{stopped_path(work, role)}.used-{now().strftime('%Y%m%dT%H%M%SZ')}"
-        os.rename(stopped_path(work, role), used)
-        print(f"== 前回の止めた印を始めの文に添えた（{os.path.basename(used)} に名を替えた）", file=out)
+        try:                                                      # E の #179 の軽微：役割は起きている。名替えの失敗で止まりにしない
+            used = aside(stopped_path(work, role), "used-" + now().strftime("%Y%m%dT%H%M%SZ"))
+            print(f"== 前回の止めた印を始めの文に添えた（{os.path.basename(used)} に名を替えた）", file=out)
+        except (OSError, Stop) as e:
+            print(f"== 注意：前回の止めた印の名を替えられない（{type(e).__name__}）。役割は起きている。次の start も同じ印を読む", file=out)
     print(f"== 記録：{rec['screen']}（画面）。止める時に、ここから {os.path.basename(rec['first'])}（画面の文）と "
           f"{os.path.basename(rec['handover'])}（止めた時の事実と最後の画面）を作る", file=out)
     return 0

@@ -302,8 +302,11 @@ class RoleTests(unittest.TestCase):
         {"number": 20, "title": "M4", "labels": [{"name": "owner:g"}, {"name": "status:doing"}]}]}
 
     def qrun(self, fail=None):
+        self.gh_timeouts = []
+
         def run(argv, **kw):
             if argv[0] == "gh":
+                self.gh_timeouts.append(kw.get("timeout"))
                 self.assertEqual(argv[:3], ["gh", "api", "--paginate"])              # 読むだけ
                 repo = argv[3].split("/issues")[0][len("repos/"):]
                 if repo == fail:
@@ -668,6 +671,58 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
             seen, _ = RL.screen_text(f.read())
         self.assertFalse([x for x in seen if "agentsrupt" in x])
         self.assertIn("● キューを読んで再開する仕事は #20 です", seen)
+
+
+    # #179 の C・E の軽微
+    def test_inherited_task_is_checked_like_task(self):
+        RL.leave_stopped(self.work, "a", {"stopped": "x", "reason": "y", "task": "a; rm -rf ~"}, "20261206T160000Z")
+        code, out = self.main("start", "a")
+        self.assertEqual(code, 1)
+        self.assertIn("止めた印の名指しの仕事が <owner/repo#番号> の形でない", out)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "session-a", "argv.txt")))
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "a.json")))
+
+    def test_same_second_aside_does_not_overwrite(self):
+        for n in range(3):
+            RL.leave_stopped(self.work, "a", {"n": n}, "20261206T160000Z")
+        d = os.path.join(self.work, ".arh-roles")
+        with open(os.path.join(d, "a.stopped.json.old-20261206T160000Z")) as f:
+            self.assertEqual(json.load(f), {"n": 0})
+        with open(os.path.join(d, "a.stopped.json.old-20261206T160000Z-2")) as f:
+            self.assertEqual(json.load(f), {"n": 1})
+        self.assertEqual(self.stopped("a"), {"n": 2})
+        for n in range(2):                                                   # 古い印も同じ秒に 2 回退ける
+            with open(os.path.join(d, "b.json"), "w") as f:
+                json.dump({"pid": os.getpid(), "starttime": "0", "n": n}, f)
+            self.assertEqual(self.main("start", "b")[0], 0)
+            self.wait_argv("b")
+            self.assertEqual(self.main("stop", "b")[0], 0)
+            os.remove(os.path.join(self.work, "session-b", "argv.txt"))
+        names = sorted(x for x in os.listdir(d) if x.startswith("b.json.stale-"))
+        self.assertEqual(names, ["b.json.stale-20261206T160000Z", "b.json.stale-20261206T160000Z-2"])
+
+    def test_stop_waits_short_for_gh(self):
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        self.assertEqual(self.main("stop", "a")[0], 0)
+        self.assertEqual(self.gh_timeouts, [15, 15])                          # 止めた後のキューの読みは短く
+        self.qmain("status", "--queue")
+        self.assertEqual(self.gh_timeouts, [120, 120])
+
+    def test_used_rename_failure_does_not_fail_start(self):
+        RL.leave_stopped(self.work, "a", {"stopped": "x", "reason": "y"}, "20261206T160000Z")
+        real = RL.aside
+
+        def aside(path, tag):
+            if tag.startswith("used-"):
+                raise OSError("名替えの失敗")
+            return real(path, tag)
+        RL.aside = aside
+        self.addCleanup(setattr, RL, "aside", real)
+        code, out = self.main("start", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("前回の止めた印の名を替えられない（OSError）。役割は起きている", out)
+        self.assertIsNotNone(RL.start_time(self.lock("a")["pid"]))
 
 
 if __name__ == "__main__":
