@@ -62,9 +62,9 @@ class WaitsTests(unittest.TestCase):
         code, out = self.main("check", "--json", at=at)
         return code, {r["role"]: r for r in json.loads(out)}
 
-    def pr(self, key, state="open", merged=False, head="cc2eaf8" + "0" * 33):
-        self.issues[key] = {"state": state, "pull_request": {"url": "x"}}
-        self.pulls[key] = {"merged": merged, "state": state, "head": {"sha": head}}
+    def pr(self, key, state="open", merged=False, head="cc2eaf8" + "0" * 33, merged_at="2026-12-07T10:05:00Z"):
+        self.issues[key] = {"state": state, "pull_request": {"url": "x"}}           # pulls の実物の鍵：merged・merged_at・head.sha
+        self.pulls[key] = {"merged": merged, "merged_at": merged_at if merged else None, "state": state, "head": {"sha": head}}
 
     def test_set_and_clear_write_local_records(self):
         code, out = self.main("set", "g", "verdict", "ai-research-harness#181", "--note", "C・E の判定待ち")
@@ -349,6 +349,7 @@ class WaitsTests(unittest.TestCase):
         with open(os.path.join(self.work, ".arh-waits", "c.log")) as f:
             lines = [json.loads(x) for x in f]
         self.assertEqual(lines[-1], {"role": "c", "notified": "2026-12-07T10:05:00Z"})   # 履歴に足す
+        self.assertEqual(len(lines), 2)                                         # 上書きでなく足す（C の #191 の軽微）
 
     def test_job_mark_in_the_same_second(self):
         job = os.path.join(self.work, "end.mark")
@@ -357,6 +358,133 @@ class WaitsTests(unittest.TestCase):
         self.main("set", "e", "job", f"file:{job}")
         _, r = self.rows(T0)
         self.assertEqual(r["e"]["state"], "済んでいる（動かす）")
+
+
+    # v0.4 の実測
+    def test_record_done_once_and_stats(self):
+        self.pr("basilisk-cupy#518", merged=True)
+        self.main("set", "c", "merge", "basilisk-cupy#518")                     # 10:00 から待つ
+        for m in (10, 20):                                                      # 2 回見ても 1 回だけ足す
+            code, _ = self.main("check", "--record", at=T0 + dt.timedelta(minutes=m))
+            self.assertEqual(code, 0)
+        with open(os.path.join(self.work, ".arh-waits", "c.log")) as f:
+            seen = [json.loads(x) for x in f if "done_seen" in x]
+        self.assertEqual(seen, [{"role": "c", "done_seen": "2026-12-07T10:10:00Z", "done_seen_for": "2026-12-07T10:00:00Z",
+                                 "done_at": "2026-12-07T10:05:00Z"}])                  # 実際に済んだ時刻（マージの時刻）
+        self.main("notified", "c", at=T0 + dt.timedelta(minutes=30))
+        self.main("clear", "c", at=T0 + dt.timedelta(minutes=71))              # 済んでから 66 分、知らせてから 41 分で動いた
+        self.main("set", "g", "user", at=T0 + dt.timedelta(hours=1))            # 開いたまま
+        code, out = self.main("stats", at=T0 + dt.timedelta(hours=3))
+        self.assertEqual(code, 0)
+        self.assertIn("| c | 1 | 1.2 | 1・1.1 | 1・0.7 | ― |", out)
+        self.assertIn("| g | 1 | 0.0 | 0・― | 0・― | 2.0 時間 |", out)
+        self.assertIn("| a | 0 | 0.0 | 0・― | 0・― | ― |", out)
+        code, out = self.main("stats", "--hours", "1", at=T0 + dt.timedelta(hours=3))   # 窓の外の待ちは数えない
+        self.assertIn("| c | 0 | 0.0 |", out)
+        self.assertIn("| g | 0 | 0.0 | 0・― | 0・― | 2.0 時間 |", out)
+
+    def test_check_without_record_writes_nothing(self):
+        self.pr("basilisk-cupy#518", merged=True)
+        self.main("set", "c", "merge", "basilisk-cupy#518")
+        self.main("check")
+        with open(os.path.join(self.work, ".arh-waits", "c.log")) as f:
+            self.assertEqual(len(f.readlines()), 1)                              # set の 1 行だけ
+
+
+    # #195 の E の要修正
+    def log(self, role, *lines):
+        d = os.path.join(self.work, ".arh-waits")
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        with open(os.path.join(d, f"{role}.log"), "a") as f:
+            for x in lines:
+                f.write((x if isinstance(x, str) else json.dumps(x)) + "\n")
+
+    def test_record_only_done_rows(self):
+        self.pr("basilisk-cupy#518")                                            # 開いたまま：待っている
+        self.main("set", "c", "merge", "basilisk-cupy#518")
+        self.main("check", "--record")
+        with open(os.path.join(self.work, ".arh-waits", "c.log")) as f:
+            self.assertNotIn("done_seen", f.read())
+
+    def test_done_seen_belongs_to_its_wait_and_average(self):
+        s = lambda h, m=0: (T0 + dt.timedelta(hours=h, minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.log("c",
+                 {"role": "c", "kind": "merge", "on": ["basilisk-cupy#1"], "since": s(0), "note": ""},
+                 {"role": "c", "done_seen": s(0, 30), "done_seen_for": s(0), "done_at": s(0, 20)},
+                 {"role": "c", "clear": s(1, 20)},                               # 済んでから 1.0
+                 {"role": "c", "kind": "merge", "on": ["basilisk-cupy#2"], "since": s(2), "note": ""},
+                 {"role": "c", "done_seen": s(3), "done_seen_for": s(2), "done_at": None},          # 済んだ時刻が読めない
+                 {"role": "c", "done_seen": s(4), "done_seen_for": s(0), "done_at": s(0, 50)},       # 前の待ちの物：付かない
+                 {"role": "c", "clear": s(6)})                                    # F が見てから 3.0
+        code, out = self.main("stats", at=T0 + dt.timedelta(hours=7))
+        self.assertIn("| c | 2 | 5.3 | 2・2.0 | 0・― | ― |", out)              # 平均 (1.0 + 3.0) / 2
+
+    def test_default_window_is_72_hours(self):
+        s = lambda h: (T0 - dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.log("a", {"role": "a", "kind": "user", "on": [], "since": s(80), "note": ""}, {"role": "a", "clear": s(79)},
+                 {"role": "a", "kind": "user", "on": [], "since": s(70), "note": ""}, {"role": "a", "clear": s(69)})
+        code, out = self.main("stats", at=T0)
+        self.assertIn("待ちの実測（直近 72 時間", out)
+        self.assertIn("| a | 1 | 1.0 |", out)                                 # 70 時間前の 1 件だけ
+
+    def test_done_at_from_verdict_comments(self):
+        self.pr("ai-research-harness#195")
+        self.main("set", "g", "verdict", "ai-research-harness#195")
+        self.comments["ai-research-harness#195"] = [
+            c("C 監修", "cc2eaf8 判定：OK", "2026-12-07T10:20:00Z"), c("C 監修", "cc2eaf8 判定：OK（取り直し）", "2026-12-07T10:50:00Z"),
+            c("E 品質保証", "cc2eaf8 判定：OK", "2026-12-07T10:40:00Z")]
+        _, r = self.rows(T0 + dt.timedelta(hours=1))
+        self.assertEqual(r["g"]["done_at"], "2026-12-07T10:40:00Z")             # 各担当の最初の判定の、遅い方
+
+    def test_history_is_robust(self):
+        d = os.path.join(self.work, ".arh-waits")
+        os.makedirs(d, mode=0o700)
+        other = os.path.join(self.work, "other.log")
+        with open(other, "w") as f:
+            f.write(json.dumps({"role": "b", "kind": "user", "on": [], "since": "2026-12-07T09:00:00Z"}) + "\n")
+        os.symlink(other, os.path.join(d, "b.log"))                            # リンクはたどらない
+        self.log("e", "{壊れ", '["配列"]', '"kind since clear"', {"role": "e", "kind": "user", "on": [], "since": "2026-12-07T09:00:00"},   # 時差なし
+                 {"role": "e", "clear": "2026-12-07T09:30:00Z"})
+        code, out = self.main("stats", at=T0)
+        self.assertEqual(code, 0)
+        self.assertIn("| b | 0 | 0.0 |", out)
+        self.assertIn("| e | 1 | 0.5 |", out)
+
+    def test_overlapping_set_counts_until_the_next_set(self):
+        s = lambda h: (T0 + dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.log("f", {"role": "f", "kind": "user", "on": [], "since": s(0)},
+                 {"role": "f", "kind": "user", "on": [], "since": s(1)}, {"role": "f", "clear": s(2)})
+        code, out = self.main("stats", at=T0 + dt.timedelta(hours=3))
+        self.assertIn("| f | 2 | 2.0 |", out)                                 # C の #195 の軽微
+
+
+    # #195 の E の再判定：実際に済んだ時刻の読みの全ての種類と、行への集約
+    def test_done_at_kinds_and_row_aggregation(self):
+        job = os.path.join(self.work, "end.mark")
+        open(job, "w").close()
+        os.utime(job, (T0.timestamp() + 600, T0.timestamp() + 600))            # 10:10
+        self.main("set", "e", "job", f"file:{job}")
+        self.issues["basilisk-cupy#20"] = {"state": "closed", "closed_at": "2026-12-07T10:20:00Z"}
+        self.main("set", "a", "user", "basilisk-cupy#20")
+        self.pr("ai-research-harness#1")
+        self.main("set", "f", "approval", "ai-research-harness#1")
+        self.comments["ai-research-harness#1"] = [c("F 研究執行", "承認します（2 回目）", "2026-12-07T10:45:00Z"),
+                                                  c("F 研究執行", "承認します", "2026-12-07T10:30:00Z")]
+        self.pr("basilisk-cupy#518", merged=True, merged_at="2026-12-07T10:05:00Z")
+        self.issues["basilisk-cupy#575"] = {"state": "closed", "closed_at": "2026-12-07T10:40:00Z"}
+        self.main("set", "c", "merge", "basilisk-cupy#518", "basilisk-cupy#575")   # 2 つとも読める → 遅い方
+        self.issues["basilisk-cupy#576"] = {"state": "closed"}                        # 閉じた時刻が無い
+        self.main("set", "b", "merge", "basilisk-cupy#518", "basilisk-cupy#576")   # 一方が読めない → 行に出さない
+        self.pr("basilisk-cupy#577", merged=True, merged_at=12345)                  # 文字列でない時刻 → 読めない
+        self.main("set", "d", "merge", "basilisk-cupy#577")
+        _, r = self.rows(T0 + dt.timedelta(hours=1))
+        self.assertEqual(r["e"]["done_at"], "2026-12-07T10:10:00Z")                    # 終わりの印の更新時刻
+        self.assertEqual(r["a"]["done_at"], "2026-12-07T10:20:00Z")                    # 閉じた時刻
+        self.assertEqual(r["f"]["done_at"], "2026-12-07T10:30:00Z")                    # 最初の承認
+        self.assertEqual(r["c"]["done_at"], "2026-12-07T10:40:00Z")                    # 遅い方
+        self.assertNotIn("done_at", r["b"])
+        self.assertNotIn("done_at", r["d"])
+        self.assertEqual({k: r[k]["state"] for k in "abcdef"}, {k: "済んでいる（動かす）" for k in "abcdef"})
 
 
 if __name__ == "__main__":
