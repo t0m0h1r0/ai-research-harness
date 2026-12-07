@@ -23,8 +23,9 @@ user（ユーザー）・empty（キューが空）。
   記録なし・キューが空     … キューが空（B・F が先の仕事を足す）
 F の定期の確認の中で読む（常駐の物を足さない）。--record（v0.4 の実測）：「済んでいる（動かす）」を初めて見た時刻を、その役割の
 履歴（<x>.log）に 1 回だけ足す（このホストの中のファイルだけ。GitHub には書かない）。
-stats（v0.4、読むだけ）：履歴から、直近 --hours の、役割ごとの待ちの件数・待った時間（set → clear）・相手が済んでから動くまで
-（--record の「済んでいるを見た」→ clear）・知らせてから動くまで（notified → clear）・今も開いている待ちを出す。--lines（v0.3.0 の受け渡し）：「済んでいる（動かす）」の役割と、記録なし・
+stats（v0.4、読むだけ）：履歴から、直近 --hours の、役割ごとの待ちの件数・待った時間（set → clear）と、区間ごとの時間
+（済んだ → 初めて見た〔t1→t2〕・初めて見た → 記録を消した〔t2→t4〕・知らせ → 記録を消した〔t3→t4〕。測れなかった件数も）、
+今も開いている待ちを出す。「記録を消した」は仕事へ戻った時刻ではない（t5 は未計測）。--lines（v0.3.0 の受け渡し）：「済んでいる（動かす）」の役割と、記録なし・
 キューが空の役割について、F が送る 1 行（「GitHub のキューを確認：<相手>（…）」）を 1 行ずつ出す（送るのは F。自動で起こさない）。終了の値：0（読めない相手が在れば 1）。
 """
 
@@ -204,37 +205,48 @@ def _t(x: Any) -> _dt.datetime | None:
 
 
 def stats(work: str, now: _dt.datetime, hours: float) -> list[str]:
-    """履歴から、直近 hours の役割ごとの数（読むだけ）。時間は時間の単位、小数 1 桁。"""
+    """履歴から、直近 hours の役割ごとの数（読むだけ）。時間は時間の単位、小数 1 桁。B 7488418223 の 5 つの時刻：
+    t1 相手が実際に済んだ（--record の done_at）・t2 waits.py が初めて見た（done_seen）・t3 F が知らせた（notified）・
+    t4 記録を消した（clear）・t5 仕事へ戻った（このホストからは読めない：未計測）。区間ごとに、測れた件だけの平均と件数、
+    測れなかった件数（未計測）を並べる。取れない時刻を、ほかの時刻や 0 で埋めない。"""
     lo = now - _dt.timedelta(hours=hours)
-    lines = [f"== 待ちの実測（直近 {hours:g} 時間、このホストの履歴から）",
-             "| 役割 | 待ちの件数 | 待った時間の計 | 済んでから動くまで（件・平均。済んだ時刻が読めない物は F が見た時刻から） | "
-             "知らせてから動くまで（件・平均） | 今も開いている |",
-             "| --- | --- | --- | --- | --- | --- |"]
+    lines = [f"== 待ちの実測（直近 {hours:g} 時間、このホストの履歴から。各区間は「測れた件数・平均（時間）・未計測の件数」）",
+             "| 役割 | 待ちの件数 | 待った時間の計 | 済んだ → 初めて見た（t1→t2） | 初めて見た → 記録を消した（t2→t4） | "
+             "知らせ → 記録を消した（t3→t4） | 今も開いている |",
+             "| --- | --- | --- | --- | --- | --- | --- |"]
     for r in ROLES:
-        cur, waits, total, done_lag, note_lag = None, 0, 0.0, [], []
+        cur, waits, total = None, 0, 0.0
+        lags: dict[str, list[float]] = {"12": [], "24": [], "34": []}
+        miss = {"12": 0, "24": 0, "34": 0}
         for h in history(work, r):
             if "kind" in h and _t(h.get("since")):
                 if cur and cur["since"] >= lo:                    # C の #195 の軽微：clear の前に set が重なった時、前の待ちは次の set まで
                     total += (_t(h["since"]) - cur["since"]).total_seconds() / 3600
-                cur = {"since": _t(h["since"]), "since_s": h["since"], "done": None, "notified": None}
+                cur = {"since": _t(h["since"]), "since_s": h["since"], "t1": None, "t2": None, "t3": None}
                 if cur["since"] >= lo:
                     waits += 1
             elif "done_seen" in h and cur and h.get("done_seen_for") == cur["since_s"]:
-                cur["done"] = _t(h.get("done_at")) or _t(h["done_seen"])   # 実際に済んだ時刻。読めなければ F が見た時刻
+                cur["t1"], cur["t2"] = _t(h.get("done_at")), _t(h["done_seen"])
             elif "notified" in h and cur:
-                cur["notified"] = _t(h["notified"])
+                cur["t3"] = _t(h["notified"])
             elif "clear" in h and cur and _t(h["clear"]):
-                end = _t(h["clear"])
+                t4 = _t(h["clear"])
                 if cur["since"] >= lo:
-                    total += (end - cur["since"]).total_seconds() / 3600
-                    if cur["done"]:
-                        done_lag.append((end - cur["done"]).total_seconds() / 3600)
-                    if cur["notified"]:
-                        note_lag.append((end - cur["notified"]).total_seconds() / 3600)
+                    total += (t4 - cur["since"]).total_seconds() / 3600
+                    for k, a, b in (("12", cur["t1"], cur["t2"]), ("24", cur["t2"], t4), ("34", cur["t3"], t4)):
+                        if a and b:
+                            lags[k].append((b - a).total_seconds() / 3600)
+                        else:
+                            miss[k] += 1
                 cur = None
-        avg = lambda xs: f"{len(xs)}・{sum(xs) / len(xs):.1f}" if xs else "0・―"
+
+        def cell(k: str) -> str:
+            xs = lags[k]
+            return f"{len(xs)}・{sum(xs) / len(xs):.1f}・未計測 {miss[k]}" if xs else f"0・―・未計測 {miss[k]}"
         open_ = f"{(now - cur['since']).total_seconds() / 3600:.1f} 時間" if cur else "―"
-        lines.append(f"| {r} | {waits} | {total:.1f} | {avg(done_lag)} | {avg(note_lag)} | {open_} |")
+        lines.append(f"| {r} | {waits} | {total:.1f} | {cell('12')} | {cell('24')} | {cell('34')} | {open_} |")
+    lines.append("- 「記録を消した」（t4）は担当が待ちの記録を消した時刻で、研究の仕事へ戻ったか（t5）は見ていない（未計測）。"
+                 "t1→t2 は check --record を流す間隔に依る（F の定期の確認の間隔が上限）。")
     return lines
 
 
