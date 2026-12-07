@@ -11,7 +11,7 @@
 待つのは機械（GitHub と印を 60 秒ごとに読む）。待つ仕組みを置く理由：人の操作を、どちらの側も 1 回の貼り付けに保つため。
 
 research（S2・S6・S7）：
-  1 準備を待つ：#1 に F の「通しの準備」の 1 行目が在るまで待つ。
+  1 準備を待つ：#1 に F の「通しの準備」の 1 行目が在るまで待つ（印の文は、書き手が OWNER・MEMBER・COLLABORATOR の物だけ数える）。
   2 人の確かめ 3 つ（端末で 1 回だけ。いいえなら何も変えずに止まる）。
   3 取りこぼし（switch.py の段 5）が 0 である事。橋（claude rc）を番号と起動の時刻を照らして止め（SIGTERM。止まらなければ止まる）、
     このホストで役割が動いていない事を読む。
@@ -46,6 +46,7 @@ from typing import Any, Callable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import role  # noqa: E402
 import switch  # noqa: E402
+from verdict import TRUSTED  # noqa: E402  （waits.py・verdict.py と同じ書き手の絞り）
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ISSUE = "t0m0h1r0/ai-research-harness/issues/1"
@@ -131,11 +132,18 @@ class Through:
         return mark, role.env_name(self.work)
 
     def comment_first_lines(self, since: str) -> list[str]:
+        """#1 のコメントの 1 行目（書き手が TRUSTED の物だけ。公開のリポジトリ：誰でも印の文を書ける。C の #211）。"""
         p = self.run(["gh", "api", "--paginate", f"repos/{ISSUE}/comments?since={since}&per_page=100",
-                      "--jq", '.[] | .body | split("\\n")[0]'], capture_output=True, text=True, timeout=60)
+                      "--jq", '.[] | [.author_association, (.body | split("\\n")[0])] | @tsv'],
+                     capture_output=True, text=True, timeout=60)
         if p.returncode != 0:
             raise Stop(f"#1 のコメントを読めない（gh の終了 {p.returncode}）")
-        return [x.strip() for x in p.stdout.splitlines()]
+        out = []
+        for ln in p.stdout.splitlines():
+            who, _, first = ln.partition("\t")
+            if who in TRUSTED:
+                out.append(first.strip())
+        return out
 
     def until(self, what: str, cond: Callable[[], bool], cap_at: _dt.datetime | None = None) -> bool:
         """cond が真になるまで POLL 秒ごとに読む。cap_at を過ぎたら偽。読めない時は次の回に読み直す（止めない）。"""

@@ -47,7 +47,8 @@ class World(unittest.TestCase):
         os.makedirs(self.proc)
         self.t = T0
         self.mark = {"env": ME, "gen": 3, "since": "2026-12-01T00:00:00Z"}
-        self.comments = []            # #1 のコメントの 1 行目
+        self.comments = []            # #1 のコメントの 1 行目（書き手は OWNER。他人の物は self.foreign）
+        self.foreign = []             # 書き手が NONE のコメントの 1 行目（公開のリポジトリ：誰でも書ける）
         self.tools = []               # 呼ばれた命令（名と引数）
         self.fail_tool = {}           # 名 → 終了の値（1 回だけ）
         self.answers = []             # 端末の問いへの答え（無ければ「はい」）
@@ -67,7 +68,9 @@ class World(unittest.TestCase):
             self.assertEqual(argv[1], "api")
             if "--paginate" in argv:
                 self.assertIn("issues/1/comments?since=", argv[3])
-                return subprocess.CompletedProcess(argv, 0, "".join(c + "\n" for c in self.comments), "")
+                self.assertIn("author_association", argv[-1])
+                rows = [f"OWNER\t{c}" for c in self.comments] + [f"NONE\t{c}" for c in self.foreign]
+                return subprocess.CompletedProcess(argv, 0, "".join(r + "\n" for r in rows), "")
             if argv[2:] == [f"repos/{role.MARK_DEST}", "--jq", ".full_name"]:
                 return subprocess.CompletedProcess(argv, 0, role.MARK_DEST + "\n", "")
             self.assertEqual(argv[2], f"repos/{role.MARK_DEST}/contents/{role.MARK}")
@@ -177,6 +180,16 @@ class ResearchTests(World):
         code, out = self.main("research", "--form", "beta")
         self.assertEqual(code, 1)
         self.assertEqual(self.asked, [])
+
+    def test_marker_by_outsider_is_not_ready(self):
+        """C の #211：書き手が NONE（誰でも）の「準備：済み」では進まない。"""
+        self.foreign = [TH.READY]
+        def stop_here():
+            raise TH.Stop("試験：待ちを打ち切る")
+        self.on_wait = [stop_here]
+        code, out = self.main("research", "--form", "beta")
+        self.assertEqual(code, 1, out)
+        self.assertEqual((self.asked, self.killed, self.tools), ([], [], []))
 
     def test_no_answer_changes_nothing(self):
         self.comments = [TH.READY]
@@ -330,6 +343,13 @@ class BackupTests(World):
         self.on_wait = [stop_here]
         self.main("backup")
         self.assertEqual(self.opened, ["session-b"])                             # 答えていない場所だけ開き直す
+
+    def test_done_by_outsider_does_not_end_the_check(self):
+        """C の #211：書き手が NONE の「確かめ終わり」では止めない（上限まで待つ）。"""
+        self.on_wait = [self.research_gives, lambda: self.foreign.append(TH.DONE)]
+        code, out = self.main("backup")
+        self.assertEqual(code, 0, out)
+        self.assertIn("上限の 4 時間を過ぎた", out)
 
     def test_untrusted_role_is_not_started(self):
         self.answers = ["はい", "いいえ"]                                         # b だけ答えていない
