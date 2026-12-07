@@ -70,8 +70,8 @@ class MeterTests(unittest.TestCase):
     def test_numbers_from_the_transcript(self):
         code, r, out = self.main()
         self.assertEqual(code, 0)
-        self.assertEqual(r["今の文脈の量（最後の応答の入力＋キャッシュの読み＋キャッシュの書き、トークン）"], "3,017")
-        self.assertEqual(r["応答の数"], "3")
+        self.assertEqual(r["最後の応答の入力の量（入力＋キャッシュの読み＋キャッシュの書き、トークン）"], "3,017")
+        self.assertEqual(r["応答の数（モデルを起こした回数）"], "3")
         self.assertEqual(r["入力・出力・キャッシュの読み・キャッシュの書きの累積（トークン）"], "22・600・6,000・60")
         self.assertEqual(r["経過（時間）"], "0.3")                                 # 0 分から 21 分
         self.assertEqual(r["動いていた時間（時間）"], "0.1")                       # 0→1→1→2→3（3 分）＋20→21（1 分）＝ 4 分
@@ -127,6 +127,46 @@ class MeterTests(unittest.TestCase):
         code, r, _ = self.main("--role", "g")
         self.assertEqual(r["待ちの時間（時間）"], "0.5、今も開いている待ち 1.0 時間")
         self.assertIn("a〜g", self.main("--role", "x")[2])
+
+    def test_window_counts_only_the_task(self):
+        """B 7492107839 の 4：課題の始めと終わりの差（窓の中の物だけ。会話の全体の累積ではない）。"""
+        code, r, out = self.main("--since", "2026-12-07T10:02:00Z", "--until", "2026-12-07T10:20:30Z")
+        self.assertEqual(code, 0, out)
+        self.assertIn("== 窓：2026-12-07T10:02:00Z → 2026-12-07T10:20:30Z（課題の始めと終わりの差", out)
+        self.assertEqual(r["応答の数（モデルを起こした回数）"], "1")                          # m2 だけ
+        self.assertEqual(r["入力・出力・キャッシュの読み・キャッシュの書きの累積（トークン）"], "5・200・2,000・0")
+        self.assertEqual(r["最後の応答の入力の量（入力＋キャッシュの読み＋キャッシュの書き、トークン）"], "2,005")
+        self.assertEqual(r["要約（圧縮）の回数"], "1")
+        self.assertEqual(r["経過（時間）"], "0.3")                                          # 10:02 → 10:20
+        code, r, _ = self.main("--since", "2026-12-07T10:21:00Z")                      # 終わりの既定は今
+        self.assertEqual(r["応答の数（モデルを起こした回数）"], "1")                          # m3 だけ
+        self.assertEqual(r["要約（圧縮）の回数"], "0")
+
+    def test_window_clips_waits_and_lists_refs(self):
+        d = os.path.join(self.work, ".arh-waits")
+        os.makedirs(d, mode=0o700)
+        with open(os.path.join(d, "g.log"), "w") as f:
+            for x in ({"role": "g", "kind": "user", "on": [], "since": "2026-12-07T10:00:00Z"},
+                      {"role": "g", "clear": "2026-12-07T10:30:00Z"},
+                      {"role": "g", "kind": "user", "on": [], "since": "2026-12-07T11:00:00Z"}):
+                f.write(json.dumps(x) + "\n")
+        code, r, out = self.main("--role", "g", "--since", "2026-12-07T10:15:00Z", "--until", "2026-12-07T11:30:00Z",
+                                 "--refs", "t0m0h1r0/ai-research-harness#200", "t0m0h1r0/ai-research-harness#211")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(r["待ちの時間（時間）"], "0.2、今も開いている待ち 0.5 時間")          # 0.25 → 0.2（丸め）・11:00〜11:30
+        self.assertEqual(r["成果・手戻り（GitHub の番号）"], "t0m0h1r0/ai-research-harness#200・t0m0h1r0/ai-research-harness#211")
+        self.assertIn("読みの限り：副の会話（sidechain）は数えていない", out)
+
+    def test_window_refusals(self):
+        for args, word in ((["--since", "昨日"], "ISO の時刻"), (["--since", "2026-12-07T11:00:00Z", "--until", "2026-12-07T10:00:00Z"], "始め ≦ 終わり"),
+                           (["--until", "x"], "ISO の時刻"), (["--refs", "200"], "<owner/repo#番号>")):
+            code, _, out = self.main(*args)
+            self.assertEqual(code, 1, args)
+            self.assertIn(word, out, args)
+        code, r, out = self.main()
+        self.assertNotIn("== 窓", out)
+        self.assertEqual(r["応答の数（モデルを起こした回数）"], "3")                          # 窓なし：全体（今まで通り）
+        self.assertEqual(r["成果・手戻り（GitHub の番号）"], "未（--refs で並べる）")
 
 
 if __name__ == "__main__":
