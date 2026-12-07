@@ -10,8 +10,10 @@
   3 最新の保全 … 非公開の置き先の最新の写しの日時と、その後の経過（読むだけ）
   4 印 … envmark の status と同じ読み（この環境が書いてよいか・別の環境か・世代）
   v0.5 の前の確かめ（B 7488418223 の 2。読むだけで足せる物だけ）：
-  5 成果の取りこぼし … 作業の場所の下の各クローン（<作業>/<名>・<作業>/session-<x>/<名> の git の場所）の「手の変更」の数と
-        「push していない commit」の数（上流の無い枝は「上流なし」）。全て 0 なら「済み」
+  5 成果の取りこぼし … 作業の場所の下の各クローン（<作業>/<名>・<作業>/session-<x>/<名> の git の場所。git worktree の作業木を
+        含む）の「手の変更」の数と
+        「push していない commit」の数（上流の無い枝は「上流なし」）。全て 0 なら「済み」。git は --no-optional-locks で読む
+        （index を書き直さない・ロックを取らない：ほかの役割のクローンを書き換えない）
   6・7・8 … 役割の待ちに載っていない計算・役割の外の後ろの処理・その写しで予備の側の復元の空流しが通る事は「人が確かめる」
 終了の値：0（読めない段が在れば 1）。
 """
@@ -48,10 +50,10 @@ def clones(work: str) -> list[str]:
     out = []
     for top in sorted(os.listdir(work)) if os.path.isdir(work) else []:
         p = os.path.join(work, top)
-        if os.path.isdir(os.path.join(p, ".git")):
+        if os.path.exists(os.path.join(p, ".git")):                 # .git がファイル（git worktree の作業木）も数える
             out.append(p)
         elif top.startswith("session-") and os.path.isdir(p) and not os.path.islink(p):
-            out += [os.path.join(p, n) for n in sorted(os.listdir(p)) if os.path.isdir(os.path.join(p, n, ".git"))]
+            out += [os.path.join(p, n) for n in sorted(os.listdir(p)) if os.path.exists(os.path.join(p, n, ".git"))]
     return out
 
 
@@ -60,8 +62,10 @@ def unsaved(work: str, run: Callable[..., Any]) -> tuple[list[str], bool]:
     lines, bad = [], False
     for c in clones(work):
         name = os.path.relpath(c, work)
-        st = run(["git", "-C", c, "status", "--porcelain"], capture_output=True, text=True, timeout=60)
-        up = run(["git", "-C", c, "rev-list", "--count", "@{u}..HEAD"], capture_output=True, text=True, timeout=60)
+        # C の #198：status は既定で .git/index を書き直し index.lock を取る（ほかの役割のクローンを書き換えない）
+        st = run(["git", "--no-optional-locks", "-C", c, "status", "--porcelain"], capture_output=True, text=True, timeout=60)
+        up = run(["git", "--no-optional-locks", "-C", c, "rev-list", "--count", "@{u}..HEAD"],
+                 capture_output=True, text=True, timeout=60)
         if st.returncode != 0:
             lines.append(f"{name}：読めない")
             bad = True
