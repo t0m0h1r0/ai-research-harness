@@ -401,6 +401,29 @@ class UpdateTests(unittest.TestCase):
         code, out = self.w.main("--update", "--snapshot", LATER, "--expect-base", STAMP)
         self.assertEqual(code, 1, out)
 
+    def test_expect_base_refuses_a_target_the_base_did_not_have(self):
+        """E の #208 の軽微 1：前の写しに無い名で、戻し先に今ある物（後から足された）も止める。"""
+        self.later(**{"memory/new.md": b"n2\n"})
+        with open(os.path.join(self.mem, "new.md"), "wb") as f:
+            f.write(b"local\n")
+        code, out = self.w.main("--update", "--snapshot", LATER, "--expect-base", STAMP)
+        self.assertEqual(code, 1, out)
+        self.assertIn("前の写しと違う（memory/new.md）", out)
+        self.assertEqual(self.read(os.path.join(self.mem, "new.md")), b"local\n")
+
+    def test_aside_place_taken_stops_before_writing_it(self):
+        """E の #208 の軽微 2：退け先が既に在る（同じ秒に 2 回）時は、退けずに止まる（上書きしない）。"""
+        self.later(**{"memory/a.md": b"a2\n"})
+        write, _, _ = RS.update_plan(os.path.join(os.path.dirname(self.w.snap), LATER), self.w.work, self.w.home, None)
+        keep = os.path.join(self.w.work, "restore", "before-20261207T120000Z", "memory", "a.md")
+        os.makedirs(os.path.dirname(keep))
+        with open(keep, "wb") as f:
+            f.write(b"earlier\n")
+        with self.assertRaises(RS.Stop):
+            RS.apply_update(write, self.w.work, "20261207T120000Z")
+        self.assertEqual(self.read(keep), b"earlier\n")
+        self.assertEqual(self.read(os.path.join(self.mem, "a.md")), b"a\n")
+
     def test_link_or_odd_target_stops(self):
         self.later(**{"memory/a.md": b"a2\n"})
         os.remove(os.path.join(self.mem, "a.md"))
