@@ -1059,7 +1059,7 @@ class EndReasonFollowupTests(Base):
 
 
 class ParentRecordRaceTests(Base):
-    """CI の揺れ（#1 7492981468）の原因の固定：親（run_job・resume）が記録を読んでから pid を書く間に、子（_exec）の
+    """CI の揺れ（#1 7492981468）の原因の固定：親（run_job・resume の _relaunch）が記録を読んでから pid を書く間に、子（_exec）の
     書いた phase・end_reason を古い中身で消していた。親の読みの直後に遅れを差し込み、子が先に書く形を毎回作る。"""
 
     def slow_parent_reads(self, delay=1.0):
@@ -1067,7 +1067,7 @@ class ParentRecordRaceTests(Base):
 
         def slow(path):
             data = real(path)
-            if sys._getframe(1).f_code.co_name in ("run_job", "resume") and path.endswith(".json"):
+            if sys._getframe(1).f_code.co_name in ("run_job", "_relaunch") and path.endswith(".json"):
                 time.sleep(delay)                                            # 子がこの間に書く
             return data
         patch = mock.patch.object(jb, "read_json", slow)
@@ -1088,11 +1088,18 @@ class ParentRecordRaceTests(Base):
                         self.rec(a["id"]))
 
     def test_resume_end_is_not_erased_by_the_parent(self):
-        a = self.run_direct([PY, "-c", "import os,sys;sys.exit(0 if os.path.exists(\"ok\") else 3)"], label="again2")     # 1 回目は失敗で終わる（再開できる形）
+        """同じ写しで再開する経路（_relaunch）。写しの無い再開は run_job を通る（上の試験と同じ）。"""
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "s.py"), "import os,sys;sys.exit(0 if os.path.exists(os.path.join(os.environ['ARH_JOB_ORIGIN'], 'ok')) else 3)\n")
+        subprocess.run(["git", "-C", self.cwd, "add", "s.py"], check=True, env=env)
+        subprocess.run(["git", "-C", self.cwd, "commit", "-qm", "c"], check=True, env=env)
+        a = self.run_direct([PY, "s.py"], label="again2", snapshot=True)        # 1 回目は失敗で終わる（再開できる形）
         a["_proc"].wait(timeout=20)
+        self.assertEqual(self.rec(a["id"])["end_reason"], "failed")
         write(os.path.join(self.cwd, "ok"), "")
         self.slow_parent_reads()
         r = jb.resume(self.st, a["id"], launcher="direct")
+        self.assertTrue(r.get("resumed"))
         self.procs.append(r["_proc"])
         r["_proc"].wait(timeout=20)
         rec = self.rec(a["id"])
