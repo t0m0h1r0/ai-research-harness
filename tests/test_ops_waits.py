@@ -413,8 +413,8 @@ class WaitsTests(unittest.TestCase):
                  {"role": "c", "done_seen": s(0, 30), "done_seen_for": s(0), "done_at": s(0, 20)},
                  {"role": "c", "clear": s(1, 20)},                               # 済んでから 1.0
                  {"role": "c", "kind": "merge", "on": ["basilisk-cupy#2"], "since": s(2), "note": ""},
-                 {"role": "c", "done_seen": s(1, 0), "done_seen_for": s(0), "done_at": s(0, 50)},   # 前の待ちの物：付かない
                  {"role": "c", "done_seen": s(3), "done_seen_for": s(2), "done_at": None},          # 済んだ時刻が読めない
+                 {"role": "c", "done_seen": s(4), "done_seen_for": s(0), "done_at": s(0, 50)},       # 前の待ちの物：付かない
                  {"role": "c", "clear": s(6)})                                    # F が見てから 3.0
         code, out = self.main("stats", at=T0 + dt.timedelta(hours=7))
         self.assertIn("| c | 2 | 5.3 | 2・2.0 | 0・― | ― |", out)              # 平均 (1.0 + 3.0) / 2
@@ -443,7 +443,7 @@ class WaitsTests(unittest.TestCase):
         with open(other, "w") as f:
             f.write(json.dumps({"role": "b", "kind": "user", "on": [], "since": "2026-12-07T09:00:00Z"}) + "\n")
         os.symlink(other, os.path.join(d, "b.log"))                            # リンクはたどらない
-        self.log("e", "{壊れ", '["配列"]', {"role": "e", "kind": "user", "on": [], "since": "2026-12-07T09:00:00"},   # 時差なし
+        self.log("e", "{壊れ", '["配列"]', '"kind since clear"', {"role": "e", "kind": "user", "on": [], "since": "2026-12-07T09:00:00"},   # 時差なし
                  {"role": "e", "clear": "2026-12-07T09:30:00Z"})
         code, out = self.main("stats", at=T0)
         self.assertEqual(code, 0)
