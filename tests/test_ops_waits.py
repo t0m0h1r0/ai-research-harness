@@ -330,5 +330,34 @@ class WaitsTests(unittest.TestCase):
         self.assertIn("記録が無いか壊れている", self.main("notified", "d")[1])
 
 
+    # #190 の E の軽微
+    def test_head_only_in_the_first_line(self):
+        self.pr("ai-research-harness#181")
+        self.main("set", "g", "verdict", "ai-research-harness#181", "--by", "c")
+        self.comments["ai-research-harness#181"] = [
+            c("C 監修", "#181 head `1111111`：**判定：OK**\n\n再判定の対象：cc2eaf8 を次に見る", "2026-12-07T10:30:00Z")]
+        _, r = self.rows(T0)
+        self.assertEqual(r["g"]["state"], "待っている")                          # 本文の後ろの head は数えない
+
+    def test_notified_role_shape_and_history(self):
+        self.main("set", "c", "user")
+        for bad in ("ab", "../x", "h"):
+            code, out = self.main("notified", bad)
+            self.assertEqual(code, 1, bad)
+            self.assertIn("a〜g", out)
+        self.assertEqual(self.main("notified", "c", at=T0 + dt.timedelta(minutes=5))[0], 0)
+        with open(os.path.join(self.work, ".arh-waits", "c.log")) as f:
+            lines = [json.loads(x) for x in f]
+        self.assertEqual(lines[-1], {"role": "c", "notified": "2026-12-07T10:05:00Z"})   # 履歴に足す
+
+    def test_job_mark_in_the_same_second(self):
+        job = os.path.join(self.work, "end.mark")
+        open(job, "w").close()
+        os.utime(job, (T0.timestamp(), T0.timestamp()))                        # 待ち始めと同じ秒：新しい側
+        self.main("set", "e", "job", f"file:{job}")
+        _, r = self.rows(T0)
+        self.assertEqual(r["e"]["state"], "済んでいる（動かす）")
+
+
 if __name__ == "__main__":
     unittest.main()
