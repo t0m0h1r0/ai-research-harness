@@ -361,6 +361,27 @@ class RunnerTests(World):
         code, out = self.main("score", "r00000009", "--tests", self.task, "--entry", "../task.md")
         self.assertIn("入口", out)
 
+    def test_link_appearing_after_the_first_check_is_not_followed(self):
+        """写す前の確かめの後にリンクが置かれても（競り合い）、写す時に辿らず、写した後の確かめで止める。"""
+        secret = os.path.join(self.root, "secret2.txt")
+        with open(secret, "w") as f:
+            f.write("SECRET-AFTER-CHECK\n")
+        w = os.path.join(self.base, "keep", "r0000000c", "work")
+        os.makedirs(w)
+        os.symlink(secret, os.path.join(w, "late.txt"))
+        real, n = RN.plain_tree, []
+
+        def late(root):
+            n.append(root)
+            if len(n) > 2:                                                     # 写す前の 2 回は、リンクが無かった形
+                real(root)
+        with mock.patch.object(RN, "plain_tree", late):
+            code, out = self.main("score", "r0000000c", "--tests", self.task, "--entry", "task.md")
+        self.assertEqual(code, 1, out)
+        self.assertIn("リンクか通常でない物が在る（work/late.txt）", out)
+        self.assertNotIn("SECRET-AFTER-CHECK", out)
+        self.assertFalse([c for c in self.calls if "unshare" in c[1]])
+
     def test_run_refuses_without_network_rules(self):
         """C の #219 の 3：通信の絞りが外れている時は流さない（規則・中継・github.com への直の接続）。"""
         self.net_ok = False
@@ -418,6 +439,7 @@ class RunnerTests(World):
         self.assertEqual(code, 1)
         offs = [c[1] for c in self.calls if c[1][:1] in (["iptables"], ["ip6tables"]) and c[1][1] in ("-F", "-D", "-X")]
         self.assertEqual(len(offs), 6)                                         # 入れた物を外した
+        self.assertIn((os.getpid(), signal.SIGTERM), self.killed)               # 中継も番号で止めた
 
 
 if __name__ == "__main__":
