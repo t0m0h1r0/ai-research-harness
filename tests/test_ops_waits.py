@@ -69,7 +69,8 @@ class WaitsTests(unittest.TestCase):
         self.assertEqual(os.stat(os.path.join(d, "g.json")).st_mode & 0o777, 0o600)
         with open(os.path.join(d, "g.json")) as f:
             self.assertEqual(json.load(f), {"role": "g", "kind": "verdict", "on": ["ai-research-harness#181"],
-                                            "since": "2026-12-07T10:00:00Z", "note": "C・E の判定待ち"})
+                                            "since": "2026-12-07T10:00:00Z", "note": "C・E の判定待ち",
+                                            "by": "ce"})
         self.assertEqual(self.main("clear", "g")[0], 0)
         self.assertFalse(os.path.exists(os.path.join(d, "g.json")))
         with open(os.path.join(d, "g.log")) as f:
@@ -81,7 +82,8 @@ class WaitsTests(unittest.TestCase):
                            (["set", "g", "merge", "other-repo#1"], "相手は"),
                            (["set", "g", "merge", "file:/x"], "相手は"),
                            (["set", "g", "verdict"], "相手が要る"),
-                           (["set", "g", "user", "--note", "x" * 201], "200 字")):
+                           (["set", "g", "user", "--note", "x" * 201], "200 字"),
+                           (["set", "g", "verdict", "basilisk-cupy#1", "--by", "f"], "--by は")):
             code, out = self.main(*args)
             self.assertEqual(code, 1, args)
             self.assertIn(word, out, args)
@@ -96,12 +98,33 @@ class WaitsTests(unittest.TestCase):
             c("E 品質保証", "判定：OK cc2eaf8", "2026-12-07T10:40:00Z", assoc="NONE")]             # 持ち主でない：数えない
         _, r = self.rows(T0 + dt.timedelta(hours=1))
         self.assertEqual(r["g"]["state"], "待っている")
-        self.assertIn("判定の来た担当：C（待ち始めた後）", r["g"]["targets"][0])
+        self.assertIn("判定の来た担当：C／待つ担当：C・E（待ち始めた後）", r["g"]["targets"][0])
         self.assertEqual(r["g"]["hours"], 1.0)
         self.comments["ai-research-harness#181"].append(c("E 品質保証", "#181 head `cc2eaf8`：**判定：OK**",
                                                           "2026-12-07T10:50:00Z"))
         _, r = self.rows(T0 + dt.timedelta(hours=1))
         self.assertEqual(r["g"]["state"], "済んでいる（動かす）")              # 要修正でも、待っていた役割が動く番
+
+    def test_verdict_by_one_reviewer(self):
+        """C の #182 の要修正 2：E の OK が既に有効で、C の取り直しだけを待つ（--by c）。E は待ち始める前・C は後 → 済んでいる。"""
+        self.pr("basilisk-cupy#575")
+        code, out = self.main("set", "a", "verdict", "basilisk-cupy#575", "--by", "c")
+        self.assertIn("C・E の判定（C）", out)
+        self.comments["basilisk-cupy#575"] = [c("E 品質保証", "head `abc1234`：**判定：OK**", "2026-12-07T09:00:00Z")]
+        _, r = self.rows(T0)
+        self.assertEqual(r["a"]["state"], "待っている")
+        self.comments["basilisk-cupy#575"].append(c("C 監修", "head `abc1234`：**判定：OK**", "2026-12-07T10:20:00Z"))
+        _, r = self.rows(T0)
+        self.assertEqual(r["a"]["state"], "済んでいる（動かす）")
+        self.main("set", "a", "verdict", "basilisk-cupy#575", "--by", "c,e")        # 既定と同じ：両方
+        _, r = self.rows(T0)
+        self.assertEqual(r["a"]["state"], "待っている")
+
+    def test_user_without_target_is_not_machine_readable(self):
+        """C の #182 の要修正 1：相手なしの user も「機械では読めない」（「待っている」と読み違えない）。"""
+        self.main("set", "c", "user", "--note", "ユーザーの判断待ち")
+        _, r = self.rows(T0)
+        self.assertEqual(r["c"]["state"], "機械では読めない")
 
     def test_approval_merge_closed_user_job_empty(self):
         self.pr("ai-research-harness#181")

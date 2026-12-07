@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """v0.3.0（ai-research-harness #1、B 7480854347）：待ちの理由の記録と、止まりの検出。
 
-    python3 -I tools/ops/waits.py set <a〜g> <種類> [<repo#番号> | file:<場所> ...] [--note <短い文>]
+    python3 -I tools/ops/waits.py set <a〜g> <種類> [<repo#番号> | file:<場所> ...] [--by c,e] [--note <短い文>]
     python3 -I tools/ops/waits.py clear <a〜g>
     python3 -I tools/ops/waits.py check [--json]
 
@@ -11,7 +11,8 @@
 種類：verdict（C・E の判定）・approval（F の承認）・merge（マージ）・job（計算の終わり：file:<終わりの印の場所>）・
 user（ユーザー）・empty（キューが空）。
 確かめ（check、読むだけ）：役割ごとに、記録の相手を GitHub（gh api、読むだけ）と終わりの印に照らし、次のどれかを出す。
-  済んでいる（動かす）     … 相手が全て済んだ：verdict＝C と E の両方が、待ち始めた後に判定のコメントを書いた（OK でも要修正でも、
+  済んでいる（動かす）     … 相手が全て済んだ：verdict＝--by の担当（既定 c,e。取り直しで片方だけを待つ時は --by c など）の全てが、
+                            待ち始めた後に判定のコメントを書いた（OK でも要修正でも、
                             待っていた役割が動く番）／approval＝待ち始めた後に【F の「承認」のコメント／merge＝マージ済み／
                             job＝終わりの印が在る／empty＝その役割のキューが空でなくなった／どの種類も、相手が閉じた・マージ済み
   待っている              … まだ済んでいない相手が在る（済んだ相手・まだの相手を並べる）
@@ -85,7 +86,7 @@ def gh(run: Callable[..., Any], path: str) -> Any:
     return json.loads(p.stdout)
 
 
-def target_done(run: Callable[..., Any], kind: str, t: str, since: str) -> tuple[bool | None, str]:
+def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str = "ce") -> tuple[bool | None, str]:
     """1 つの相手が済んだか（True・False・None＝機械では読めない）と、その理由。"""
     if t.startswith("file:"):
         return (os.path.exists(t[5:]), "終わりの印が在る" if os.path.exists(t[5:]) else "終わりの印がまだ無い")
@@ -107,10 +108,11 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str) -> tuple
     cs = [c for c in gh(run, f"repos/{repo}/issues/{n}/comments?per_page=100")
           if c.get("author_association") in TRUSTED and c.get("created_at", "") >= since]
     if kind == "verdict":
-        got = [w for w in ("C", "E") if any((c.get("body") or "").lstrip().startswith(REVIEWERS[w])
+        want = [w for w in ("C", "E") if w.lower() in by]
+        got = [w for w in want if any((c.get("body") or "").lstrip().startswith(REVIEWERS[w])
                                            and word(c.get("body") or "") is not None for c in cs)]
-        return len(got) == 2, ("C・E の判定が来た" if len(got) == 2 else
-                               f"判定の来た担当：{'・'.join(got) or 'なし'}（待ち始めた後）")
+        return len(got) == len(want), (f"{'・'.join(want)} の判定が来た" if len(got) == len(want) else
+                                       f"判定の来た担当：{'・'.join(got) or 'なし'}／待つ担当：{'・'.join(want)}（待ち始めた後）")
     if kind == "approval":
         ok = any((c.get("body") or "").lstrip().startswith("【F") and "承認" in (c.get("body") or "") for c in cs)
         return ok, "F の承認が来た" if ok else "F の承認がまだ"
@@ -147,12 +149,14 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[d
                 done = []
                 for t in rec.get("on", []):
                     try:
-                        done.append(target_done(run, rec["kind"], t, since))
+                        done.append(target_done(run, rec["kind"], t, since, rec.get("by", "ce")))
                     except Exception as e:                      # noqa: BLE001
                         done.append(("err", f"読めない（{type(e).__name__}）"))
                         unread = True
             row["targets"] = [f"{t}：{why}" for t, (_, why) in zip(rec.get("on", []) or ["キュー"], done)]
-            if any(d == "err" for d, _ in done):
+            if rec["kind"] == "user" and not any(d == "err" for d, _ in done):   # C の #182：相手が無くても人の答え
+                row["state"] = "機械では読めない" if not any(d is True for d, _ in done) else "済んでいる（動かす）"
+            elif any(d == "err" for d, _ in done):
                 row["state"] = "読めない（GitHub か相手の形）"
             elif done and all(d is True for d, _ in done):
                 row["state"] = "済んでいる（動かす）"
@@ -174,6 +178,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     s1.add_argument("kind")
     s1.add_argument("on", nargs="*")
     s1.add_argument("--note", default="")
+    s1.add_argument("--by", default="c,e", help="verdict で待つ担当（c・e・c,e）")
     s2 = sub.add_parser("clear")
     s2.add_argument("role")
     s3 = sub.add_parser("check")
@@ -194,11 +199,17 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 raise Stop(f"{a.kind} は相手が要る")
             if len(a.note) > 200:
                 raise Stop("--note は 200 字まで")
+            by = "".join(sorted(set(a.by.replace(",", "").lower())))
+            if not by or set(by) - {"c", "e"}:
+                raise Stop("--by は c・e・c,e")
             rec = {"role": a.role, "kind": a.kind, "on": a.on, "since": stamp, "note": a.note}
+            if a.kind == "verdict":
+                rec["by"] = by
             d = place(work)
             write(os.path.join(d, f"{a.role}.json"), json.dumps(rec, ensure_ascii=False) + "\n")
             write(os.path.join(d, f"{a.role}.log"), json.dumps(rec, ensure_ascii=False) + "\n", append=True)
-            print(f"== 待ちを記録した：{a.role}・{KINDS[a.kind]}・{' '.join(a.on) or '―'}（{stamp} から）", file=out)
+            print(f"== 待ちを記録した：{a.role}・{KINDS[a.kind]}{'（' + '・'.join(by.upper()) + '）' if a.kind == 'verdict' else ''}・"
+                  f"{' '.join(a.on) or '―'}（{stamp} から）", file=out)
             return 0
         if a.cmd == "clear":
             d = place(work)
