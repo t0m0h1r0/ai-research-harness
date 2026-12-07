@@ -117,7 +117,7 @@ class SwitchTests(unittest.TestCase):
         with open(os.path.join(d, "b.json"), "w") as f:
             f.write("{壊れ")
         code, r, _ = self.rows()
-        self.assertEqual(r["1・2 このホストの役割を閉じた"][:2], ["まだ", "読めない印 b |"])
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][:2], ["まだ", "読めない印 b（印が無い：どちらの側か読めない） |"])
         os.remove(os.path.join(d, "b.json"))
         with open(os.path.join(d, "a.json"), "w") as f:                       # 死んだ印（起動の時刻が違う）
             json.dump({"pid": os.getpid(), "starttime": "0"}, f)
@@ -128,6 +128,25 @@ class SwitchTests(unittest.TestCase):
         self.mark = {"env": "壊れ"}                                            # 印を読めない
         code, r, _ = self.rows()
         self.assertEqual((code, r["4 書いてよい環境の印"][0]), (1, "読めない"))
+
+    def test_new_side_does_not_say_done(self):
+        """B 7487918602：印が別の環境を指す（新しい側で流した）時、段 1・2 は「済み」と出さず、前の環境の側は前のホストで、と書く。"""
+        with open(os.path.join(self.work, ".arh-env"), "w") as f:
+            f.write("env-bbbb2222\n")
+        self.mark = {"env": "env-aaaa1111", "gen": 1, "since": "2026-12-07T15:00:00Z"}
+        code, r, out = self.rows()
+        state, text = r["1・2 このホストの役割を閉じた"][:2]
+        self.assertEqual(state, "このホストに無い（印の指す前の環境の側ではない）")
+        self.assertIn("前の環境の側（別の環境 env-aaaa1111 が書いてよい", text)
+        self.assertIn("前のホストで switch.py check を流して確かめる", text)
+        self.assertNotIn("| 1・2 このホストの役割を閉じた | 済み", out)
+        self.see(301, ["claude", "rc"], self.work)                             # 新しい側に役割が在れば「まだ」
+        code, r, _ = self.rows()
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][0], "まだ（このホストに在る）")
+        self.mark = {"env": "env-bbbb2222", "gen": 2, "since": "2026-12-07T16:00:00Z"}   # このホストが印の指す環境
+        os.remove(os.path.join(self.proc, "301", "cmdline")); os.remove(os.path.join(self.proc, "301", "cwd")); os.rmdir(os.path.join(self.proc, "301"))
+        code, r, _ = self.rows()
+        self.assertEqual(r["1・2 このホストの役割を閉じた"][:2], ["済み", "橋・印・窓・claude の処理なし（このホスト＝印の指す環境） |"])
 
     def test_other_env_mark(self):
         self.mark = {"env": "env-0000abcd", "gen": 5, "since": "2026-12-07T09:00:00Z"}
