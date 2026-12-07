@@ -3,7 +3,8 @@
 止める・状態を見る 1 つの命令。役割ごとに端末の多重（tmux）の窓を 1 つ作り、その中で claude を起こす。
 
     python3 -I tools/ops/role.py status [--queue]
-    python3 -I tools/ops/role.py start <a〜g> [--task <owner/repo#番号>] [--trial]
+    python3 -I tools/ops/role.py start <a〜g> [--task <owner/repo#番号>] [--trial] [--ask]
+    python3 -I tools/ops/role.py first <a〜g>
     python3 -I tools/ops/role.py stop <a〜g> [--kill]
 
 起こす（start）：
@@ -30,6 +31,10 @@
   いた（利用枠の枯渇・処理の終了。印は古い）時は、start が同じ物を、古い印の画面の記録から作る。start は、止めた印を見つけると、
   始めの文に「前回の止まり方と、引き継ぎ・止めた印の場所」を添え、--task が無ければ前回の名指しの仕事を引き継ぐ。起こせたら、
   止めた印を消さずに .used-<日時> に名を替える。1 つの命令（start <x>）で戻れる。
+引き継ぎの問い（v0.5 の T3、#206 の 4 節）：start --ask は、始めの文に問いの紙（docs/v0.5-handover-questions.md）の 7 つを
+  添える（答えるだけで、答えは GitHub に書かない頼み。答えた後は 7 の 1 手から続ける。--trial と違い、仕事は続ける）。
+  first <x>：動いている（か止めた）役割の、今の画面の記録から「画面に出た行」を作って出す（読むだけ。ファイルを作らない・
+  書かない。止める時の first.md と同じ取り出し）。照らし（B）が、止める前に最初の答えを読むため。
 作業の紙（v0.5）：<作業>/session-<x>/handover/now.md が在れば（リンクでない）、始めの文に「最初に読む」を添える（memo.py）。
 状態（status）：役割ごとに、印・生きているか・窓・作業の場所が合う claude の処理・橋の有無。読むだけ。壊れた印は、その役割の行に
   「読めない」と出して続ける。--queue（v0.2.0-3）：研究と基盤のリポジトリの開いている Issue・PR を 1 回ずつ読み（gh、読むだけ）、
@@ -48,6 +53,7 @@ import shlex
 import re
 import shutil
 import signal
+import stat
 import unicodedata
 import subprocess
 import sys
@@ -117,7 +123,18 @@ class Tmux:
         return out
 
 
-def start_text(role: str, work: str, task: str | None, trial: bool) -> str:
+ASK = ("続けて、次の 7 つに答えてください（答えるだけ。この答えは GitHub に書かない）。"
+       "1. 研究の目的と、必須の要件（正本：basilisk-cupy #145 の先頭・docs/notes/111_new_policy_r0_r4.md）。"
+       "2. ユーザーの承認と、その条件（今、自分の役割に効いている物）。"
+       "3. 未完了の仕事と、その順（自分の owner・needs、PR を含む）。"
+       "4. 監修の結果（自分の PR の C・E の最新の判定と、名指した head）。"
+       "5. 未解決の指摘（自分の物に付いた、まだ直していない指摘）。"
+       "6. 実験の状態（流れている物・終わりの印・記録の場所。無ければ「無い」）。"
+       "7. 次に行う具体の 1 手（どの Issue・PR で、何をするか）。"
+       "答えた後は、7 の 1 手から仕事を続けてください。")
+
+
+def start_text(role: str, work: str, task: str | None, trial: bool, ask: bool = False) -> str:
     t = (f"あなたは役割 {role.upper()}。{work}/CLAUDE.md と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の自分の行を"
          f"読み、自分のキュー（GitHub の owner:{role}・needs:{role}、PR を含む）から始めてください。")
     if task:
@@ -125,6 +142,8 @@ def start_text(role: str, work: str, task: str | None, trial: bool) -> str:
     if trial:
         t += ("これは確かめの起動です。GitHub に書かないでください（コメント・ラベル・Issue・PR・push をしない）。"
               "読んで、何から再開するかを答えるだけにしてください。")
+    if ask:
+        t += ASK
     return t
 
 
@@ -521,6 +540,30 @@ def read_stopped(work: str, role: str) -> dict[str, Any] | None:
     return d
 
 
+def first(work: str, role: str, out) -> int:
+    """今の画面の記録から「画面に出た行」を出す（読むだけ）。印が無い・記録の場所が handover の下でない時は止まる。"""
+    lk = read_lock(work, role)
+    if not lk:
+        raise Stop(f"役割 {role} の印が無い（動いていない）：止めた後は handover の下の first.md を読む")
+    rec = lk.get("records") or {}
+    hd = os.path.join(work, f"session-{role}", "handover")
+    if not (isinstance(rec.get("screen"), str) and os.path.dirname(rec["screen"]) == hd):
+        raise Stop(f"印の画面の記録の場所が {hd} の下でない")
+    try:
+        fd = os.open(rec["screen"], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        raise Stop("画面の記録を読めない（無いかリンク）") from None
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            raise Stop("画面の記録が通常のファイルでない")
+        data = f.read()
+    seen, _ = screen_text(data)
+    print(f"<!-- 画面の記録 {os.path.basename(rec['screen'])}（{len(data)} バイト）から role.py first が取り出した。"
+          f"起こした：{lk.get('started')}、問い：{'はい' if lk.get('ask') else 'いいえ'} -->", file=out)
+    print("\n".join(seen), file=out)
+    return 0
+
+
 def after_stop(work: str, role: str, lk: dict[str, Any], reason: str, signal_: str, run: Callable[..., Any] | None,
                out, now: Callable[[], _dt.datetime]) -> None:
     """止めた後（または処理が自分で終わっていた時）に、画面の記録から 2 つを作り、止めた印を残す。失敗は止めを壊さない。"""
@@ -672,7 +715,8 @@ def task_ok(task: str) -> bool:
 
 
 def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: Tmux,
-          ps: list[dict[str, Any]], out, now: Callable[[], _dt.datetime], run: Callable[..., Any] | None = None) -> int:
+          ps: list[dict[str, Any]], out, now: Callable[[], _dt.datetime], run: Callable[..., Any] | None = None,
+          *, ask: bool = False) -> int:
     place = os.path.join(work, f"session-{role}")
     if not os.path.isdir(place):
         raise Stop(f"作業の場所 {place} が無い")
@@ -713,13 +757,13 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
         task = prev["task"]
         print(f"== 前回の名指しの仕事を引き継ぐ：{task}", file=out)
     started = now().strftime("%Y-%m-%dT%H:%M:%SZ")
-    take_lock(work, role, {"pid": None, "starttime": None, "task": task, "trial": trial, "started": started})
+    take_lock(work, role, {"pid": None, "starttime": None, "task": task, "trial": trial, "ask": ask, "started": started})
     try:
         rec = records(place, now().strftime("%Y%m%dT%H%M%SZ"))
     except Stop:
         os.remove(lock_path(work, role))                          # 窓を作る前：取った印を返す
         raise
-    text = start_text(role, work, task, trial)
+    text = start_text(role, work, task, trial, ask)
     memo = os.path.join(place, "handover", "now.md")             # v0.5：役割ごとの作業の紙（#1 G 7489020594・F 7489029389）
     if os.path.isfile(memo) and not os.path.islink(memo):
         text += f"作業の紙 {memo} を最初に読んでください（この環境の中。GitHub には書かない）。"
@@ -738,7 +782,8 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
     st = start_time(pid) if pid else None
     if not st:
         raise Stop(f"role-{role} の窓の処理が見つからない（すぐ終わったか）。番号なしの印を残した：tmux の窓を確かめてから退ける")
-    fill_lock(work, role, {"pid": pid, "starttime": st, "task": task, "trial": trial, "started": started, "records": rec})
+    fill_lock(work, role, {"pid": pid, "starttime": st, "task": task, "trial": trial, "ask": ask, "started": started,
+                           "records": rec})
     pp = tm("pipe-pane", "-o", "-t", f"{SESSION}:role-{role}", "cat >> " + shlex.quote(rec["screen"]))
     if pp.returncode != 0:                                        # 記録が取れなくても役割は動いている：止めずに知らせる
         print(f"== 注意：画面の記録を始められない（tmux pipe-pane の終了 {pp.returncode}）。役割は起きている", file=out)
@@ -807,6 +852,9 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     s1.add_argument("role")
     s1.add_argument("--task")
     s1.add_argument("--trial", action="store_true")
+    s1.add_argument("--ask", action="store_true", help="始めの文に、引き継ぎの問いの 7 つを添える（v0.5 の T3）")
+    s3 = sub.add_parser("first")
+    s3.add_argument("role")
     s2 = sub.add_parser("stop")
     s2.add_argument("role")
     s2.add_argument("--kill", action="store_true")
@@ -823,12 +871,14 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             return queue(run, out) if a.queue else code
         if a.cmd == "stop":
             return stop(work, a.role, a.kill, ps, out, wait, now, a.reason, run)
+        if a.cmd == "first":
+            return first(work, a.role, out)
         claude = a.claude or shutil.which("claude") or os.path.join(os.path.expanduser("~"), ".local", "bin", "claude")
         if not (os.path.isabs(claude) and os.access(claude, os.X_OK)):
             raise Stop(f"claude が見つからない（{claude}）")
         if shutil.which(tm.base[0]) is None:
             raise Stop("tmux が無い（apt-get install tmux）")
-        return start(work, a.role, a.task, a.trial, claude, tm, ps, out, now, run)
+        return start(work, a.role, a.task, a.trial, claude, tm, ps, out, now, run, ask=a.ask)
     except Stop as e:
         print(f"=== ROLE STOP：{e} ===", file=out)
         return 1

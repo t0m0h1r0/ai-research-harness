@@ -127,6 +127,58 @@ class RoleTests(unittest.TestCase):
         self.assertNotIn("最初に", text)
         self.assertNotIn("書かないでください", text)
 
+    def test_start_ask_adds_the_seven_questions(self):
+        """v0.5 の T3：--ask は問いの紙の 7 つを添え、印に ask を残す。--trial と違い、仕事を続ける頼み。"""
+        code, out = self.main("start", "a", "--ask")
+        self.assertEqual(code, 0, out)
+        text = self.wait_argv("a")
+        self.assertIn("続けて、次の 7 つに答えてください（答えるだけ。この答えは GitHub に書かない）", text)
+        for n in range(1, 8):
+            self.assertIn(f"{n}. ", text)
+        self.assertIn("7 の 1 手から仕事を続けてください", text)
+        self.assertNotIn("これは確かめの起動です", text)
+        self.assertIs(self.lock("a")["ask"], True)
+        self.assertEqual(self.main("start", "b")[0], 0)
+        self.assertNotIn("7 つに答えて", self.wait_argv("b"))
+        self.assertIs(self.lock("b")["ask"], False)
+
+    def test_first_reads_the_live_screen_without_writing(self):
+        """v0.5 の T3：first は今の画面の記録から画面に出た行を出すだけ（ファイルを作らない）。"""
+        self.assertEqual(self.main("start", "a", "--ask")[0], 0)
+        self.wait_argv("a")
+        rec = self.lock("a")["records"]
+        with open(os.path.join(HERE, "fixtures", "claude_screen_2.1.332.log"), "rb") as f, open(rec["screen"], "ab") as g:
+            g.write(f.read())
+        hd = os.path.dirname(rec["screen"])
+        before = sorted(os.listdir(hd))
+        code, out = self.main("first", "a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("● キューを読んで再開する仕事は #20 です", out)
+        self.assertIn("問い：はい", out)
+        self.assertEqual(sorted(os.listdir(hd)), before)                    # 読むだけ
+        self.assertFalse(os.path.exists(rec["first"]))
+
+    def test_first_refusals(self):
+        code, out = self.main("first", "b")
+        self.assertEqual(code, 1)
+        self.assertIn("印が無い", out)
+        self.assertEqual(self.main("start", "a")[0], 0)
+        self.wait_argv("a")
+        p = os.path.join(self.work, ".arh-roles", "a.json")
+        lk = self.lock("a")
+        os.remove(lk["records"]["screen"])
+        os.symlink("/etc/hostname", lk["records"]["screen"])                 # 記録がリンク：たどらない
+        code, out = self.main("first", "a")
+        self.assertEqual(code, 1)
+        self.assertIn("読めない", out)
+        lk["records"]["screen"] = os.path.join(self.root, "elsewhere.log")   # 記録の場所が handover の下でない
+        with open(p, "w") as f:
+            json.dump(lk, f)
+        code, out = self.main("first", "a")
+        self.assertEqual(code, 1)
+        self.assertIn("handover の下でない", out)
+        self.assertEqual(self.main("first", "z")[0], 1)
+
     def test_duplicates_are_refused(self):
         self.assertEqual(self.main("start", "a")[0], 0)
         self.wait_argv("a")
