@@ -1058,5 +1058,71 @@ class EndReasonFollowupTests(Base):
         self.assertNotIn("term_signal", r)
 
 
+class ParentRecordRaceTests(Base):
+    """CI の揺れ（#1 7492981468）の原因の固定：親（run_job・resume の _relaunch）が記録を読んでから pid を書く間に、子（_exec）の
+    書いた phase・end_reason を古い中身で消していた。親の読みの直後に遅れを差し込み、子が先に書く形を毎回作る。"""
+
+    def slow_parent_reads(self, delay=1.0):
+        real = jb.read_json
+
+        def slow(path):
+            data = real(path)
+            if sys._getframe(1).f_code.co_name in ("run_job", "_relaunch") and path.endswith(".json"):
+                time.sleep(delay)                                            # 子がこの間に書く
+            return data
+        patch = mock.patch.object(jb, "read_json", slow)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_quick_job_end_is_not_erased_by_the_parent(self):
+        self.slow_parent_reads()
+        a = self.run_direct([PY, "-c", "pass"], label="quick")
+        a["_proc"].wait(timeout=20)
+        r = self.rec(a["id"])
+        self.assertEqual((r.get("status"), r.get("end_reason")), ("ended", "completed"), r)
+
+    def test_running_phase_is_not_erased_by_the_parent(self):
+        self.slow_parent_reads()
+        a = self.run_direct([PY, "-c", "import time;time.sleep(30)"], label="slowphase")
+        self.assertTrue(wait_for(lambda: (self.rec(a["id"]) or {}).get("phase") == "running", timeout=20),
+                        self.rec(a["id"]))
+
+    def test_resume_end_is_not_erased_by_the_parent(self):
+        """同じ写しで再開する経路（_relaunch）。写しの無い再開は run_job を通る（上の試験と同じ）。"""
+        env = git_repo(self.cwd)
+        write(os.path.join(self.cwd, "s.py"), "import os,sys;sys.exit(0 if os.path.exists(os.path.join(os.environ['ARH_JOB_ORIGIN'], 'ok')) else 3)\n")
+        subprocess.run(["git", "-C", self.cwd, "add", "s.py"], check=True, env=env)
+        subprocess.run(["git", "-C", self.cwd, "commit", "-qm", "c"], check=True, env=env)
+        a = self.run_direct([PY, "s.py"], label="again2", snapshot=True)        # 1 回目は失敗で終わる（再開できる形）
+        a["_proc"].wait(timeout=20)
+        self.assertEqual(self.rec(a["id"])["end_reason"], "failed")
+        write(os.path.join(self.cwd, "ok"), "")
+        self.slow_parent_reads()
+        r = jb.resume(self.st, a["id"], launcher="direct")
+        self.assertTrue(r.get("resumed"))
+        self.procs.append(r["_proc"])
+        r["_proc"].wait(timeout=20)
+        rec = self.rec(a["id"])
+        self.assertEqual((rec.get("status"), rec.get("end_reason")), ("ended", "completed"), rec)
+
+    def test_record_shape_is_unchanged_and_old_records_are_read(self):
+        """記録の形は変えない（鍵は別のファイル）。鍵のファイルの無い前の記録も読める・再開できる。"""
+        a = self.run_direct([PY, "-c", "import os,sys;sys.exit(0 if os.path.exists(\"ok\") else 3)"], label="shape")
+        a["_proc"].wait(timeout=20)
+        r = self.rec(a["id"])
+        self.assertFalse([k for k in r if "lock" in k])
+        self.assertTrue(os.path.isfile(self.st.rec_lock(a["id"])))
+        self.assertEqual(os.path.dirname(self.st.rec_lock(a["id"])), os.path.join(self.st.jobs, ".locks"))
+        self.assertFalse([n for n in os.listdir(self.st.jobs) if n.endswith(".json") and "lock" in n])
+        os.remove(self.st.rec_lock(a["id"]))                                  # 前の版の記録（鍵のファイルが無い）
+        self.assertEqual([x["end_reason"] for x in jb.status(self.st) if x["id"] == a["id"]], [r["end_reason"]])
+        self.assertNotEqual(r["end_reason"], "completed")
+        write(os.path.join(self.cwd, "ok"), "")
+        r2 = jb.resume(self.st, a["id"], launcher="direct")
+        self.procs.append(r2["_proc"])
+        r2["_proc"].wait(timeout=20)
+        self.assertEqual(self.rec(a["id"])["end_reason"], "completed")
+
+
 if __name__ == "__main__":
     unittest.main()

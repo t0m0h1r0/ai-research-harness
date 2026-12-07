@@ -452,6 +452,11 @@ class State:
     def submit_lock(self, jid: str) -> str:
         return os.path.join(self.jobs, ".locks", f"submit-{jid}")
 
+    def rec_lock(self, jid: str) -> str:
+        """親（投入・再開）が pid を足す書き込みと、子（_exec）の最初の書き込みを直列にする鍵（記録の形は変えない）。
+        親が記録を読んでから書く間に、子の書いた phase・end_reason を古い中身で消していた（CI の揺れ、#1 7492981468）。"""
+        return os.path.join(self.jobs, ".locks", f"rec-{jid}")
+
     def gpu_lock(self) -> str:
         return os.path.join(self.d, "locks", "gpu")
 
@@ -718,9 +723,10 @@ def run_job(state: State, argv: list[str], cwd: str, label: str = "job", gpu: bo
             if st:
                 break
             time.sleep(0.01)
-        cur = read_json(state.rec(jid)) or {}
-        if cur.get("status") == "submitted":
-            write_json(state.rec(jid), {**cur, "status": "running", "pid": proc.pid, "proc_start": st})
+        with _flock(state.rec_lock(jid)):     # 子の最初の書き込みと直列（読んでから書く間に子の書いた物を消さない）
+            cur = read_json(state.rec(jid)) or {}
+            if cur.get("status") == "submitted":
+                write_json(state.rec(jid), {**cur, "status": "running", "pid": proc.pid, "proc_start": st})
         return {"id": jid, "pid": proc.pid, "launched": "direct", "rewritten_args": rewritten, "_proc": proc}
 
 
@@ -757,13 +763,14 @@ class _flock:
 def exec_job(state: State, jid: str) -> int:
     """unit（または直接の起動）の中身。GPU の排他を、このプロセスが持つ。"""
     spec = read_json(state.argv(jid))
-    rec = read_json(state.rec(jid)) or {}
-    if not spec:
-        write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "spec-missing", "ended_at": iso()})
-        return 2
     pid = os.getpid()
-    write_json(state.rec(jid), {**rec, "status": "running", "pid": pid, "proc_start": _proc_start(pid),
-                                "phase": "waiting-gpu" if spec.get("gpu") else "starting"})
+    with _flock(state.rec_lock(jid)):         # 親の pid の書き込みと直列：鍵の中で読み直してから書く
+        rec = read_json(state.rec(jid)) or {}
+        if not spec:
+            write_json(state.rec(jid), {**rec, "status": "ended", "end_reason": "spec-missing", "ended_at": iso()})
+            return 2
+        write_json(state.rec(jid), {**rec, "status": "running", "pid": pid, "proc_start": _proc_start(pid),
+                                    "phase": "waiting-gpu" if spec.get("gpu") else "starting"})
     rec = read_json(state.rec(jid)) or rec
     term: dict = {"sig": None, "child": None, "launching": False, "forwarded": False, "done": False}
 
@@ -988,9 +995,10 @@ def _relaunch(state: State, jid: str, rec: dict, spec: dict, run_cwd: str, launc
             if st:
                 break
             time.sleep(0.01)
-        cur = read_json(state.rec(jid)) or {}
-        if cur.get("status") == "submitted":
-            write_json(state.rec(jid), {**cur, "status": "running", "pid": proc.pid, "proc_start": st})
+        with _flock(state.rec_lock(jid)):     # 子の最初の書き込みと直列（run_job と同じ）
+            cur = read_json(state.rec(jid)) or {}
+            if cur.get("status") == "submitted":
+                write_json(state.rec(jid), {**cur, "status": "running", "pid": proc.pid, "proc_start": st})
         return {"id": jid, "pid": proc.pid, "launched": "direct", "resumed": True, "_proc": proc}
 
 
