@@ -24,6 +24,11 @@
     <日時>-handover.md：止めた時の事実（日時・番号・信号・名指しの仕事）と、最後の画面。どちらも 0600、既に在れば上書きしない。
 止める（stop）：印の処理を、番号で止める（SIGTERM、--kill の時は SIGKILL）。番号と起動の時刻と作業の場所が印と合う時だけ。
   止まったのを確かめてから印を消す。名でまとめて止めない。印の無い処理（手で起こした物）は番号を出すだけで止めない。
+止めた印と再開（v0.2.1-1）：stop は、止めた後に <作業>/.arh-roles/<x>.stopped.json（0600）に、止めた日時・理由（--reason）・
+  信号・名指しの仕事・引き継ぎ（画面の記録から作った handover.md）の場所・その時のキューの行を残す。印の処理が自分で終わって
+  いた（利用枠の枯渇・処理の終了。印は古い）時は、start が同じ物を、古い印の画面の記録から作る。start は、止めた印を見つけると、
+  始めの文に「前回の止まり方と、引き継ぎ・止めた印の場所」を添え、--task が無ければ前回の名指しの仕事を引き継ぐ。起こせたら、
+  止めた印を消さずに .used-<日時> に名を替える。1 つの命令（start <x>）で戻れる。
 状態（status）：役割ごとに、印・生きているか・窓・作業の場所が合う claude の処理・橋の有無。読むだけ。壊れた印は、その役割の行に
   「読めない」と出して続ける。--queue（v0.2.0-3）：研究と基盤のリポジトリの開いている Issue・PR を 1 回ずつ読み（gh、読むだけ）、
   役割ごとに owner:<x>・needs:<x> の物を並べる。ラベルは今の最優先を表さない事が在る（v0.1 の既知の制約）。
@@ -184,7 +189,6 @@ class _Screen:
             cells = self.rows[r]
             gone = [c for c in cells if cond(c)]
             if gone:
-                self.keep(self.line(cells)) if r in self.dirty else None
                 for c in gone:
                     del cells[c]
                 self.dirty.add(r)
@@ -220,7 +224,8 @@ class _Screen:
                 self.put(ch)
 
     def csi(self, ps_: str, fin: str) -> None:
-        nums = [int(x) if x.isdigit() else 0 for x in ps_.lstrip("?").split(";")] if ps_ else []
+        nums = [(int(x) if len(x) < 10 else 10 ** 9) if x.isdigit() else 0          # C の #178 の軽微：桁の多い数で落ちない
+                for x in ps_.lstrip("?").split(";")] if ps_ else []
         a = min(nums[0] if nums and nums[0] else 1, 1 << 20)
         if fin in "Hf":
             self.row = (nums[0] or 1) - 1 if nums else 0
@@ -406,8 +411,8 @@ def status(work: str, tm: Tmux, ps: list[dict[str, Any]], out) -> int:
 REPOS = ("t0m0h1r0/basilisk-cupy", "t0m0h1r0/ai-research-harness")
 
 
-def queue(run: Callable[..., Any], out, repos: tuple[str, ...] = REPOS) -> int:
-    """役割ごとの owner:<x>・needs:<x> の開いている Issue・PR（v0.2.0-3）。リポジトリごとに 1 回読む（gh api、読むだけ）。"""
+def queue_rows(run: Callable[..., Any], repos: tuple[str, ...] = REPOS) -> tuple[dict[str, dict[str, list[str]]], list[str]]:
+    """役割ごとの owner:<x>・needs:<x> の開いている Issue・PR の行と、読めなかったリポジトリ（gh api、読むだけ）。"""
     rows: dict[str, dict[str, list[str]]] = {r: {"owner": [], "needs": []} for r in ROLES}
     bad = []
     for repo in repos:
@@ -430,6 +435,12 @@ def queue(run: Callable[..., Any], out, repos: tuple[str, ...] = REPOS) -> int:
                 for r in ROLES:
                     if f"{kind}:{r}" in names:
                         rows[r][kind].append(line)
+    return rows, bad
+
+
+def queue(run: Callable[..., Any], out, repos: tuple[str, ...] = REPOS) -> int:
+    """役割ごとの owner:<x>・needs:<x> の開いている Issue・PR（v0.2.0-3）。リポジトリごとに 1 回読む。"""
+    rows, bad = queue_rows(run, repos)
     print("== キュー（開いている物。ラベルは今の最優先を表さない事が在る）", file=out)
     print("| 役割 | owner | needs |", file=out)
     print("| --- | --- | --- |", file=out)
@@ -445,8 +456,76 @@ def queue(run: Callable[..., Any], out, repos: tuple[str, ...] = REPOS) -> int:
     return 0
 
 
+def stopped_path(work: str, role: str) -> str:
+    return os.path.join(work, LOCKDIR, f"{role}.stopped.json")
+
+
+def leave_stopped(work: str, role: str, data: dict[str, Any], stamp: str) -> None:
+    """止めた印を残す（前の物が在れば、消さずに .old-<日時> に名を替える）。"""
+    p = stopped_path(work, role)
+    _lockdir(work)
+    if os.path.lexists(p):
+        os.rename(p, f"{p}.old-{stamp}")
+    if not write_new(p, json.dumps(data, ensure_ascii=False, indent=1) + "\n"):
+        raise Stop(f"止めた印 {p} を書けない")
+
+
+def read_stopped(work: str, role: str) -> dict[str, Any] | None:
+    try:
+        fd = os.open(stopped_path(work, role), os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise Stop(f"役割 {role} の止めた印を読めない（{type(e).__name__}）") from None
+    with os.fdopen(fd, encoding="utf-8") as f:
+        try:
+            d = json.load(f)
+        except ValueError:
+            raise Stop(f"役割 {role} の止めた印が壊れている：中身を確かめてから退ける") from None
+    if not isinstance(d, dict):
+        raise Stop(f"役割 {role} の止めた印が壊れている：中身を確かめてから退ける")
+    return d
+
+
+def after_stop(work: str, role: str, lk: dict[str, Any], reason: str, signal_: str, run: Callable[..., Any] | None,
+               out, now: Callable[[], _dt.datetime]) -> None:
+    """止めた後（または処理が自分で終わっていた時）に、画面の記録から 2 つを作り、止めた印を残す。失敗は止めを壊さない。"""
+    place = os.path.join(work, f"session-{role}")
+    rec = lk.get("records") or {}
+    hd = os.path.join(place, "handover")
+    if rec and not all(isinstance(rec.get(k), str) and os.path.dirname(rec[k]) == hd for k in ("screen", "first", "handover")):
+        print(f"== 印の記録の場所が {hd} の下でない：画面の記録から作らない", file=out)   # C の #178 の軽微
+        rec = {}
+    when = now().strftime("%Y-%m-%dT%H:%M:%SZ")
+    if rec:
+        try:
+            made = extract(rec, [f"止めた：{when}", f"番号：{lk.get('pid')}", f"信号：{signal_}", f"理由：{reason}",
+                                 f"起こした：{lk.get('started')}", f"名指しの仕事：{lk.get('task') or 'なし'}",
+                                 f"確かめの形：{'はい' if lk.get('trial') else 'いいえ'}"])
+            print(f"== 画面の記録から作った：{'・'.join(made) if made else 'なし（画面の記録が無いか、既に在る）'}", file=out)
+        except Exception as e:                                    # noqa: BLE001 -- 止めた後の補助が、止めた事を壊さない
+            print(f"== 画面の記録から作れなかった（{type(e).__name__}）。役割は止めた", file=out)
+        have = [k for k in ("screen", "first", "handover") if os.path.isfile(rec.get(k, "")) and os.path.getsize(rec[k])]
+        print(f"== 記録：{os.path.dirname(rec['screen'])}（中身の在る物：{'・'.join(have) if have else 'なし'}）", file=out)
+    q: list[str] | str = "読んでいない"
+    if run is not None:
+        try:
+            rows, bad = queue_rows(run)
+            q = [f"{k}：{x}" for k in ("owner", "needs") for x in rows[role][k]] + [f"読めない：{b}" for b in bad]
+        except Exception as e:                                    # noqa: BLE001
+            q = f"読めない（{type(e).__name__}）"
+    try:
+        leave_stopped(work, role, {"stopped": when, "reason": reason, "signal": signal_, "pid": lk.get("pid"),
+                                   "task": lk.get("task"), "trial": lk.get("trial"),
+                                   "handover": rec.get("handover") if rec and os.path.isfile(rec.get("handover", "")) else None,
+                                   "queue": q}, now().strftime("%Y%m%dT%H%M%SZ"))
+        print(f"== 止めた印を残した：{stopped_path(work, role)}（次の start {role} がこれを読んで再開する）", file=out)
+    except Exception as e:                                        # noqa: BLE001
+        print(f"== 止めた印を残せなかった（{type(e).__name__}）。役割は止めた", file=out)
+
+
 def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: Tmux,
-          ps: list[dict[str, Any]], out, now: Callable[[], _dt.datetime]) -> int:
+          ps: list[dict[str, Any]], out, now: Callable[[], _dt.datetime], run: Callable[..., Any] | None = None) -> int:
     place = os.path.join(work, f"session-{role}")
     if not os.path.isdir(place):
         raise Stop(f"作業の場所 {place} が無い")
@@ -471,6 +550,11 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
         old = lock_path(work, role) + ".stale-" + now().strftime("%Y%m%dT%H%M%SZ")
         os.rename(lock_path(work, role), old)
         print(f"== 古い印を退けた（{os.path.basename(old)}：番号 {lk['pid']} は生きていない）", file=out)
+        after_stop(work, role, lk, "処理が自分で終わっていた（利用枠の枯渇・処理の終了など。印は古い）", "なし", run, out, now)
+    prev = read_stopped(work, role)
+    if prev and task is None and prev.get("task"):
+        task = prev["task"]
+        print(f"== 前回の名指しの仕事を引き継ぐ：{task}", file=out)
     started = now().strftime("%Y-%m-%dT%H:%M:%SZ")
     take_lock(work, role, {"pid": None, "starttime": None, "task": task, "trial": trial, "started": started})
     try:
@@ -478,7 +562,12 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
     except Stop:
         os.remove(lock_path(work, role))                          # 窓を作る前：取った印を返す
         raise
-    argv = [claude, start_text(role, work, task, trial)]
+    text = start_text(role, work, task, trial)
+    if prev:
+        text += (f"前回のこの役割は {prev.get('stopped')} に止まった（理由：{prev.get('reason')}）。"
+                 f"止めた時の事実と最後の画面は {prev.get('handover') or '（作れなかった）'}、その時のキューは "
+                 f"{stopped_path(work, role)} に在る（この環境の中）。読んでから、続きを始めてください。")
+    argv = [claude, text]
     has = tm("has-session", "-t", SESSION).returncode == 0
     p = (tm("new-window", "-d", "-t", SESSION + ":", "-n", f"role-{role}", "-c", place, "--", *argv) if has else
          tm("new-session", "-d", "-s", SESSION, "-n", f"role-{role}", "-c", place, "--", *argv))
@@ -497,6 +586,10 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
           f"{'、名指し ' + task if task else ''}{'、確かめ（書かない頼み）' if trial else ''}", file=out)
     print(f"== 見る：tmux {' '.join(tm.base[1:]) + ' ' if len(tm.base) > 1 else ''}attach -t {SESSION}（窓を替える：Ctrl-b の後に窓の番号）。"
           f"止める：role.py stop {role}", file=out)
+    if prev:
+        used = f"{stopped_path(work, role)}.used-{now().strftime('%Y%m%dT%H%M%SZ')}"
+        os.rename(stopped_path(work, role), used)
+        print(f"== 前回の止めた印を始めの文に添えた（{os.path.basename(used)} に名を替えた）", file=out)
     print(f"== 記録：{rec['screen']}（画面）。止める時に、ここから {os.path.basename(rec['first'])}（画面の文）と "
           f"{os.path.basename(rec['handover'])}（止めた時の事実と最後の画面）を作る", file=out)
     return 0
@@ -504,7 +597,8 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
 
 def stop(work: str, role: str, kill: bool, ps: list[dict[str, Any]], out,
          wait: Callable[[float], None] = time.sleep,
-         now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc)) -> int:
+         now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc),
+         reason: str = "手で止めた", run: Callable[..., Any] | None = None) -> int:
     lk = read_lock(work, role)
     place = os.path.join(work, f"session-{role}")
     others = [p["pid"] for p in ps if p["cwd"] == place and (not lk or p["pid"] != lk.get("pid"))]
@@ -531,21 +625,7 @@ def stop(work: str, role: str, kill: bool, ps: list[dict[str, Any]], out,
         raise Stop(f"番号 {pid} に{'SIGKILL' if kill else 'SIGTERM'}を送ったが、10 秒で止まらない（印は残した）。もう一度 --kill で")
     os.remove(lock_path(work, role))
     print(f"== 役割 {role} を止めた（番号 {pid}、{'SIGKILL' if kill else 'SIGTERM'}）。印を消した", file=out)
-    rec = lk.get("records") or {}
-    hd = os.path.join(place, "handover")
-    if rec and not all(isinstance(rec.get(k), str) and os.path.dirname(rec[k]) == hd for k in ("screen", "first", "handover")):
-        print(f"== 印の記録の場所が {hd} の下でない：画面の記録から作らない", file=out)   # C の #178 の軽微
-        rec = {}
-    if rec:
-        try:
-            made = extract(rec, [f"止めた：{now().strftime('%Y-%m-%dT%H:%M:%SZ')}", f"番号：{pid}",
-                                 f"信号：{'SIGKILL' if kill else 'SIGTERM'}", f"起こした：{lk.get('started')}",
-                                 f"名指しの仕事：{lk.get('task') or 'なし'}", f"確かめの形：{'はい' if lk.get('trial') else 'いいえ'}"])
-            print(f"== 画面の記録から作った：{'・'.join(made) if made else 'なし（画面の記録が無いか、既に在る）'}", file=out)
-        except Exception as e:                                    # noqa: BLE001 -- 止めた後の補助が、止めた事を壊さない
-            print(f"== 画面の記録から作れなかった（{type(e).__name__}）。役割は止めた", file=out)
-        have = [k for k in ("screen", "first", "handover") if os.path.isfile(rec.get(k, "")) and os.path.getsize(rec[k])]
-        print(f"== 記録：{os.path.dirname(rec['screen'])}（中身の在る物：{'・'.join(have) if have else 'なし'}）", file=out)
+    after_stop(work, role, lk, reason, "SIGKILL" if kill else "SIGTERM", run, out, now)
     if others:
         print(f"== ほかに作業の場所が合う claude の処理が在る：番号 {'・'.join(map(str, others))}（止めていない）", file=out)
     return 0
@@ -568,6 +648,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     s2 = sub.add_parser("stop")
     s2.add_argument("role")
     s2.add_argument("--kill", action="store_true")
+    s2.add_argument("--reason", default="手で止めた", help="止めた理由（止めた印に残し、次の start が読む）")
     a = ap.parse_args(argv)
     try:
         if a.cmd != "status" and (len(a.role) != 1 or a.role not in ROLES):
@@ -579,13 +660,13 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             code = status(work, tm, ps, out)
             return queue(run, out) if a.queue else code
         if a.cmd == "stop":
-            return stop(work, a.role, a.kill, ps, out, wait, now)
+            return stop(work, a.role, a.kill, ps, out, wait, now, a.reason, run)
         claude = a.claude or shutil.which("claude") or os.path.join(os.path.expanduser("~"), ".local", "bin", "claude")
         if not (os.path.isabs(claude) and os.access(claude, os.X_OK)):
             raise Stop(f"claude が見つからない（{claude}）")
         if shutil.which(tm.base[0]) is None:
             raise Stop("tmux が無い（apt-get install tmux）")
-        return start(work, a.role, a.task, a.trial, claude, tm, ps, out, now)
+        return start(work, a.role, a.task, a.trial, claude, tm, ps, out, now, run)
     except Stop as e:
         print(f"=== ROLE STOP：{e} ===", file=out)
         return 1

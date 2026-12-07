@@ -79,7 +79,7 @@ class RoleTests(unittest.TestCase):
     def main(self, *args, claude=None, wait=time.sleep):
         out = io.StringIO()
         code = RL.main(["--work", self.work, "--tmux-socket", self.sock, "--claude", claude or self.claude, *args],
-                       out=out, proc=self.fproc, now=lambda: NOW, wait=wait)
+                       run=self.qrun(), out=out, proc=self.fproc, now=lambda: NOW, wait=wait)   # gh は偽（本物を呼ばない）
         return code, out.getvalue()
 
     def fake(self, name, text):
@@ -583,6 +583,91 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
         self.assertEqual(code, 0, out.getvalue())
         self.assertIn("画面の記録を始められない（tmux pipe-pane の終了 1）。役割は起きている", out.getvalue())
         self.assertIsNotNone(RL.start_time(self.lock("b")["pid"]))
+
+
+    # v0.2.1-1：止めた印と再開／v0.2.1-2：#178 の C・E の軽微
+    def stopped(self, r):
+        with open(os.path.join(self.work, ".arh-roles", f"{r}.stopped.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def test_stop_leaves_a_mark_and_start_resumes_from_it(self):
+        self.assertEqual(self.main("start", "a", "--task", "t0m0h1r0/ai-research-harness#20",
+                                   claude=self.fake("echo", self.FAKE_ECHO))[0], 0)
+        self.wait_argv("a")
+        rec = self.lock("a")["records"]
+        code, out = self.main("stop", "a", "--reason", "利用枠の枯渇の前に止めた")
+        self.assertEqual(code, 0, out)
+        self.assertIn("== 止めた印を残した：", out)
+        mk = self.stopped("a")
+        self.assertEqual((mk["stopped"], mk["reason"], mk["signal"], mk["task"], mk["handover"]),
+                         ("2026-12-06T16:00:00Z", "利用枠の枯渇の前に止めた", "SIGTERM", "t0m0h1r0/ai-research-harness#20",
+                          rec["handover"]))
+        self.assertEqual(mk["queue"], ["owner：basilisk-cupy#575（PR） review 案 A′ 段 1b の台本"])
+        self.assertEqual(os.stat(os.path.join(self.work, ".arh-roles", "a.stopped.json")).st_mode & 0o777, 0o600)
+        os.remove(os.path.join(self.work, "session-a", "argv.txt"))
+        code, out = self.main("start", "a")                                  # 1 つの命令で戻る（--task なし）
+        self.assertEqual(code, 0, out)
+        self.assertIn("== 前回の名指しの仕事を引き継ぐ：t0m0h1r0/ai-research-harness#20", out)
+        self.assertIn("== 前回の止めた印を始めの文に添えた（a.stopped.json.used-20261206T160000Z に名を替えた）", out)
+        text = self.wait_argv("a")
+        self.assertIn("最初に t0m0h1r0/ai-research-harness#20 を開き", text)
+        self.assertIn("前回のこの役割は 2026-12-06T16:00:00Z に止まった（理由：利用枠の枯渇の前に止めた）", text)
+        self.assertIn(rec["handover"], text)
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "a.stopped.json")))
+        self.assertTrue(os.path.exists(os.path.join(self.work, ".arh-roles", "a.stopped.json.used-20261206T160000Z")))
+
+    def test_start_after_the_process_ended_by_itself(self):
+        """利用枠の枯渇・処理の終了の後（印は古い）：start が古い印の画面の記録から引き継ぎと止めた印を作り、それを読んで起こす。"""
+        self.assertEqual(self.main("start", "b", claude=self.fake("echo", self.FAKE_ECHO))[0], 0)
+        self.wait_argv("b")
+        lk = self.lock("b")
+        for _ in range(50):
+            with open(lk["records"]["screen"], encoding="utf-8", errors="replace") as f:
+                if "偽の最初の答え" in f.read():
+                    break
+            time.sleep(0.1)
+        os.kill(lk["pid"], signal.SIGKILL)                                   # 処理が自分で終わった形
+        for _ in range(50):
+            if RL.start_time(lk["pid"]) is None:
+                break
+            time.sleep(0.1)
+        os.remove(os.path.join(self.work, "session-b", "argv.txt"))
+        code, out = self.main("start", "b")
+        self.assertEqual(code, 0, out)
+        self.assertIn("== 古い印を退けた", out)
+        self.assertIn("== 画面の記録から作った：first・handover", out)
+        text = self.wait_argv("b")
+        self.assertIn("理由：処理が自分で終わっていた", text)
+        with open(lk["records"]["handover"], encoding="utf-8") as f:
+            hand = f.read()
+        self.assertIn("- 理由：処理が自分で終わっていた", hand)
+        self.assertIn("偽の最初の答え", hand)
+
+    def test_broken_stopped_mark_refuses_start(self):
+        d = os.path.join(self.work, ".arh-roles")
+        os.makedirs(d, mode=0o700)
+        with open(os.path.join(d, "c.stopped.json"), "w") as f:
+            f.write("{壊れ")
+        code, out = self.main("start", "c")
+        self.assertEqual(code, 1)
+        self.assertIn("止めた印が壊れている", out)
+        self.assertFalse(os.path.exists(os.path.join(self.work, "session-c", "argv.txt")))
+
+    def test_second_stop_keeps_the_older_mark(self):
+        RL.leave_stopped(self.work, "a", {"n": 1}, "20261206T160000Z")
+        RL.leave_stopped(self.work, "a", {"n": 2}, "20261206T160001Z")          # 使われていない前の印は消さずに退く
+        self.assertEqual(self.stopped("a"), {"n": 2})
+        with open(os.path.join(self.work, ".arh-roles", "a.stopped.json.old-20261206T160001Z")) as f:
+            self.assertEqual(json.load(f), {"n": 1})
+
+    def test_minor_fixes_of_178(self):
+        seen, _ = RL.screen_text(b"\x1b[" + b"9" * 5000 + b"Cx\x1b[?25h\rok\x1b[?25h")    # C：桁の多い数で落ちない
+        self.assertEqual(seen, ["ok"])
+        self.assertEqual(RL.screen_text(b"hello world\r\x1b[2K\x1b[?25h")[0], [])          # E：消去の時に描きかけを足さない
+        with open(os.path.join(HERE, "fixtures", "claude_screen_2.1.332.log"), "rb") as f:
+            seen, _ = RL.screen_text(f.read())
+        self.assertFalse([x for x in seen if "agentsrupt" in x])
+        self.assertIn("● キューを読んで再開する仕事は #20 です", seen)
 
 
 if __name__ == "__main__":
