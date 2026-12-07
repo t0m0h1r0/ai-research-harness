@@ -9,6 +9,10 @@
         claude の処理（role.py status と同じ読み）。定期の起動の無効と claude.ai の会話の一覧は「人が確かめる」
   3 最新の保全 … 非公開の置き先の最新の写しの日時と、その後の経過（読むだけ）
   4 印 … envmark の status と同じ読み（この環境が書いてよいか・別の環境か・世代）
+  v0.5 の前の確かめ（B 7488418223 の 2。読むだけで足せる物だけ）：
+  5 成果の取りこぼし … 作業の場所の下の各クローン（<作業>/<名>・<作業>/session-<x>/<名> の git の場所）の「手の変更」の数と
+        「push していない commit」の数（上流の無い枝は「上流なし」）。全て 0 なら「済み」
+  6・7・8 … 役割の待ちに載っていない計算・役割の外の後ろの処理・その写しで予備の側の復元の空流しが通る事は「人が確かめる」
 終了の値：0（読めない段が在れば 1）。
 """
 
@@ -37,6 +41,38 @@ def latest_snapshot(run: Callable[..., Any]) -> str:
     if not names:
         raise role.Stop("保全の写しが 1 つも無い")
     return names[-1]
+
+
+def clones(work: str) -> list[str]:
+    """作業の場所の下の git の場所（2 段まで）：<作業>/<名> と <作業>/session-<x>/<名>。"""
+    out = []
+    for top in sorted(os.listdir(work)) if os.path.isdir(work) else []:
+        p = os.path.join(work, top)
+        if os.path.isdir(os.path.join(p, ".git")):
+            out.append(p)
+        elif top.startswith("session-") and os.path.isdir(p) and not os.path.islink(p):
+            out += [os.path.join(p, n) for n in sorted(os.listdir(p)) if os.path.isdir(os.path.join(p, n, ".git"))]
+    return out
+
+
+def unsaved(work: str, run: Callable[..., Any]) -> tuple[list[str], bool]:
+    """各クローンの手の変更・push していない commit（読むだけ）。(取りこぼしの行、読めない物が在ったか)。"""
+    lines, bad = [], False
+    for c in clones(work):
+        name = os.path.relpath(c, work)
+        st = run(["git", "-C", c, "status", "--porcelain"], capture_output=True, text=True, timeout=60)
+        up = run(["git", "-C", c, "rev-list", "--count", "@{u}..HEAD"], capture_output=True, text=True, timeout=60)
+        if st.returncode != 0:
+            lines.append(f"{name}：読めない")
+            bad = True
+            continue
+        dirty = len([x for x in st.stdout.splitlines() if x.strip()])
+        ahead = up.stdout.strip() if up.returncode == 0 and up.stdout.strip().isdigit() else None
+        parts = ([f"手の変更 {dirty}"] if dirty else []) + \
+            ([f"push していない {ahead}"] if ahead not in (None, "0") else []) + (["上流なし"] if ahead is None else [])
+        if parts:
+            lines.append(f"{name}：{'・'.join(parts)}")
+    return lines, bad
 
 
 def check(work: str, run: Callable[..., Any], tm: role.Tmux, ps: list[dict[str, Any]],
@@ -91,6 +127,14 @@ def check(work: str, run: Callable[..., Any], tm: role.Tmux, ps: list[dict[str, 
         unread = True
     else:
         rows.append(("4 書いてよい環境の印", {"this": "この環境", "other": "別の環境", "none": "印が無い"}[side], side_text))
+    left, bad = unsaved(work, run)
+    rows.append(("5 成果の取りこぼし（手の変更・push していない commit）", "読めない" if bad else "まだ" if left else "済み",
+                 "；".join(left) or f"クローン {len(clones(work))} 個、全て 0"))
+    unread = unread or bad
+    rows.append(("6 役割の待ちに載っていない計算（包みを通さずに流した物）が無い", "人が確かめる", "待ちの記録と終わりの印に無い物は読めない"))
+    rows.append(("7 役割の外の後ろの処理が無い", "人が確かめる", "このホストの処理の一覧で"))
+    rows.append(("8 最新の写しで、予備の側の復元の空流しが通る", "人が確かめる",
+                 "予備の側で restore.py --dry-run（書庫か置き先の最新の写し）"))
     return rows, unread
 
 
@@ -108,7 +152,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     print("| --- | --- | --- |", file=out)
     for step, state, text in rows:
         print(f"| {step} | {state} | {text} |", file=out)
-    print("== 書く段（envmark.py claim --from <前の名> --old-stopped）は、人が 1〜3 を確かめてから流す。この命令は何も変えていない",
+    print("== 書く段（envmark.py claim --from <前の名> --old-stopped）は、人が 1〜3 と 5〜8 を確かめてから流す。この命令は何も変えていない",
           file=out)
     return 1 if unread else 0
 
