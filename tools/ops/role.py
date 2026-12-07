@@ -557,15 +557,52 @@ def env_name(work: str) -> str | None:
     return name
 
 
+class Vanished(Stop):
+    """印が消えた（置き先の履歴に、印の場所への書き込みが在るのに、今は無い）。last＝消える前の最後の印（読めなければ None）。"""
+
+    def __init__(self, msg: str, last: dict[str, Any] | None):
+        super().__init__(msg)
+        self.last = last
+
+
+def mark_history(run: Callable[..., Any]) -> list[dict[str, Any]]:
+    """印の場所に触れた置き先のコミット（新しい順、2 つまで）。"""
+    p = run(["gh", "api", f"repos/{MARK_DEST}/commits?path={MARK}&per_page=2"], capture_output=True, text=True, timeout=30)
+    if p.returncode != 0:
+        raise Stop(f"印の履歴を読めない（gh の終了 {p.returncode}）")
+    try:
+        h = json.loads(p.stdout)
+    except ValueError:
+        raise Stop("印の履歴を読めない（形が違う）") from None
+    if not isinstance(h, list):
+        raise Stop("印の履歴を読めない（形が違う）")
+    return h
+
+
 def read_mark(run: Callable[..., Any]) -> tuple[dict[str, Any] | None, str | None]:
-    """(印, その版の sha)。印が無ければ (None, None)。読めなければ Stop。"""
+    """(印, その版の sha)。初めから印が無ければ (None, None)。運用を始めた後に消えていれば Vanished（その 74 の A：
+    「印が無い」と「印が消えた」を、置き先の履歴で分ける。手元の記録では決めない）。読めなければ Stop。"""
     q = run(["gh", "api", f"repos/{MARK_DEST}", "--jq", ".full_name"], capture_output=True, text=True, timeout=30)
     if q.returncode != 0:                                         # C の #184：置き先そのものの 404 を「印が無い」と読まない
         raise Stop(f"印の置き先を読めない（gh の終了 {q.returncode}。無いか、権限が無い）")
     p = run(["gh", "api", f"repos/{MARK_DEST}/contents/{MARK}"], capture_output=True, text=True, timeout=30)
     if p.returncode != 0:
         if '"status":"404"' in (p.stdout or "").replace(" ", ""):   # gh api の実物：本文の JSON に "status":"404"
-            return None, None
+            h = mark_history(run)
+            if not h:
+                return None, None
+            last = None
+            if len(h) > 1 and isinstance(h[1], dict) and isinstance(h[1].get("sha"), str):   # 消える前の最後の書き込み
+                q2 = run(["gh", "api", f"repos/{MARK_DEST}/contents/{MARK}?ref={h[1]['sha']}"],
+                         capture_output=True, text=True, timeout=30)
+                try:
+                    last = json.loads(base64.b64decode(json.loads(q2.stdout)["content"]).decode("utf-8")) \
+                        if q2.returncode == 0 else None
+                except (ValueError, KeyError, TypeError):
+                    last = None
+            who = (f"最後は {last.get('env')}（世代 {last.get('gen', '―')}）" if isinstance(last, dict) else "最後の中身は読めない")
+            raise Vanished(f"印が消えた（前は在った。{who}）：起こさない。戻すのは人の "
+                           "envmark.py claim --from vanished --old-stopped だけ", last if isinstance(last, dict) else None)
         raise Stop(f"印を読めない（gh の終了 {p.returncode}）")
     try:
         d = json.loads(p.stdout)
