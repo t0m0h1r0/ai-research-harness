@@ -38,6 +38,10 @@ class RoleTests(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp(prefix="arh-role-test-")
         self.addCleanup(shutil.rmtree, self.root, True)
+        for k, v in (("GH_TOKEN", "invalid-for-tests"), ("GH_CONFIG_DIR", self.root)):   # 本物の gh が呼ばれても落ちる環境
+            old = os.environ.get(k)
+            os.environ[k] = v
+            self.addCleanup(lambda k=k, old=old: os.environ.pop(k) if old is None else os.environ.__setitem__(k, old))
         self.work = os.path.join(self.root, "work")
         for r in "abc":
             os.makedirs(os.path.join(self.work, f"session-{r}"))
@@ -253,10 +257,12 @@ class RoleTests(unittest.TestCase):
         self.assertIn("| b | なし | 起こしている途中か、途中で止まった（番号なし） |", self.main("status")[1])
 
     def test_tmux_failure_returns_the_lock(self):
+        base = self.qrun()                                                 # gh は偽（C の #1 7487585383）
+
         def run(argv, **kw):                                               # 窓を作る所だけ失敗させる
             if "new-session" in argv or "new-window" in argv:
                 return subprocess.CompletedProcess(argv, 1, "", "")
-            return subprocess.run(argv, **kw)
+            return base(argv, **kw)
         out = io.StringIO()
         code = RL.main(["--work", self.work, "--tmux-socket", self.sock, "--claude", self.claude, "start", "a"], run=run,
                        out=out, proc=self.fproc, now=lambda: NOW)
@@ -324,6 +330,7 @@ class RoleTests(unittest.TestCase):
                 if repo == fail:
                     return subprocess.CompletedProcess(argv, 1, "", "HTTP 404")
                 return subprocess.CompletedProcess(argv, 0, json.dumps(self.ITEMS[repo]), "")
+            self.assertNotEqual(argv[0], "gh", argv)                          # 偽を通らない gh は無い
             return subprocess.run(argv, **kw)
         return run
 
@@ -588,10 +595,12 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
         self.assertFalse(os.path.exists(os.path.join(self.work, "session-a", "argv.txt")))
 
     def test_pipe_pane_failure_warns_but_role_runs(self):
+        base = self.qrun()                                                 # gh は偽（C の #1 7487585383）
+
         def run(argv, **kw):
             if "pipe-pane" in argv:
                 return subprocess.CompletedProcess(argv, 1, "", "")
-            return subprocess.run(argv, **kw)
+            return base(argv, **kw)
         out = io.StringIO()
         code = RL.main(["--work", self.work, "--tmux-socket", self.sock, "--claude", self.claude, "start", "b"], run=run,
                        out=out, proc=self.fproc, now=lambda: NOW)
