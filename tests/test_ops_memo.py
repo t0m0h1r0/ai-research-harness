@@ -126,6 +126,22 @@ class WaitLineTests(MemoTests):
         self.assertEqual(r["待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）"], "全ての行に在る")
         self.assertEqual(r["頭の注（待ちの行は書いた時の物）"], "無い（memo.py template の 1 行目を足す）")   # 知らせるだけ
 
+    def test_each_word_alone_needs_a_reference_and_the_list_is_cut_at_20(self):
+        """#246 E 7529515347：語ごとに単独で効く事と、無い行の表示を 20 件で切る事。"""
+        for word_line in ("C の承認を受ける", "マージする", "待ちのまま", "判定を見る"):
+            with self.subTest(word_line):
+                with open(self.p, "w") as f:
+                    f.write("# 今の仕事\n" + word_line + "\n")
+                code, r, _ = self.main("check", "g")
+                self.assertEqual(code, 1)
+                self.assertIn("無い行：2（", r["待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）"])
+        with open(self.p, "w") as f:
+            f.write("# 今の仕事\n" + "".join(f"待ち {i}\n" for i in range(25)))
+        code, r, _ = self.main("check", "g")
+        cell = r["待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）"]
+        self.assertIn("無い行：" + "・".join(str(n) for n in range(2, 22)) + "（", cell)    # 先頭の 20 件
+        self.assertNotIn("・22", cell)
+
     def test_template_starts_with_the_head_note(self):
         self.assertTrue(MM.TEMPLATE.startswith(MM.HEAD_NOTE + "\n"))
 
