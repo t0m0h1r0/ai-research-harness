@@ -192,3 +192,28 @@ class MainMergeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+
+class HandoverLineTests(unittest.TestCase):
+    """C・E とも OK の後の付け替え漏れを、判定を書いた役割が check_merge_ready で見る（#1 G 7527691127 の 2）。"""
+    def run_main(self, labels):
+        p = pr(labels=labels)
+
+        def gh(path):
+            if path.endswith("/comments?per_page=100"):
+                return GOOD
+            if "/files" in path:
+                return [{"filename": "docs/x.md", "status": "modified"}]
+            return p
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cmr.main(["232"], gh=gh, run=lambda *a, **k: None)
+        return out.getvalue()
+
+    def test_line_only_when_not_handed_over(self):
+        self.assertIn("owner:f・status:decision でない", self.run_main(["owner:c", "status:review"]))
+        self.assertNotIn("owner:f・status:decision でない", self.run_main(["owner:f", "status:decision"]))

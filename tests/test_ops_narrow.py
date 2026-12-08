@@ -176,6 +176,18 @@ class QueueStatusTests(unittest.TestCase):
         lines = self.run_qs([self.item(3, ["owner:f"], pr=True)], {3: self.pr(base="other")}, {3: ok})
         self.assertIn("C・E は OK だがマージ可でない", lines[0])
 
+    def test_both_ok_but_not_handed_to_f_is_flagged(self):
+        """#232・#233（12-08）：C・E とも今の head で OK なのに owner:c・status:review のまま（#1 G 7527691127 の 2）。"""
+        ok = [com(1, f"【C 監修】`{HEAD}`：判定：OK"), com(2, f"【E 品質保証】`{HEAD}`：判定：OK")]
+        old = [com(1, "【C 監修】`6e7e234`：判定：OK"), com(2, f"【E 品質保証】`{HEAD}`：判定：OK")]
+        items = [self.item(3, ["owner:c", "status:review"], pr=True), self.item(4, ["owner:f", "status:decision"], pr=True),
+                 self.item(5, ["owner:c", "status:review"], pr=True), self.item(6, ["owner:f"], pr=True)]
+        lines = self.run_qs(items, {n: self.pr() for n in (3, 4, 5, 6)}, {3: ok, 4: ok, 5: old, 6: ok})
+        self.assertIn(qs.HANDOVER, lines[0])
+        self.assertNotIn(qs.HANDOVER, lines[1])                                  # 付け替え済み
+        self.assertNotIn(qs.HANDOVER, lines[2])                                  # C の OK が古い head：まだ渡さない
+        self.assertIn(qs.HANDOVER, lines[3])                                     # status:decision が無い
+
 
 if __name__ == "__main__":
     unittest.main()
