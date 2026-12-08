@@ -153,6 +153,9 @@ class UpdateTests(unittest.TestCase):
         subprocess.run(["git", "clone", "-q", "--no-checkout", ROOT, self.A], check=True, env=GIT_ENV)
         self.release = (0, f"== 流す版：v0.5.0（{T_[:7]}）、承認：#1 のコメント 1\n{T_}\n")
         self.calls = []
+        self.gates = 0                                                          # restore.py --check-gates の終了（偽）
+        self.work = os.path.join(self.root, "work")
+        os.makedirs(self.work)
 
     def state(self, copy, pin):
         subprocess.run(["git", "-C", self.A, "checkout", "-q", "--detach", copy], check=True, env=GIT_ENV)
@@ -169,13 +172,16 @@ class UpdateTests(unittest.TestCase):
         if len(argv) > 2 and argv[2].endswith("release_check.py"):
             code, text = self.release
             return subprocess.CompletedProcess(argv, code, text, "")
+        if len(argv) > 2 and argv[2].endswith("restore.py"):
+            assert "--check-gates" in argv
+            return subprocess.CompletedProcess(argv, self.gates, "== 門の無い・使われないクローン：偽\n", "")
         env = dict(kw.pop("env", None) or GIT_ENV)
         env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=self.root)
         return subprocess.run(argv, env=env, **kw)
 
     def main(self, *args):
         out = io.StringIO()
-        code = AE.main(["--work", os.path.join(self.root, "work"), "--opt", self.opt, "update", *args], run=self.fake_run, out=out,
+        code = AE.main(["--work", self.work, "--opt", self.opt, "update", *args], run=self.fake_run, out=out,
                        home=self.root)
         return code, out.getvalue()
 
@@ -223,6 +229,37 @@ class UpdateTests(unittest.TestCase):
         code, out = self.main()
         self.assertEqual(code, 1)
         self.assertEqual(self.now(), (O_, O_))
+
+    def test_unreadable_readers_or_missing_gates_stop_before_anything(self):
+        """#245 C 7529064220 の 1：読む物が読めない・門がそろわない時は、替えずに止まる。"""
+        self.state(O_, O_)
+        clone = os.path.join(self.work, "session-c", "repo", ".git", "hooks")
+        os.makedirs(clone)
+        os.makedirs(os.path.join(clone, "pre-push"))                            # 通常のファイルでない門の場所
+        code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertIn("=== 止めた：読む物の一覧が読めない所が在る（session-c/repo の pre-push）", out)
+        os.rmdir(os.path.join(clone, "pre-push"))
+        self.gates = 1
+        code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertIn("=== 止めた：門の無い・使われないクローンが在るか、pin がそろわない", out)
+        shutil.rmtree(self.work)
+        self.gates = 0
+        code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertIn("作業の場所が読めない", out)
+        self.assertEqual(self.now(), (O_, O_))
+        self.assertFalse([c for c in self.calls if c[:1] == ["git"] and "fetch" in c])
+
+    def test_downgrade_is_refused(self):
+        """#245 C 7529064220 の 2：承認済みでも、今の版より前の版へは下げない。"""
+        self.state(T_, T_)
+        self.release = (0, f"== 流す版：v0.4.0（{O_[:7]}）、承認：#1 のコメント 1\n{O_}\n")
+        code, out = self.main("--tag", "v0.4.0")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"=== 止めた：承認の版 {O_[:7]} は、今の版 {T_[:7]} の後の版でない", out)
+        self.assertEqual(self.now(), (T_, T_))
 
     def test_a_failing_gate_rolls_back(self):
         self.state(O_, O_)

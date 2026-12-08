@@ -130,23 +130,31 @@ def backup(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     return 0 if code == 0 else 1
 
 
-def readers(work: str) -> list[str]:
-    """共有の写しと pin を読む物の一覧（F の決め：update は、読む物の一覧を出力に出す）。中身でなく数と種類だけ。"""
+def readers(work: str) -> tuple[list[str], list[str]]:
+    """共有の写しと pin を読む物の一覧（F の決め：update は、読む物の一覧を出力に出す）と、読めなかった所。中身でなく数と種類だけ。
+    作業の場所が読めない・門の場所が在るのに読めない時は、読めなかった所に並べる（数えずに先へ進まない：#245 C 7529064220 の 1）。"""
     hooks: dict[str, int] = {}
+    bad: list[str] = []
+    if not os.path.isdir(work):
+        return [], [f"作業の場所が読めない（{os.path.basename(work)}）"]
     places = [os.path.join(work, "basilisk-cupy")] + sorted(
         os.path.join(work, d, r) for d in (os.listdir(work) if os.path.isdir(work) else [])
         if re.fullmatch(r"session-[a-g]", d) and os.path.isdir(os.path.join(work, d)) for r in os.listdir(os.path.join(work, d)))
     for c in places:
         for h in ("pre-push", "pre-commit"):
             p = os.path.join(c, ".git", "hooks", h)
+            if not os.path.lexists(p):
+                continue
             try:
+                if not os.path.isfile(p) or os.path.islink(p):
+                    raise OSError("通常のファイルでない")
                 with open(p, encoding="utf-8", errors="replace") as f:
                     if "arh-tool" in f.read():
                         hooks[h] = hooks.get(h, 0) + 1
             except OSError:
-                pass
+                bad.append(f"{os.path.relpath(c, work)} の {h}")
     return [f"クローンの {h} の門・検査：{n}" for h, n in sorted(hooks.items())] + [
-        "各役割が手で流す道具（漏えいの検査・待ちの記録・Meter）：全ての役割"]
+        "各役割が手で流す道具（漏えいの検査・待ちの記録・Meter）：全ての役割"], bad
 
 
 def update(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> int:
@@ -164,8 +172,19 @@ def update(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
         return 1
     T = lines[-1]
     print(lines[0], file=out)
-    for r in readers(a.work):
+    rows, bad = readers(a.work)
+    for r in rows:
         print(f"== 読む物：{r}", file=out)
+    if bad:
+        print("=== 止めた：読む物の一覧が読めない所が在る（" + "・".join(bad) + "）。何も替えていない ===", file=out)
+        return 1
+    cg, cgout = call(run, tool("restore.py", "--work", a.work, "--opt", a.opt, "--check-gates"))
+    if cg != 0:                                                  # そろわなければ止まる（F 7528277904 の 2）：門の無いクローンが在る
+        print("=== 止めた：門の無い・使われないクローンが在るか、pin がそろわない（restore.py --check-gates の終了 "
+              f"{cg}）。何も替えていない ===", file=out)
+        for line in cgout.strip().splitlines()[-5:]:
+            print("   " + line, file=out)
+        return 1
     c1, head = g("rev-parse", "HEAD")
     c2, dirty = g("status", "--porcelain")
     try:
@@ -210,7 +229,14 @@ def update(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
             return False
         return p.returncode == 0
 
-    ok = g("fetch", "-q", "origin", T)[0] == 0 and g("checkout", "-q", T)[0] == 0 and put_pin(T)
+    if g("fetch", "-q", "origin", T)[0] != 0:
+        print("=== 止めた：承認の版を取れない（何も替えていない） ===", file=out)
+        return 1
+    if g("merge-base", "--is-ancestor", H, T)[0] != 0:          # 下がる向き・枝の違う版へは替えない（#245 C 7529064220 の 2）
+        print(f"=== 止めた：承認の版 {T[:7]} は、今の版 {H[:7]} の後の版でない（下がる向きの更新はしない。要る時は B に）。"
+              "何も替えていない ===", file=out)
+        return 1
+    ok = g("checkout", "-q", T)[0] == 0 and put_pin(T)
     if ok:
         c3, now = g("rev-parse", "HEAD")
         c4, d2 = g("status", "--porcelain")
