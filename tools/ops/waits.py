@@ -5,6 +5,12 @@
     python3 -I tools/ops/waits.py clear <a〜g>
     python3 -I tools/ops/waits.py check [--json | --lines] [--record]
     python3 -I tools/ops/waits.py stats [--hours 72]
+    python3 -I tools/ops/waits.py set <a〜g> <種類> <相手…> --add [--sha <64 字>]   （待ちを足す。v0.6.2）
+    python3 -I tools/ops/waits.py clear <a〜g> --on <相手>                        （1 つの相手だけを外す）
+    python3 -I tools/ops/waits.py table <a〜g>                                    （全ての待ちの今の状態の表）
+
+限り（v0.6.2）：`check`・`stats`・`check --lines`（F の知らせ）は、**最初の待ちだけ**を読む。`--add` で足した待ちの状態は、
+`table` で見る（会話の更新・統合のコマンド・始めの hook は `table` を読む）。
 
 記録（set・clear）：役割が待ちで回を終える時に、`<作業>/.arh-waits/<x>.json`（場所 0700、ファイル 0600）に、誰が・何を・種類・
 いつからの 1 件を書く（前の物は置き換える。履歴は同じ場所の <x>.log に 1 行ずつ足す）。回を始めたら clear。ラベルや更新の時刻から
@@ -47,6 +53,8 @@ from verdict import HEX, REVIEWERS, TRUSTED, first_line, word  # noqa: E402
 KINDS = {"verdict": "C・E の判定", "approval": "F の承認", "merge": "マージ", "job": "計算の終わり", "user": "ユーザー",
          "empty": "キューが空", "ask": "ほかの役割への頼み", "assign": "割り当て"}
 SHA256 = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])")
+APPROVE_RE = re.compile(r"承認します|リリースの承認。")
+NOT_APPROVE_RE = re.compile(r"承認しません|承認できません|承認待ち|承認を待")
 OWNER = "t0m0h1r0"
 TARGET = re.compile(r"(basilisk-cupy|ai-research-harness)#([0-9]+)")
 DIR = ".arh-waits"
@@ -211,7 +219,10 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
         # 対象の今の head（PR）か、待ちに書いた SHA-256 の全桁を名指す物だけを数える。後に 1 行目が「取り消」の F のコメントが
         # 在れば済みにしない。承認の後に head が変わった時は、古い head を名指す承認を数えない（既知の誤り）。
         fs = [c for c in cs if (c.get("body") or "").lstrip().startswith("【F")]
-        apps = [c for c in fs if "承認" in first_line(c.get("body") or "")
+        # 承認の形は F の書き方だけ（「承認します」・「リリースの承認。」）。取り消し・否定・待ちの文は承認でない（#248 E の 1・2）
+        retract = [c for c in fs if "取り消" in first_line(c.get("body") or "")]
+        apps = [c for c in fs if c not in retract and APPROVE_RE.search(first_line(c.get("body") or ""))
+                and not NOT_APPROVE_RE.search(first_line(c.get("body") or ""))
                 and not (c.get("updated_at") and c.get("updated_at") != c.get("created_at"))]
         if not apps:
             return False, "F の承認がまだ"
@@ -228,7 +239,7 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
             return False, ("承認の後に head が変わった（承認は前の head を名指す）" if head and not sha
                            else "承認が、待ちの SHA-256 を名指さない")
         last = max(good, key=lambda c: c.get("created_at", ""))
-        if any("取り消" in first_line(c.get("body") or "") and c.get("created_at", "") > last.get("created_at", "") for c in fs):
+        if any(c.get("created_at", "") >= last.get("created_at", "") for c in retract):
             return False, "承認の後に、F の取り消しが在る"
         return done("F の承認が来た" + ("（head を名指す）" if head and not sha else "（SHA-256 を名指す）" if sha else ""),
                     min(c.get("created_at", "") for c in good))         # 実際に済んだ時刻は最初の承認
@@ -554,16 +565,23 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         if a.cmd == "clear":
             d = place(work)
             p, pm = os.path.join(d, f"{a.role}.json"), os.path.join(d, f"{a.role}.more.json")
-            if a.on:                                             # 1 つの相手の待ちだけを消す
-                more = [w for w in read_more(work, a.role) if a.on not in w.get("on", [])]
+            if a.on:                                             # 1 つの相手だけを外す（同じ待ちのほかの相手は残す。#248 E の 3）
                 first = read(work, a.role)
-                if first is not None and not first.get("broken") and a.on in first.get("on", []):
-                    if more:                                     # 残りの最初の物を、最初の待ちに上げる
-                        write(p, json.dumps(more.pop(0), ensure_ascii=False) + "\n")
-                    elif os.path.lexists(p):
-                        os.remove(p)
-                write(pm, json.dumps(more, ensure_ascii=False) + "\n")
-                print(f"== 待ちを 1 つ消した：{a.role}・{a.on}（{stamp}）", file=out)
+                ws = ([] if first is None or first.get("broken") else [first]) + [w for w in read_more(work, a.role)
+                                                                                   if not w.get("broken")]
+                if not any(a.on in w.get("on", []) for w in ws):
+                    raise Stop(f"役割 {a.role} の待ちに、相手 {a.on} が無い（何も消していない）")
+                for w in ws:
+                    w["on"] = [t for t in w.get("on", []) if t != a.on]
+                ws = [w for w in ws if w.get("on") or w.get("kind") in ("empty", "user")]
+                if ws:                                           # 残りの最初の物を、最初の待ちに
+                    write(p, json.dumps(ws[0], ensure_ascii=False) + "\n")
+                elif os.path.lexists(p):
+                    os.remove(p)
+                write(pm, json.dumps(ws[1:], ensure_ascii=False) + "\n")
+                write(os.path.join(d, f"{a.role}.log"), json.dumps({"role": a.role, "clear_on": a.on, "at": stamp},
+                                                                    ensure_ascii=False) + "\n", append=True)
+                print(f"== 待ちの相手を 1 つ外した：{a.role}・{a.on}（{stamp}）", file=out)
                 return 0
             for x in (p, pm):
                 if os.path.lexists(x):

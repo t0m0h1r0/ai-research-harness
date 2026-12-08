@@ -770,3 +770,59 @@ class TableTests(WaitsTests):
         t, out = self.table("a")
         self.assertEqual(t["basilisk-cupy#20"], "分からない")
         self.assertIn("| ― | ― | 分からない | 記録が壊れている | ― |", out)
+
+
+class TableGapTests(TableTests):
+    """#248 E 7529686289 の Major 1・Minor 2・3・5。"""
+    KEY = "ai-research-harness#247"
+
+    def approval_state(self, comments):
+        self.pr(self.KEY, head="55cc23d" + "1" * 33)
+        self.main("set", "f", "approval", self.KEY)
+        self.comments[self.KEY] = comments
+        return self.table("f")[0][self.KEY]
+
+    def test_retraction_and_negation_are_not_approvals(self):
+        AT, LATER = self.AT, "2026-12-07T10:40:00Z"
+        self.assertEqual(self.approval_state([c("F 研究執行", "承認の取り消し：head 55cc23d の承認を取り消す", AT)]), "まだ")
+        self.assertEqual(self.approval_state([c("F 研究執行", "**承認します**：head 55cc23d", AT),
+                                              c("F 研究執行", "承認の取り消し：head 55cc23d の承認を取り消す", LATER)]), "まだ")
+        for neg in ("承認しません：head 55cc23d は未確認", "承認待ち：head 55cc23d を C が見ている", "承認できません：55cc23d"):
+            with self.subTest(neg):
+                self.assertEqual(self.approval_state([c("F 研究執行", neg, AT)]), "まだ")
+        self.assertEqual(self.approval_state([c("C 監修", "**承認します**：head 55cc23d", AT)]), "まだ")     # F でない
+        self.assertEqual(self.approval_state([c("F 研究執行", "**承認します**：head 55cc23", AT)]), "まだ")   # 6 字
+        self.assertEqual(self.approval_state([c("F 研究執行", "メモ\n**承認します**：head 55cc23d", AT)]), "まだ")  # 2 行目
+        self.assertEqual(self.approval_state([c("F 研究執行", "**v0.6.1 のリリースの承認。** head 55cc23d", AT)]), "済み")
+
+    def test_clear_on_keeps_other_targets_and_refuses_unknown(self):
+        self.pr("ai-research-harness#243")
+        self.pr("ai-research-harness#245")
+        self.main("set", "g", "verdict", "ai-research-harness#243", "ai-research-harness#245")
+        self.main("clear", "g", "--on", "ai-research-harness#243")
+        self.assertEqual(set(self.table("g")[0]), {"ai-research-harness#245"})
+        code, out = self.main("clear", "g", "--on", "ai-research-harness#999")
+        self.assertEqual(code, 1)
+        self.assertIn("相手 ai-research-harness#999 が無い", out)
+        with open(os.path.join(self.work, ".arh-waits", "g.log")) as f:
+            self.assertIn('"clear_on": "ai-research-harness#243"', f.read())
+        self.main("set", "g", "merge", "ai-research-harness#243", "--add")
+        self.main("clear", "g")
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-waits", "g.more.json")))
+
+    def test_ask_needs_every_role_and_assign_needs_the_word_and_f(self):
+        self.issues["ai-research-harness#1"] = {"state": "open"}
+        self.issues["basilisk-cupy#482"] = {"state": "open"}
+        self.main("set", "g", "ask", "ai-research-harness#1", "--by", "d,e")
+        self.main("set", "d", "assign", "basilisk-cupy#482")
+        self.comments["ai-research-harness#1"] = [c("D 設計", "答え", self.AT)]
+        self.comments["basilisk-cupy#482"] = [c("F 研究執行", "D は順 160 の表", self.AT),          # 割り当ての語が無い
+                                              c("B 総監督", "割り当て：D は順 160", self.AT)]         # F でない
+        self.assertEqual(self.table("g")[0]["ai-research-harness#1"], "まだ")
+        self.assertEqual(self.table("d")[0]["basilisk-cupy#482"], "まだ")
+
+    def test_empty_is_unknown_in_the_table_and_sha_only_for_approval(self):
+        self.main("set", "a", "empty")
+        self.assertEqual(self.table("a")[0]["（自分のキュー）"], "分からない")
+        code, out = self.main("set", "a", "verdict", "ai-research-harness#1", "--sha", "a" * 64)
+        self.assertEqual(code, 1)
