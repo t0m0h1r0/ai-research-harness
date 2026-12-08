@@ -23,6 +23,8 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
 import re
@@ -30,7 +32,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from verdict import HEX, JUDGE, NG_RE, OK_RE, REVIEWERS, TRUSTED, changed_paths, first_line, judge, verdict, word  # noqa: E402,F401
+from verdict import HEX, JUDGE, NG_RE, OK_RE, REVIEWERS, TRUSTED, approvals, changed_paths, first_line, judge, verdict, word  # noqa: E402,F401,E501
 # 読みの規則は verdict.py の 1 つの実装（CI と同じ。B その 34 の 4：2 つの実装を作らない）
 
 
@@ -44,7 +46,7 @@ def _gh(path: str) -> object:
 def main(argv: list[str], gh=None, run=None) -> int:
     gh, run = gh or _gh, run or subprocess.run
     if not argv or not argv[0].isdigit():
-        print("使い方：check_merge_ready.py <PR 番号> [--repo owner/name] [--merge]", file=sys.stderr)
+        print("使い方：check_merge_ready.py <PR 番号> [--repo owner/name] [--merge | --approvals <文のファイルの道>]", file=sys.stderr)
         return 2
     n = argv[0]
     repo = argv[argv.index("--repo") + 1] if "--repo" in argv else "t0m0h1r0/ai-research-harness"
@@ -55,6 +57,20 @@ def main(argv: list[str], gh=None, run=None) -> int:
     except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, KeyError, TypeError) as e:
         print(f"PR {n}：確かめられない（{e}）。merge しない")
         return 1
+    if "--approvals" in argv:                                   # 利用者に渡す文の承認の一致（#1 G 7527691127 の 1）。merge しない
+        path = argv[argv.index("--approvals") + 1] if argv.index("--approvals") + 1 < len(argv) else ""
+        sha = (pr.get("head") or {}).get("sha") or ""
+        try:
+            got = gh(f"repos/{repo}/contents/{path}?ref={sha}")
+            fsha = hashlib.sha256(base64.b64decode(got["content"])).hexdigest()
+        except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, KeyError, TypeError) as e:
+            print(f"PR {n}：文のファイルが読めない（{type(e).__name__}）")
+            return 1
+        ok, lines = approvals(comments, sha, fsha)
+        for l in lines:
+            print(f"PR {n}：{l}")
+        print(f"PR {n}：{'C・E・F が同じ本文（SHA-256 の全桁）を名指す' if ok else 'そろっていない（流さない・渡さない）'}")
+        return 0 if ok else 1
     ok, lines = judge(pr, comments, files=files, env=dict(os.environ))
     sha = (pr.get("head") or {}).get("sha") or ""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):

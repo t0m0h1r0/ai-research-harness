@@ -192,3 +192,78 @@ class MainMergeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# 利用者に渡す文の承認の一致（#1 G 7527691127 の 1、F の決め）
+import base64  # noqa: E402
+import contextlib  # noqa: E402
+import hashlib  # noqa: E402
+import io  # noqa: E402
+
+TEXT = "貼る文（偽）\n".encode()
+FSHA = hashlib.sha256(TEXT).hexdigest()
+OTHER = hashlib.sha256(b"x").hexdigest()
+
+
+def f_ok(body, t="2026-12-02T11:00:00Z", assoc="OWNER", edited_at=None):
+    d = {"body": f"【F 研究執行】{body}", "created_at": t, "author_association": assoc}
+    if edited_at:
+        d["updated_at"] = edited_at
+    return d
+
+
+APPROVED = [c("C", f"{HEAD[:7]} 判定：OK。文書 SHA-256 `{FSHA}`", "2026-12-02T10:00:00Z"),
+            c("E", f"{HEAD} 判定：OK（SHA-256 {FSHA}）", "2026-12-02T10:01:00Z"),
+            f_ok(f"**承認します**：head `{HEAD}` の文、SHA-256 `{FSHA}`")]
+
+
+class ApprovalsTests(unittest.TestCase):
+    def run_main(self, comments, text=TEXT, head=HEAD):
+        def gh(path):
+            if "/contents/" in path:
+                self.assertIn(f"?ref={head}", path)                             # 今の head のファイルを読む
+                return {"content": base64.b64encode(text).decode()}
+            if path.endswith("/comments?per_page=100"):
+                return comments
+            if "/files" in path:
+                return [{"filename": "docs/x.md", "status": "modified"}]
+            return pr(head=head)
+
+        def run(*a, **k):
+            raise AssertionError("merge を流さない")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cmr.main(["235", "--approvals", "docs/x.md"], gh=gh, run=run)
+        return code, out.getvalue()
+
+    def test_all_three_name_the_full_sha(self):
+        code, out = self.run_main(APPROVED)
+        self.assertEqual(code, 0, out)
+        self.assertIn("C・E・F が同じ本文（SHA-256 の全桁）を名指す", out)
+        self.assertIn("F：最新の承認。SHA-256 の全桁：一致。head：名指す", out)
+
+    def test_short_sha_or_other_value_or_changed_file_is_refused(self):
+        cases = {
+            "C が頭の 8 字だけ": [c("C", f"{HEAD[:7]} 判定：OK。SHA-256 `{FSHA[:8]}…`", "2026-12-02T10:00:00Z")] + APPROVED[1:],
+            "E が違う値": [APPROVED[0], c("E", f"{HEAD} 判定：OK（SHA-256 {OTHER}）", "2026-12-02T10:01:00Z"), APPROVED[2]],
+            "F の承認が無い": APPROVED[:2] + [f_ok(f"了解。SHA-256 {FSHA}")],
+            "F の承認が編集された": APPROVED[:2] + [f_ok(f"**承認します**：{FSHA}", edited_at="2026-12-02T12:00:00Z")],
+            "F の書き手が持ち主でない": APPROVED[:2] + [f_ok(f"**承認します**：{FSHA}", assoc="NONE")],
+            "C の OK が古い head": [c("C", f"6e7e234 判定：OK。{FSHA}", "2026-12-02T10:00:00Z")] + APPROVED[1:],
+        }
+        for name, comments in cases.items():
+            with self.subTest(name):
+                code, out = self.run_main(comments)
+                self.assertEqual(code, 1, out)
+                self.assertIn("そろっていない（流さない・渡さない）", out)
+        code, out = self.run_main(APPROVED, text="承認の後に替えた文\n".encode())   # head のファイルが承認の値と違う
+        self.assertEqual(code, 1, out)
+        self.assertIn("SHA-256 の全桁：無い", out.replace("違う値だけ", "無い"))
+
+    def test_latest_f_approval_decides(self):
+        old = f_ok(f"**承認します**：{OTHER}", t="2026-12-02T09:00:00Z")
+        code, _ = self.run_main(APPROVED + [old])
+        self.assertEqual(code, 0)                                               # 新しい承認が正しい値
+        new_wrong = f_ok(f"**承認します**：{OTHER}", t="2026-12-02T12:00:00Z")
+        code, _ = self.run_main(APPROVED + [new_wrong])
+        self.assertEqual(code, 1)
