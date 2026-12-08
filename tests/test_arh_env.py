@@ -192,9 +192,9 @@ class UpdateTests(unittest.TestCase):
         self.assertIn(f"== 既に写しも pin も {T_[:7]}", out)
 
     def test_stops_without_changing(self):
-        for name, (copy, pin, prep) in {
-                "写しと pin が違う": (T_, O_, None),
-                "手の変更": (O_, O_, "stray"),
+        for name, (copy, pin, prep, why) in {
+                "写しと pin が違う": (T_, O_, None, "思っていない状態"),
+                "手の変更": (O_, O_, "stray", "写しに手の変更が在る"),
         }.items():
             with self.subTest(name):
                 self.state(copy, pin)
@@ -203,8 +203,10 @@ class UpdateTests(unittest.TestCase):
                         f.write("手の変更\n")
                 code, out = self.main()
                 self.assertEqual(code, 1, out)
-                self.assertIn("=== 止めた：", out)
+                self.assertIn("=== 止めた：" + why, out)
                 self.assertEqual(self.now(), (copy, pin))
+                self.assertFalse([c for c in self.calls if c[:1] == ["git"] and "fetch" in c])     # 取りに行く前に止まる
+                self.calls.clear()
                 if prep:
                     os.remove(os.path.join(self.A, "stray.txt"))
 
@@ -217,6 +219,10 @@ class UpdateTests(unittest.TestCase):
         self.assertIn("（何も替えていない）", out)
         self.assertEqual(self.now(), (O_, O_))
         self.assertFalse([c for c in self.calls if c[:1] == ["git"] and "fetch" in c])
+        self.release = (1, f"== 流す版：v0.5.0（{T_[:7]}）\n{T_}\n")              # 終了 1 なら、最後の行が 40 桁でも進まない
+        code, out = self.main()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.now(), (O_, O_))
 
     def test_a_failing_gate_rolls_back(self):
         self.state(O_, O_)
