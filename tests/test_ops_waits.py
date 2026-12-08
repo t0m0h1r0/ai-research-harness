@@ -749,7 +749,8 @@ class TableTests(WaitsTests):
         self.main("set", "g", "ask", "ai-research-harness#1", "--by", "d")
         self.main("set", "d", "assign", "basilisk-cupy#482")
         self.comments["ai-research-harness#1"] = [c("E 品質保証", "答え", self.AT)]
-        self.comments["basilisk-cupy#482"] = [c("F 研究執行", "DE の割り当ての相談", self.AT)]      # D の 1 文字でない
+        self.comments["basilisk-cupy#482"] = [c("F 研究執行", "DE の割り当ての相談", self.AT),     # D の 1 文字でない
+                                              c("F 研究執行", "割り当て：D2 の候補の表は A", self.AT)]   # 数字の続く語（#248 C）
         self.assertEqual(self.table("g")[0]["ai-research-harness#1"], "まだ")
         self.assertEqual(self.table("d")[0]["basilisk-cupy#482"], "まだ")
         self.comments["ai-research-harness#1"].append(c("D 設計", "頼まれた数", self.AT))
