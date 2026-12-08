@@ -539,16 +539,16 @@ class WaitsTests(unittest.TestCase):
         self.main("set", "e", "user", at=T0 + dt.timedelta(minutes=30))
         self.talk(sid, 3, start_min=40)                                         # 会話が替わった（始めの時刻が違う）
         self.main("set", "e", "user", at=T0 + dt.timedelta(minutes=50))
-        self.talk(sid, 5, start_min=40)
+        self.talk(sid, 4, start_min=40)
         self.main("set", "e", "user", at=T0 + dt.timedelta(minutes=55))
         code, out = self.main("stats", at=T0 + dt.timedelta(hours=1))
-        # 最後の 1 組：応答 5、文脈の平均 1,055、キャッシュの読み 5,000。増え：(6−2)+(5−3)=6 応答、(6000−2000)+(5000−3000)=6,000
-        self.assertIn("| e | 4 | 5 | 1,055 | 5,000 | 0 | 6・6,000 |", out)
+        # 最後の 1 組：応答 4、文脈の平均 1,055、キャッシュの読み 4,000。増え：(6−2)+(4−3)=5 応答、(6000−2000)+(4000−3000)=5,000
+        self.assertIn("| e | 4 | 4 | 1,055 | 4,000 | 0 | 5・5,000 |", out)
         self.assertIn("| a | 0 | 未計測 |", out)
         code, out = self.main("stats", "--hours", "0.2", at=T0 + dt.timedelta(hours=1))   # 10:48 から：10:50・10:55 の 2 つ
-        self.assertIn("| e | 2 | 5 | 1,055 | 5,000 | 0 | 2・2,000 |", out)
+        self.assertIn("| e | 2 | 4 | 1,055 | 4,000 | 0 | 1・1,000 |", out)
         code, out = self.main("stats", "--hours", "0.1", at=T0 + dt.timedelta(hours=1))   # 10:54 から：10:55 だけ
-        self.assertIn("| e | 1 | 5 | 1,055 | 5,000 | 0 | 0・0 |", out)
+        self.assertIn("| e | 1 | 4 | 1,055 | 4,000 | 0 | 0・0 |", out)
 
     def test_overwritten_wait_never_borrows_the_next_set_as_t4(self):
         s = lambda h: (T0 + dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")
