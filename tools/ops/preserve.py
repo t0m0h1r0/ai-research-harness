@@ -10,7 +10,8 @@
   Claude の設定      ~/.claude/settings.json（許可・拒否・hook の結線。認証は入っていない作り）
   各役割の残す物     <作業の場所>/ の下の EXTRA の場所（各役割の申告 ai-research-harness #1、その 68 の 2）。文でない物・
                     5 MB を超える物・リンク・.git などは写さず、MANIFEST の skipped に理由と並べる
-  定期の起動の一覧   --triggers <JSON>（G が定期の起動の一覧から作る：名・時刻・文。その 68 の 3）
+  定期の起動の一覧   --triggers <JSON>（定期の起動の一覧：名・時刻・文。その 68 の 3。list_triggers の結果をそのまま渡してよい：
+                    識別を捨てて名・時刻・入り切り・文だけを残す。R4 (b)）
   取り直せる参考の実装 写さない。出所（取り直し先と先頭のコミット）だけを MANIFEST の sources に書く（git は走らせない）
 写さない物：会話の履歴、認証の置き場（~/.claude/.credentials.json・gh の設定・トークンのファイル）、ローカルの禁止の値の一覧、
 hook の本体と依存の版（GitHub に在る。MANIFEST に基盤の main の版だけを書く）。
@@ -335,6 +336,47 @@ def harness_head(run: Callable[..., Any]) -> str:
     return p.stdout.strip() if p.returncode == 0 and re.fullmatch(r"[0-9a-f]{40}", p.stdout.strip()) else "読めない"
 
 
+TRIGGER_KEYS = ("name", "cron_expression", "run_once_at", "enabled", "ended_reason", "prompt")
+
+
+def normalize_triggers(data: bytes) -> bytes:
+    """定期の起動の一覧（#1 B 7527953548 の R4 (b)）：list_triggers の結果をそのまま渡せるように、名・時刻・入り切り・文だけを
+    残す（識別・会話の識別・最後の実行の記録は捨てる）。前からの形（{"triggers": [{"name", "cron_utc", …}]}）はそのまま。"""
+    try:
+        d = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return data                                              # 読めない物は、そのまま門に渡す
+    ts = d.get("triggers") if isinstance(d, dict) else d if isinstance(d, list) else None
+    if not isinstance(ts, list) or not any(isinstance(t, dict) and ("id" in t or "cron_expression" in t) for t in ts):
+        return data
+    out = {"note": "list_triggers の結果から、名・時刻・入り切り・文だけを残した（識別は捨てた）",
+           "triggers": [{k: t[k] for k in TRIGGER_KEYS if k in t} for t in ts if isinstance(t, dict)]}
+    return (json.dumps(out, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+
+
+def unpushed(run: Callable[..., Any], work: str) -> list[tuple[str, int | None, int | None]]:
+    """作業の場所のクローンごとの、push していないコミットの数と、作業の木の変更の数（R4 (c)：写さない。知らせるだけ）。
+    読めない所は None（0 で埋めない）。場所は作業の場所からの相対。"""
+    rows = []
+    cands = [os.path.join(work, "basilisk-cupy")] + sorted(
+        os.path.join(work, d, r) for d in os.listdir(work) if re.fullmatch(r"session-[a-g]", d)
+        and os.path.isdir(os.path.join(work, d)) for r in os.listdir(os.path.join(work, d)))
+    for c in cands:
+        if not os.path.isdir(os.path.join(c, ".git")) or os.path.islink(c):
+            continue
+        n = d = None
+        try:
+            # --no-optional-locks：ほかの役割のクローンの index を書き換えない・index.lock を取らない（#240 E 7528447165 の Major）。
+            # HEAD も数える：切り離した HEAD の上の、push していないコミット（#240 C 7528443029 の 1）
+            n = int(git(run, "--no-optional-locks", "-C", c, "rev-list", "--count", "HEAD", "--branches", "--not",
+                        "--remotes").strip())
+            d = len([l for l in git(run, "--no-optional-locks", "-C", c, "status", "--porcelain").splitlines() if l.strip()])
+        except (Stop, ValueError):
+            pass
+        rows.append((os.path.relpath(c, work), n, d))
+    return rows
+
+
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run,
          now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc),
          home: str | None = None, tmp_parent: str | None = None, out=sys.stdout) -> int:
@@ -348,10 +390,16 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     try:
         v = visibility(run)
         print(f"== 置き先：{DEST}（private={v['private']}、visibility={v['visibility']}）", file=out)
+        ups = unpushed(run, a.work) if os.path.isdir(a.work) else []
+        lost = [(r, n, d) for r, n, d in ups if n or d or n is None or d is None]
+        print(f"== push していない変更（写さない。この環境を失うと失う分）：クローン {len(ups)} のうち {len(lost)}" +
+              "".join(f"\n   {r}：コミット {'読めない' if n is None else n}・作業の木の変更 {'読めない' if d is None else d}"
+                      for r, n, d in lost), file=out)
         files = sources(a.work, home)
         if a.triggers:
             files.append((a.triggers, "triggers.json"))
         items, hits = load(files)
+        items = [(r, normalize_triggers(d) if r == "triggers.json" else d) for r, d in items]
         hits += gate_bytes(items)
         xfiles, skipped = extra(a.work)
         xitems, xhits = load(xfiles)
@@ -420,7 +468,10 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 raise Stop("前の写しの定期の起動の一覧が門に当たった：" + "；".join(ghits))
             items = items + got
             manifest, mbytes = build(items, os.path.basename(src))
-            trig = (f"1（前の写し {os.path.basename(src)} から引き継いだ"
+            age = (now() - _dt.datetime.strptime(os.path.basename(src), "%Y%m%dT%H%M%SZ").replace(
+                tzinfo=_dt.timezone.utc)).total_seconds() / 3600
+            trig = (f"1（前の写し {os.path.basename(src)} から引き継いだ：{age:.0f} 時間前の一覧。定期の起動を替えた後は "
+                    f"--triggers で新しい一覧を渡す"
                     f"{'。最新の写しは壊れていたので、無傷な一番新しい写しから' if src != prev else ''}）")
         if pfiles is not None:
             report(items, trig)
