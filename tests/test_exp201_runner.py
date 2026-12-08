@@ -75,6 +75,8 @@ class World(unittest.TestCase):
         with open(os.path.join(self.proc, str(os.getpid()), "cmdline"), "wb") as f:
             f.write(b"tinyproxy\0-c\0" + os.path.join(self.base, "proxy.conf").encode() + b"\0")
         self.missing = set()                                                 # 無い命令（偽の which）
+        self.unit = {"is-enabled": "disabled", "is-active": "inactive"}       # 既定の中継の unit（偽）
+        self.unit_stuck = False
         self.net_ok = True
         with open(os.path.join(self.home, ".claude", ".credentials.json"), "w") as f:
             f.write("{}")                                                   # ログインの印の形（中身は偽）
@@ -116,6 +118,15 @@ class World(unittest.TestCase):
                     return subprocess.CompletedProcess(argv, 0 if w.net_ok else 1, body if w.net_ok else "", "")
                 if argv[0] in ("iptables", "ip6tables") and argv[1] == "-C":
                     return subprocess.CompletedProcess(argv, 0 if w.net_ok else 1, "", "")
+                if argv[0] == "systemctl":                                     # 既定の中継の unit（偽）
+                    verb = argv[1]
+                    if verb in ("is-enabled", "is-active"):
+                        return subprocess.CompletedProcess(argv, 0, w.unit[verb] + "\n", "")
+                    if w.unit_stuck:
+                        return subprocess.CompletedProcess(argv, 0, "", "")
+                    w.unit.update({"stop": {"is-active": "inactive"}, "start": {"is-active": "active"},
+                                   "disable": {"is-enabled": "disabled"}, "enable": {"is-enabled": "enabled"}}[verb])
+                    return subprocess.CompletedProcess(argv, 0, "", "")
                 if argv[0] == "setpriv" and "-c" in argv:
                     return subprocess.CompletedProcess(argv, 0, "blocked\n" if w.net_ok else "open\n", "")
                 return subprocess.CompletedProcess(argv, 0, "8/8\n", "")
@@ -581,14 +592,89 @@ class RunnerTests(World):
         self.assertTrue(self.proxy_killed())
         self.assertFalse(os.path.exists(os.path.join(self.base, "proxy.pid")))
 
-    def test_stale_proxy_number_is_not_signalled(self):
-        """番号のファイルの処理が中継でなければ、信号を送らず、古い番号のファイルだけを消す。"""
+    def test_mismatched_proxy_number_is_not_signalled_and_kept(self):
+        """#225 の C 2・E 1：番号の処理が在って中継でなければ、送らず、番号のファイルを残して止まる。"""
         with open(os.path.join(self.proc, str(os.getpid()), "cmdline"), "wb") as f:
             f.write(b"python3\0something-else\0")
+        code, out = self.main("net-off")
+        self.assertEqual(code, 1, out)
+        self.assertIn("命令の列が合わない", out)
+        self.assertFalse(self.proxy_killed())
+        self.assertTrue(os.path.exists(os.path.join(self.base, "proxy.pid")))
+        code, out = self.main("teardown")                                       # 後始末も、場所を消さずに止まる
+        self.assertEqual(code, 1)
+        self.assertTrue(os.path.isdir(self.base))
+        self.assertFalse([c for c in self.calls if c[1][:1] == ["userdel"]])
+
+    def test_gone_proxy_number_only_removes_the_file(self):
+        shutil.rmtree(os.path.join(self.proc, str(os.getpid())))
         code, out = self.main("net-off")
         self.assertEqual(code, 0, out)
         self.assertFalse(self.proxy_killed())
         self.assertFalse(os.path.exists(os.path.join(self.base, "proxy.pid")))
+
+    def test_net_on_interrupted_rolls_back(self):
+        """#225 の C 1：割り込み（KeyboardInterrupt）で途中で止まっても、入れた物を外す。"""
+        real = self.x.call
+
+        def call(argv, cwd=None):
+            if argv[0] == "ip6tables" and "-N" in argv:
+                raise KeyboardInterrupt
+            return real(argv, cwd)
+        self.x.call = call
+        with self.assertRaises(KeyboardInterrupt):
+            self.main("net-on")
+        self.assertTrue(self.proxy_killed())
+        offs = [c[1] for c in self.calls if c[1][:1] == ["iptables"] and c[1][1] in ("-F", "-D", "-X")]
+        self.assertEqual(len(offs), 3)
+
+    def setup_with(self):
+        with mock.patch.object(RN.pwd, "getpwnam", side_effect=KeyError("偽")):
+            return self.main("setup")
+
+    def systemctl_verbs(self):
+        return [c[1][1] for c in self.calls if c[1][:1] == ["systemctl"] and not c[1][1].startswith("is-")]
+
+    def test_setup_quiets_the_default_proxy_and_teardown_restores_it(self):
+        """F の決め（#201 7500292562 への答え）：setup は既定の中継を止めて自動の起動を外し、teardown が元に戻す。"""
+        self.unit = {"is-enabled": "enabled", "is-active": "active"}
+        code, out = self.setup_with()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.systemctl_verbs(), ["stop", "disable"])
+        self.assertEqual(self.unit, {"is-enabled": "disabled", "is-active": "inactive"})
+        with open(os.path.join(self.base, "default-unit.state")) as f:
+            self.assertEqual(f.read(), "enabled active\n")
+        self.calls.clear()
+        self.assertEqual(self.setup_with()[0], 0)                               # 流し直しは元の記録を上書きしない
+        with open(os.path.join(self.base, "default-unit.state")) as f:
+            self.assertEqual(f.read(), "enabled active\n")
+        self.calls.clear()
+        code, out = self.main("teardown")
+        self.assertEqual(code, 0, out)
+        self.assertIn("元の enabled・active に戻した", out)
+        self.assertEqual(self.systemctl_verbs(), ["enable", "start"])
+        self.assertEqual(self.unit, {"is-enabled": "enabled", "is-active": "active"})
+
+    def test_setup_stops_if_the_default_proxy_stays_up(self):
+        self.unit = {"is-enabled": "enabled", "is-active": "active"}
+        self.unit_stuck = True
+        code, out = self.setup_with()
+        self.assertEqual(code, 1)
+        self.assertIn("既定の tinyproxy を止められない", out)
+
+    def test_teardown_without_a_record_leaves_the_unit_alone(self):
+        code, out = self.main("teardown")
+        self.assertEqual(code, 0, out)
+        self.assertIn("記録なし", out)
+        self.assertEqual(self.systemctl_verbs(), [])
+
+    def test_net_on_stops_while_the_default_proxy_runs(self):
+        """既定の中継が動いていれば、絞りが効いているとしない（net-on は全てを外して止まり、本は流れない）。"""
+        self.unit["is-active"] = "active"
+        code, out = self.main("net-on")
+        self.assertEqual(code, 1)
+        self.assertIn("既定の tinyproxy が動いている", out)
+        self.assertTrue(self.proxy_killed())
 
     def test_setup_installs_missing_net_commands_on_the_test_host(self):
         """F 7500126608 (b)：setup は、試験用のホストの確かめの後に、無い tinyproxy・iptables を入れる。"""
@@ -596,14 +682,15 @@ class RunnerTests(World):
         real = self.x.call
 
         def call(argv, cwd=None):
-            if argv[:3] == ["apt-get", "install", "-y"]:
-                self.missing -= {"iptables", "ip6tables"} if argv[3] == "iptables" else {argv[3]}
+            if argv[2:5] == ["apt-get", "install", "-y"]:
+                self.missing -= {"iptables", "ip6tables"} if argv[5] == "iptables" else {argv[5]}
             return real(argv, cwd)
         self.x.call = call
         with mock.patch.object(RN.pwd, "getpwnam", side_effect=KeyError("偽")):
             code, out = self.main("setup")
         self.assertEqual(code, 0, out)
-        self.assertEqual([c[1] for c in self.calls if c[1][:1] == ["apt-get"]], [["apt-get", "install", "-y", "iptables"]])
+        self.assertEqual([c[1] for c in self.calls if "apt-get" in c[1]],
+                         [["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", "iptables"]])
 
     def test_setup_stops_if_a_command_is_still_missing(self):
         self.missing = {"ip6tables"}

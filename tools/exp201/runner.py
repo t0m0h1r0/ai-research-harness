@@ -346,6 +346,8 @@ def net_ready(x: "Host") -> list[str]:
             x.kill(int(f.read().strip()), 0)                       # 生きているか（信号 0：何も送らない）
     except (OSError, ValueError):
         bad.append("中継の処理が無い")
+    if unit_state(x)[1] == "active":
+        bad.append(f"既定の {DEFAULT_UNIT} が動いている（全ての口の 8888）")
     p = x.call(["setpriv", f"--reuid={uid}", f"--regid={uid}", "--init-groups", "--", "python3", "-I", "-c", PROBE])
     if (p.stdout or "").strip() != "blocked":
         bad.append("arh-trial から github.com へ直に繋がる（または確かめられない）")
@@ -572,6 +574,7 @@ def setup(x: Host) -> None:
         os.chmod(home(u), 0o700)
     os.makedirs(BASE, mode=0o700, exist_ok=True)
     os.chmod(BASE, 0o700)
+    quiet_default_proxy(x)
     os.makedirs(os.path.join(home(TRIAL), "runs"), mode=0o700, exist_ok=True)
     os.chown(os.path.join(home(TRIAL), "runs"), uid_of(TRIAL), uid_of(TRIAL))
     src = x.claude_src()
@@ -607,22 +610,29 @@ def proxy_conf() -> str:
         "\n".join("^" + re.escape(h) + "$" for h in ALLOW) + "\n"
 
 
-def stop_proxy(x: "Host") -> None:
-    """中継を番号で止める（名前で探さない）。番号の処理の命令の列が、この中継の物である事を照らしてから送る。
-    送った後は番号のファイルを消す（古い番号で、後から別の処理に送らない）。"""
+def stop_proxy(x: "Host") -> str | None:
+    """中継を番号で止める（名前で探さない）。番号の処理の命令の列が、この中継の物である事を照らしてから送り、
+    送った後は番号のファイルを消す（古い番号で、後から別の処理に送らない）。番号の処理が無ければファイルだけを消す。
+    処理は在るが命令の列が合わない時は、送らず、ファイルを残し、その事を返す（#225 の C 2・E 1）。"""
     pidf = os.path.join(BASE, "proxy.pid")
     if not os.path.isfile(pidf):
-        return
+        return None
     with open(pidf, encoding="utf-8") as f:
         num = f.read().strip()
+    d = os.path.join(x.proc, num)
+    if not num.isdigit() or not os.path.isdir(d):
+        os.remove(pidf)                                            # 処理が無い（止まった後）
+        return None
     try:
-        with open(os.path.join(x.proc, num, "cmdline"), "rb") as f:
+        with open(os.path.join(d, "cmdline"), "rb") as f:
             argv = f.read().split(b"\0")
     except OSError:
         argv = []
-    if num.isdigit() and argv[:3] == [b"tinyproxy", b"-c", os.path.join(BASE, "proxy.conf").encode()]:
-        x.kill(int(num), signal.SIGTERM)
+    if argv[:3] != [b"tinyproxy", b"-c", os.path.join(BASE, "proxy.conf").encode()]:
+        return "中継の番号の処理の命令の列が合わない（送っていない。番号のファイルを残した）"
+    x.kill(int(num), signal.SIGTERM)
     os.remove(pidf)
+    return None
 
 
 NET_CMDS = ("iptables", "ip6tables", "tinyproxy")
@@ -636,15 +646,52 @@ def undo_net(x: "Host") -> list[str]:
             x.call(rule)
         except OSError as e:
             errs.append(f"{rule[0]}：{e.strerror or e}")
-    stop_proxy(x)
-    return sorted(set(errs))
+    m = stop_proxy(x)
+    return sorted(set(errs)) + ([m] if m else [])
+
+
+DEFAULT_UNIT = "tinyproxy"                 # 配布物の既定の中継（全ての口の 8888。#201 G 7500292562）
+
+
+def unit_state(x: "Host") -> tuple[str, str]:
+    return tuple(x.call(["systemctl", k, DEFAULT_UNIT]).stdout.strip() for k in ("is-enabled", "is-active"))
+
+
+def quiet_default_proxy(x: "Host") -> None:
+    """段 1（setup）：試験用のホストだけで、既定の中継を止め、自動の起動を外す。元の状態は 1 回だけ記録する
+    （setup の流し直しで上書きしない）。teardown が元に戻す（F 7500292562 への決め）。"""
+    st = os.path.join(BASE, "default-unit.state")
+    en, act = unit_state(x)
+    if not os.path.exists(st):
+        with open(st, "w", encoding="utf-8") as f:
+            f.write(f"{en} {act}\n")
+    if act == "active":
+        x.call(["systemctl", "stop", DEFAULT_UNIT]).check_returncode()
+    if en == "enabled":
+        x.call(["systemctl", "disable", DEFAULT_UNIT]).check_returncode()
+    en, act = unit_state(x)
+    if en == "enabled" or act == "active":
+        raise Stop(f"既定の {DEFAULT_UNIT} を止められない（{en}・{act}）")
+
+
+def restore_default_proxy(x: "Host") -> str:
+    st = os.path.join(BASE, "default-unit.state")
+    if not os.path.isfile(st):
+        return "記録なし（戻す物なし）"
+    with open(st, encoding="utf-8") as f:
+        en, act = (f.read().split() + ["", ""])[:2]
+    if en == "enabled":
+        x.call(["systemctl", "enable", DEFAULT_UNIT]).check_returncode()
+    if act == "active":
+        x.call(["systemctl", "start", DEFAULT_UNIT]).check_returncode()
+    return f"元の {en}・{act} に戻した"
 
 
 def install_net_cmds(x: "Host") -> None:
     """段 1（setup）：試験用のホストだけで、中継と規則の命令を入れる（ホストの確かめの後にだけ呼ばれる）。"""
     for cmd, pkg in (("tinyproxy", "tinyproxy"), ("iptables", "iptables")):
         if not x.which(cmd):
-            x.call(["apt-get", "install", "-y", pkg]).check_returncode()
+            x.call(["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install", "-y", pkg]).check_returncode()
     missing = [c for c in NET_CMDS if not x.which(c)]
     if missing:
         raise Stop("入れた後も命令が無い：" + "・".join(missing))
@@ -731,7 +778,10 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
             for u in (TRIAL, SCORE):
                 if pids_of(uid_of(u), x.proc):
                     raise Stop(f"{u} の処理が残っている：消さない")
-            undo_net(x)
+            bad = [e for e in undo_net(x) if e.startswith("中継")]
+            if bad:
+                raise Stop("；".join(bad) + "：後始末を止めた（場所を消さない）")
+            print("== 既定の中継：" + restore_default_proxy(x))
             for u in (TRIAL, SCORE):
                 x.call(["userdel", "-r", u])
             shutil.rmtree(BASE, ignore_errors=True)
