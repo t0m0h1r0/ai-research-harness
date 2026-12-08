@@ -529,6 +529,40 @@ class WaitsTests(unittest.TestCase):
         code, out = self.main("stats", at=T0 + dt.timedelta(hours=1))
         self.assertIn("| c | 0 | 未計測 | 未計測 | 未計測 | 未計測 | 未計測 |", out)
 
+    def test_set_survives_empty_and_unreadable_talks(self):
+        """会話の記録が空・応答が無い・読めない（場所がディレクトリ）・読みの途中で例外、のどれでも、待ちの登録は通り、
+        計測は「未計測」（C 7526761330・E 7526774024 の軽微、#1 B 7527520134 の 3）。"""
+        d = os.path.join(self.work, ".claude", "projects", "-x-work")
+        os.makedirs(d, exist_ok=True)
+        sid = "-".join(["fake", "talk", "bad"])
+        p = os.path.join(d, sid + ".jsonl")
+        self.env = {"CLAUDE_CODE_SESSION_ID": sid}
+
+        def check(label):
+            code, out = self.main("set", "d", "user")
+            self.assertEqual(code, 0, label)
+            self.assertIn("自分の計測：未計測", out, label)
+            with open(os.path.join(self.work, ".arh-waits", "d.json")) as f:
+                self.assertNotIn("self", json.load(f), label)
+        open(p, "w").close()                                                    # 空
+        check("空")
+        with open(p, "w") as f:                                                 # 応答が無い（0 で割らない）
+            f.write(json.dumps({"type": "user", "timestamp": "2026-12-07T10:00:00Z", "message": {}}) + "\n{壊れ\n")
+        check("応答が無い")
+        os.remove(p)
+        os.mkdir(p)                                                             # 読めない（ディレクトリ）
+        check("読めない")
+        os.rmdir(p)
+        self.talk(sid, 2)
+        import meter as real_meter
+        orig = real_meter.read_transcript
+
+        def boom(*a, **k):
+            raise RuntimeError("偽の読みの失敗")
+        real_meter.read_transcript = boom
+        self.addCleanup(setattr, real_meter, "read_transcript", orig)
+        check("読みの途中で例外")
+
     def test_stats_lists_latest_and_growth_per_talk(self):
         sid = "-".join(["fake", "talk", "two"])
         self.env = {"CLAUDE_CODE_SESSION_ID": sid}
