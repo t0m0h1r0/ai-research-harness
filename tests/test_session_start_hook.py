@@ -108,3 +108,50 @@ class WaitsTableInHookTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HookGapTests(unittest.TestCase):
+    """#249 E の Minor：時間切れの値と渡し方・外側の例外・役割の読み・出力が None の時。"""
+    def capture(self):
+        seen = {}
+
+        def run(argv, **kw):
+            seen["argv"], seen["kw"] = argv, kw
+            return subprocess.CompletedProcess(argv, 0, None, "")             # 出力が None でも落ちない
+        return seen, run
+
+    def test_timeout_isolation_and_stdin_are_passed(self):
+        seen, run = self.capture()
+        t = SS.waits_table(os.path.join(os.sep, "w", "session-g"), run=run)
+        self.assertLessEqual(SS.TIMEOUT, 30)                                    # 立ち上がりを待たせない上限
+        self.assertEqual(seen["kw"]["timeout"], SS.TIMEOUT)
+        self.assertIs(seen["kw"]["stdin"], subprocess.DEVNULL)
+        self.assertEqual(seen["argv"][1], "-I")
+        self.assertEqual(seen["argv"][-4:], ["--work", os.path.join(os.sep, "w"), "table", "g"])
+        self.assertIn(SS.NOTE, t)                                                # 出力が None でも注まで出る
+
+    def test_role_reading(self):
+        self.assertIsNone(SS.role_of(os.path.join(os.sep, "w", "session-h", "x")))      # a〜g の外
+        self.assertEqual(SS.role_of(os.path.join(os.sep, "a", "session-c", "b", "session-g", "c")),
+                         ("g", os.path.join(os.sep, "a", "session-c", "b")))             # 一番内側の物
+        self.assertIsNone(SS.role_of(os.path.join(os.sep, "w", "session-gg")))
+
+    def test_any_unexpected_error_still_outputs(self):
+        import io
+        orig = SS.waits_table
+
+        def boom(cwd):
+            raise RuntimeError("想定外")
+        SS.waits_table = boom
+        self.addCleanup(setattr, SS, "waits_table", orig)
+        old_in, old_out = sys.stdin, sys.stdout
+        sys.stdin, sys.stdout = io.StringIO(json.dumps({"cwd": "/w/session-g"})), io.StringIO()
+        try:
+            code = SS.main()
+            out = sys.stdout.getvalue()
+        finally:
+            sys.stdin, sys.stdout = old_in, old_out
+        self.assertEqual(code, 0)
+        t = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("確かめられなかった（RuntimeError）", t)
+        self.assertIn("docs/operations.md", t)
