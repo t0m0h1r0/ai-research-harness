@@ -45,7 +45,8 @@ from role import ROLES, queue_rows  # noqa: E402
 from verdict import HEX, REVIEWERS, TRUSTED, first_line, word  # noqa: E402
 
 KINDS = {"verdict": "C・E の判定", "approval": "F の承認", "merge": "マージ", "job": "計算の終わり", "user": "ユーザー",
-         "empty": "キューが空"}
+         "empty": "キューが空", "ask": "ほかの役割への頼み", "assign": "割り当て"}
+SHA256 = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])")
 OWNER = "t0m0h1r0"
 TARGET = re.compile(r"(basilisk-cupy|ai-research-harness)#([0-9]+)")
 DIR = ".arh-waits"
@@ -89,11 +90,58 @@ def read(work: str, role: str) -> dict[str, Any] | None:
     return d if isinstance(d, dict) and well_formed(d) else {"broken": True}
 
 
+def read_more(work: str, role: str) -> list[dict[str, Any]]:
+    """足した待ち（set --add）。読めない・形の違う物は捨てずに、壊れた印の 1 つにする。"""
+    p = os.path.join(work, DIR, f"{role}.more.json")
+    try:
+        fd = os.open(p, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return [{"broken": True}]
+    with os.fdopen(fd, encoding="utf-8") as f:
+        try:
+            d = json.load(f)
+        except ValueError:
+            return [{"broken": True}]
+    return [w if isinstance(w, dict) and well_formed(w) else {"broken": True} for w in d] if isinstance(d, list) else [{"broken": True}]
+
+
+def table(work: str, run: Callable[..., Any], now: _dt.datetime, role: str) -> list[str]:
+    """その役割の全ての待ちの、今の状態の短い表（その 96 の 2・3：会話の更新・統合のコマンド・K3 が同じ物を読む）。
+    GitHub をその場で読む。読めない・機械で読めない待ちは「分からない」（済んだ事にしない）。"""
+    lines = [f"== 役割 {role.upper()} の待ち（{now.strftime('%Y-%m-%dT%H:%M:%SZ')} に GitHub をその場で読んだ）",
+             "| 相手 | 種類 | 状態 | 理由 | 待ち始め |", "| --- | --- | --- | --- | --- |"]
+    first = read(work, role)
+    ws = ([] if first is None else [first]) + read_more(work, role)
+    if not ws:
+        lines.append("| ― | ― | 待ちの記録が無い | ― | ― |")
+        return lines
+    for w in ws:
+        if w.get("broken"):
+            lines.append("| ― | ― | 分からない | 記録が壊れている | ― |")
+            continue
+        targets = w.get("on") or ["（自分のキュー）"]
+        for t in targets:
+            if w["kind"] == "empty":
+                st, why = "分からない", "キューの読みは check で（表は相手の在る待ちだけ）"
+            else:
+                try:
+                    d, why = target_done(run, w["kind"], t, w.get("since", ""), w.get("by", "ce"), None, w.get("sha", ""), role)
+                    st = "済み" if d is True else "まだ" if d is False else "分からない"
+                except Exception as e:                           # noqa: BLE001
+                    st, why = "分からない", f"読めない（{type(e).__name__}）"
+            lines.append(f"| {t} | {KINDS.get(w['kind'], w['kind'])} | {st} | {why} | {w.get('since', '')} |")
+    return lines
+
+
 def well_formed(d: dict[str, Any]) -> bool:
     """E の #182：型の壊れた記録（手の編集など）で check 全体を落とさない。"""
     return (d.get("kind") in KINDS and isinstance(d.get("since"), str) and isinstance(d.get("on", []), list)
             and all(isinstance(t, str) for t in d.get("on", [])) and isinstance(d.get("note", ""), str)
-            and (d.get("by", "ce") if isinstance(d.get("by", "ce"), str) else "x") in ("c", "e", "ce"))
+            and isinstance(d.get("by", "ce"), str) and bool(d.get("by", "ce")) and not set(d.get("by", "ce")) - set(ROLES)
+            and (d.get("by", "ce") in ("c", "e", "ce") or d.get("kind") == "ask")
+            and isinstance(d.get("sha", ""), str))
 
 
 def gh(run: Callable[..., Any], path: str) -> Any:
@@ -105,7 +153,7 @@ def gh(run: Callable[..., Any], path: str) -> Any:
 
 
 def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str = "ce",
-                ats: list | None = None) -> tuple[bool | None, str]:
+                ats: list | None = None, sha: str = "", role: str = "") -> tuple[bool | None, str]:
     """1 つの相手が済んだか（True・False・None＝機械では読めない）と、その理由。済んでいれば、実際に済んだ時刻（マージ・閉じた・
     判定・承認のコメント・終わりの印の更新の時刻。読めなければ None）を ats に足す（E の #195 の Major 2：F が見た時刻でなく）。"""
     def done(why: str, at: Any) -> tuple[bool, str]:
@@ -159,9 +207,48 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
         return False, (f"今の head（{head[:7]}）への判定の来た担当：{'・'.join(got) or 'なし'}／待つ担当：{'・'.join(want)}" if head
                        else f"判定の来た担当：{'・'.join(got) or 'なし'}／待つ担当：{'・'.join(want)}（待ち始めた後）")
     if kind == "approval":
-        hits = sorted(c.get("created_at", "") for c in cs
-                      if (c.get("body") or "").lstrip().startswith("【F") and "承認" in (c.get("body") or ""))
-        return done("F の承認が来た", hits[0]) if hits else (False, "F の承認がまだ")
+        # その 96 の 2（#1 G 7529331561、F の決め）：1 行目に「承認」の在る F のコメントのうち、編集されていない物で、
+        # 対象の今の head（PR）か、待ちに書いた SHA-256 の全桁を名指す物だけを数える。後に 1 行目が「取り消」の F のコメントが
+        # 在れば済みにしない。承認の後に head が変わった時は、古い head を名指す承認を数えない（既知の誤り）。
+        fs = [c for c in cs if (c.get("body") or "").lstrip().startswith("【F")]
+        apps = [c for c in fs if "承認" in first_line(c.get("body") or "")
+                and not (c.get("updated_at") and c.get("updated_at") != c.get("created_at"))]
+        if not apps:
+            return False, "F の承認がまだ"
+
+        def names(c: dict) -> bool:
+            body = (c.get("body") or "").lower()
+            if sha:
+                return sha in SHA256.findall(body)
+            if head:
+                return any(head.startswith(x) for x in HEX.findall(first_line(body)) if len(x) >= 7)
+            return True                                          # Issue の承認（head も SHA-256 も無い）：今までの読み
+        good = [c for c in apps if names(c)]
+        if not good:
+            return False, ("承認の後に head が変わった（承認は前の head を名指す）" if head and not sha
+                           else "承認が、待ちの SHA-256 を名指さない")
+        last = max(good, key=lambda c: c.get("created_at", ""))
+        if any("取り消" in first_line(c.get("body") or "") and c.get("created_at", "") > last.get("created_at", "") for c in fs):
+            return False, "承認の後に、F の取り消しが在る"
+        return done("F の承認が来た" + ("（head を名指す）" if head and not sha else "（SHA-256 を名指す）" if sha else ""),
+                    min(c.get("created_at", "") for c in good))         # 実際に済んだ時刻は最初の承認
+    if kind == "ask":
+        # 頼んだ相手の役割（by）の書き手の、待ち始めの後のコメント。書き手は 1 行目の役割の頭（【X）で読む：全ての役割が
+        # 同じ GitHub の利用者で書くので、頭の文字だけが見分け（限り：その 96 の F の足し）。
+        who = [w.upper() for w in by]
+        got = [w for w in who if any((c.get("body") or "").lstrip().startswith("【" + w) for c in cs)]
+        if len(got) == len(who):
+            return done(f"{'・'.join(who)} の答えが来た（1 行目の役割の頭で読む）",
+                        max(c.get("created_at", "") for c in cs if any((c.get("body") or "").lstrip().startswith("【" + w)
+                                                                        for w in who)))
+        return False, f"答えの来た役割：{'・'.join(got) or 'なし'}／待つ役割：{'・'.join(who)}"
+    if kind == "assign":
+        # F のコメントの 1 行目が、待つ役割（その役割の 1 文字）と「割り当て・割り振」を名指せば済み。限りは ask と同じ。
+        r_ = (role or "").upper()
+        hits = sorted(c.get("created_at", "") for c in cs if (c.get("body") or "").lstrip().startswith("【F")
+                      and re.search(r"割り当て|割り振", first_line(c.get("body") or ""))
+                      and re.search(rf"(?<![A-Za-z]){r_}(?![A-Za-z])", first_line(c.get("body") or "")))
+        return done(f"F の割り当て（1 行目が {r_} を名指す）", hits[0]) if r_ and hits else (False, "割り当てがまだ")
     return False, "まだ"
 
 
@@ -388,9 +475,14 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     s1.add_argument("kind")
     s1.add_argument("on", nargs="*")
     s1.add_argument("--note", default="")
-    s1.add_argument("--by", default="c,e", help="verdict で待つ担当（c・e・c,e）")
+    s1.add_argument("--by", default="c,e", help="verdict で待つ担当（c・e・c,e）。ask は頼んだ役割（a〜g）")
+    s1.add_argument("--add", action="store_true", help="今の待ちを残して足す（1 つの役割が複数の待ちを持つ。その 96 の 2）")
+    s1.add_argument("--sha", default="", help="approval：承認が名指すはずの SHA-256 の全桁（利用者に渡す文など）")
     s2 = sub.add_parser("clear")
     s2.add_argument("role")
+    s2.add_argument("--on", help="この相手の待ちだけを消す（無ければ全ての待ち）")
+    s6 = sub.add_parser("table", help="その役割の全ての待ちの、今の状態の短い表（GitHub をその場で読む）")
+    s6.add_argument("role")
     s4 = sub.add_parser("notified", help="F が知らせた時刻を、その役割の記録に足す（check が知らせてからの時間を出す）")
     s4.add_argument("role")
     s3 = sub.add_parser("check")
@@ -403,7 +495,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     a = ap.parse_args(argv)
     work = os.path.abspath(a.work)
     try:
-        if a.cmd in ("set", "clear", "notified") and (len(a.role) != 1 or a.role not in ROLES):
+        if a.cmd in ("set", "clear", "notified", "table") and (len(a.role) != 1 or a.role not in ROLES):
             raise Stop("役割は a〜g の 1 文字")
         stamp = now().strftime("%Y-%m-%dT%H:%M:%SZ")
         if a.cmd == "set":
@@ -418,18 +510,32 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             if len(a.note) > 200:
                 raise Stop("--note は 200 字まで")
             by = "".join(sorted(set(a.by.replace(",", "").lower())))
-            if not by or set(by) - {"c", "e"}:
+            if a.kind == "ask":
+                if not by or set(by) - set(ROLES):
+                    raise Stop("ask の --by は頼んだ役割（a〜g）")
+            elif not by or set(by) - {"c", "e"}:
                 raise Stop("--by は c・e・c,e")
+            if a.sha and (a.kind != "approval" or not re.fullmatch(r"[0-9a-f]{64}", a.sha)):
+                raise Stop("--sha は approval の時だけ、SHA-256 の全桁（64 字の小文字）")
             rec = {"role": a.role, "kind": a.kind, "on": a.on, "since": stamp, "note": a.note}
-            if a.kind == "verdict":
+            if a.kind in ("verdict", "ask"):
                 rec["by"] = by
+            if a.sha:
+                rec["sha"] = a.sha
             me = self_meter(os.environ if env is None else env, home or os.path.expanduser("~"))
             if me:
                 rec["self"] = me
             d = place(work)
-            write(os.path.join(d, f"{a.role}.json"), json.dumps(rec, ensure_ascii=False) + "\n")
+            first = read(work, a.role)
+            if a.add and first is not None and not first.get("broken"):
+                more = read_more(work, a.role) + [rec]              # 最初の待ちは残す（check・stats は最初の待ちを読む）
+                write(os.path.join(d, f"{a.role}.more.json"), json.dumps(more, ensure_ascii=False) + "\n")
+            else:
+                write(os.path.join(d, f"{a.role}.json"), json.dumps(rec, ensure_ascii=False) + "\n")
+                if not a.add and os.path.lexists(os.path.join(d, f"{a.role}.more.json")):
+                    os.remove(os.path.join(d, f"{a.role}.more.json"))   # 足さない set は、全ての待ちを替える（今までの意味）
             write(os.path.join(d, f"{a.role}.log"), json.dumps(rec, ensure_ascii=False) + "\n", append=True)
-            print(f"== 待ちを記録した：{a.role}・{KINDS[a.kind]}{'（' + '・'.join(by.upper()) + '）' if a.kind == 'verdict' else ''}・"
+            print(f"== 待ちを{'足した' if a.add else '記録した'}：{a.role}・{KINDS[a.kind]}{'（' + '・'.join(by.upper()) + '）' if a.kind == 'verdict' else ''}・"
                   f"{' '.join(a.on) or '―'}（{stamp} から）" +
                   (f"。自分の計測：応答 {me['responses']:,}・1 回の応答あたりの文脈 {me['ctx_avg']:,}" if me else
                    "。自分の計測：未計測（この会話の記録が読めない）"), file=out)
@@ -447,12 +553,28 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             return 0
         if a.cmd == "clear":
             d = place(work)
-            p = os.path.join(d, f"{a.role}.json")
-            if os.path.lexists(p):
-                os.remove(p)
+            p, pm = os.path.join(d, f"{a.role}.json"), os.path.join(d, f"{a.role}.more.json")
+            if a.on:                                             # 1 つの相手の待ちだけを消す
+                more = [w for w in read_more(work, a.role) if a.on not in w.get("on", [])]
+                first = read(work, a.role)
+                if first is not None and not first.get("broken") and a.on in first.get("on", []):
+                    if more:                                     # 残りの最初の物を、最初の待ちに上げる
+                        write(p, json.dumps(more.pop(0), ensure_ascii=False) + "\n")
+                    elif os.path.lexists(p):
+                        os.remove(p)
+                write(pm, json.dumps(more, ensure_ascii=False) + "\n")
+                print(f"== 待ちを 1 つ消した：{a.role}・{a.on}（{stamp}）", file=out)
+                return 0
+            for x in (p, pm):
+                if os.path.lexists(x):
+                    os.remove(x)
             write(os.path.join(d, f"{a.role}.log"),
                   json.dumps({"role": a.role, "clear": stamp}, ensure_ascii=False) + "\n", append=True)
             print(f"== 待ちを消した：{a.role}（{stamp}）", file=out)
+            return 0
+        if a.cmd == "table":
+            for line in table(work, run, now(), a.role):
+                print(line, file=out)
             return 0
         if a.cmd == "stats":
             for line in stats(work, now(), a.hours):
