@@ -517,6 +517,9 @@ class Host:
     def claude_src(self):
         return os.path.realpath(os.path.expanduser("~/.local/bin/claude"))
 
+    def which(self, cmd):
+        return shutil.which(cmd)
+
     def uid(self):
         return os.getuid()
 
@@ -559,6 +562,7 @@ def need_root(x: "Host") -> str:
 
 def setup(x: Host) -> None:
     opt = need_root(x) + OPT
+    install_net_cmds(x)
     for u, sh in ((TRIAL, "/bin/bash"), (SCORE, "/usr/sbin/nologin")):
         try:
             pwd.getpwnam(u)
@@ -604,10 +608,46 @@ def proxy_conf() -> str:
 
 
 def stop_proxy(x: "Host") -> None:
+    """中継を番号で止める（名前で探さない）。番号の処理の命令の列が、この中継の物である事を照らしてから送る。
+    送った後は番号のファイルを消す（古い番号で、後から別の処理に送らない）。"""
     pidf = os.path.join(BASE, "proxy.pid")
-    if os.path.isfile(pidf):
-        with open(pidf, encoding="utf-8") as f:
-            x.kill(int(f.read().strip()), signal.SIGTERM)          # 中継を番号で（名前で探さない）
+    if not os.path.isfile(pidf):
+        return
+    with open(pidf, encoding="utf-8") as f:
+        num = f.read().strip()
+    try:
+        with open(os.path.join(x.proc, num, "cmdline"), "rb") as f:
+            argv = f.read().split(b"\0")
+    except OSError:
+        argv = []
+    if num.isdigit() and argv[:3] == [b"tinyproxy", b"-c", os.path.join(BASE, "proxy.conf").encode()]:
+        x.kill(int(num), signal.SIGTERM)
+    os.remove(pidf)
+
+
+NET_CMDS = ("iptables", "ip6tables", "tinyproxy")
+
+
+def undo_net(x: "Host") -> list[str]:
+    """入れた物（規則・中継）を全て外す。規則の命令の失敗（命令が無いを含む）でも、中継は止める。失敗の一覧を返す。"""
+    errs = []
+    for rule in net_rules(False):
+        try:
+            x.call(rule)
+        except OSError as e:
+            errs.append(f"{rule[0]}：{e.strerror or e}")
+    stop_proxy(x)
+    return sorted(set(errs))
+
+
+def install_net_cmds(x: "Host") -> None:
+    """段 1（setup）：試験用のホストだけで、中継と規則の命令を入れる（ホストの確かめの後にだけ呼ばれる）。"""
+    for cmd, pkg in (("tinyproxy", "tinyproxy"), ("iptables", "iptables")):
+        if not x.which(cmd):
+            x.call(["apt-get", "install", "-y", pkg]).check_returncode()
+    missing = [c for c in NET_CMDS if not x.which(c)]
+    if missing:
+        raise Stop("入れた後も命令が無い：" + "・".join(missing))
 
 
 def main(argv: list[str] | None = None, x: Host | None = None) -> int:
@@ -642,6 +682,9 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
         if a.cmd == "setup":
             setup(x)
         elif a.cmd == "net-on":
+            missing = [c for c in NET_CMDS if not x.which(c)]
+            if missing:                                            # 何も起こす前に（#201 G 7500121543：iptables が無かった）
+                raise Stop("命令が無い（何も起こしていない）：" + "・".join(missing) + "。段 1 の setup で入れる")
             conf, allow = proxy_conf()
             with open(os.path.join(BASE, "proxy.conf"), "w", encoding="utf-8") as f:
                 f.write(conf)
@@ -651,20 +694,19 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
                 x.call(["tinyproxy", "-c", os.path.join(BASE, "proxy.conf")]).check_returncode()
                 for rule in net_rules(True):
                     x.call(rule).check_returncode()
-            except subprocess.CalledProcessError:                  # 途中で止まったら、入れた物を外す（C の軽微）
-                for rule in net_rules(False):
-                    x.call(rule)
-                stop_proxy(x)
+                bad = net_ready(x)                                 # owner の照合が入れ物の中で効かない時（U1）もここで
+                if bad:
+                    raise Stop("通信の絞りを入れた後の確かめが通らない：" + "；".join(bad))
+            except BaseException:                                  # どの失敗でも、入れた物（中継を含む）を全て外す
+                undo_net(x)                                        # （#201 G 7500121543：命令が無い時に中継が残った）
                 raise
-            bad = net_ready(x)
-            if bad:
-                raise Stop("通信の絞りを入れた後の確かめが通らない：" + "；".join(bad))
             print("== 通信の絞り：arh-trial は中継（" + "・".join(ALLOW) + "）だけ、arh-score は全て拒む")
         elif a.cmd == "net-off":
-            for rule in net_rules(False):
-                x.call(rule)
-            stop_proxy(x)
-            print("== 通信の絞りを外した（中継を番号で止めた）")
+            errs = undo_net(x)
+            print("== 中継を止めた（番号で。番号のファイルを消した）")
+            if errs:
+                raise Stop("規則の取り消しで失敗：" + "；".join(errs))
+            print("== 通信の絞りを外した")
         elif a.cmd == "reset-after-login":
             gone = reset_after_login(x)
             print("== 消した（名を固定した物だけ）：" + ("・".join(gone) if gone else "無い"))
@@ -689,9 +731,7 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
             for u in (TRIAL, SCORE):
                 if pids_of(uid_of(u), x.proc):
                     raise Stop(f"{u} の処理が残っている：消さない")
-            for rule in net_rules(False):
-                x.call(rule)
-            stop_proxy(x)
+            undo_net(x)
             for u in (TRIAL, SCORE):
                 x.call(["userdel", "-r", u])
             shutil.rmtree(BASE, ignore_errors=True)
