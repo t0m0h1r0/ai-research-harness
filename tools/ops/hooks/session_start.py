@@ -1,14 +1,26 @@
 #!/usr/bin/env python3
 """会話の始め・/clear の後・圧縮の後に、正本の一覧を文脈に足す SessionStart の hook（ユーザーの判断その 40 の 1 の (c)、
 F の harness #65）。規約・研究の目的・いまのタスク・未解決の事項・承認の事項・安全の制約を、圧縮や会話の記憶に頼らず、
-正本から読み直させる。何も読まず・書かず、決まった文を出すだけ（10,000 字の上限より十分に短い）。
-入力が読めない時も、同じ文を出す（足すのは文脈だけで、止める物ではない）。
+正本から読み直させる。決まった文に、**その役割の待ちの今の状態の短い表**を足す（ユーザーの指示その 97、#1 B 7529504915：
+始めの hook から、共通の待ちの確かめ〔waits.py table：会話の更新・統合のコマンド・K3 と同じ 1 つの判定〕を呼ぶ）。
+- 役割は、入力の cwd（無ければ今の場所）の中の `session-<a〜g>` で読む。分からなければ、表を足さない（文だけ）。
+- 呼ぶのは `python3 -I <共有の道具>/tools/ops/waits.py --work <作業の場所> table <役割>` の 1 つだけ。**待ちが無い時は、
+  GitHub を読まずに終わる**（table の作り）。書く物は無い。
+- **異常の時も立ち上がりを止めない**：決めた時間（TIMEOUT 秒）で打ち切り、GitHub に繋がらない・回数の上限・認証・命令の
+  異常な終わりでは「確かめられなかった」と出す。確かめられない待ちは「分からない」で、済みにしない（table の作り）。
+- 入力が読めない時も、文を出す（足すのは文脈だけで、止める物ではない）。10,000 字の上限より十分に短く切る。
 """
 
 from __future__ import annotations
 
 import json
+import os
+import re
+import subprocess
 import sys
+
+TIMEOUT = 20                                       # 秒。立ち上がりを待たせすぎない
+MAX_TABLE = 3000                                   # 表の文字の上限（文脈を大きくしない）
 
 TEXT = """【正本から立ち上がる（基盤の hook。会話の始め・/clear・圧縮の後に毎回出す）】
 この会話は、始まったか、空になったか、要約で置き換わった。会話の中だけで言われた指示・約束は残っていない前提で、仕事の前に次の正本を読む。
@@ -19,16 +31,58 @@ TEXT = """【正本から立ち上がる（基盤の hook。会話の始め・/c
 5. 大きい出力は、前もって絞って読む（基盤の tools/ops/ghview.py：要る欄と前回の後のコメントだけ）。"""
 
 
-def output() -> dict:
-    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": TEXT}}
+NOTE = ("- 状態が「まだ」「分からない」の待ちに依る作業・マージ・承認済みと見た実行は、始めない（起こす事と、依存を満たさない作業を"
+        "行う事を分ける）。「済み」は表の時刻の GitHub の状態で、その後に替わり得る。書き手は 1 行目の役割の頭で読む"
+        "（全ての役割が同じ GitHub の利用者：承認者の真正さは保証しない）。")
+
+
+def role_of(cwd: str) -> tuple[str, str] | None:
+    """cwd の中の session-<a〜g> から (役割, 作業の場所)。無ければ None。"""
+    parts = os.path.abspath(cwd or ".").split(os.sep)
+    for i in range(len(parts) - 1, -1, -1):
+        m = re.fullmatch(r"session-([a-g])", parts[i])
+        if m:
+            return m.group(1), os.sep.join(parts[:i]) or os.sep
+    return None
+
+
+def waits_table(cwd: str, run=subprocess.run) -> str:
+    who = role_of(cwd)
+    if who is None:
+        return ""
+    role, work = who
+    tool = os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "tools", "ops", "waits.py")
+    head = f"\n\n【役割 {role.upper()} の待ちの今の状態（基盤の hook：waits.py table）】\n"
+    try:
+        p = run([sys.executable, "-I", tool, "--work", work, "table", role], capture_output=True, text=True,
+                timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return head + f"確かめられなかった（{TIMEOUT} 秒で打ち切った）。待ちは全て「分からない」として扱う。\n" + NOTE
+    except OSError as e:
+        return head + f"確かめられなかった（{type(e).__name__}）。待ちは全て「分からない」として扱う。\n" + NOTE
+    if p.returncode != 0:
+        return head + f"確かめられなかった（終了 {p.returncode}）。待ちは全て「分からない」として扱う。\n" + NOTE
+    table = (p.stdout or "").strip()
+    if len(table) > MAX_TABLE:
+        table = table[:MAX_TABLE] + "\n（長いので切った：全ては waits.py table で）"
+    return head + table + "\n" + NOTE
+
+
+def output(extra: str = "") -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": TEXT + extra}}
 
 
 def main() -> int:
     try:
-        json.load(sys.stdin)                     # 入力は読むだけで使わない（どの始まり方でも同じ文）
+        d = json.load(sys.stdin)                 # 使うのは cwd だけ（どの始まり方でも同じ文と表）
+        cwd = d.get("cwd") if isinstance(d, dict) and isinstance(d.get("cwd"), str) else os.getcwd()
     except (ValueError, OSError):
-        pass
-    print(json.dumps(output(), ensure_ascii=False))
+        cwd = os.getcwd()
+    try:
+        extra = waits_table(cwd)
+    except Exception as e:                       # noqa: BLE001  どんな異常でも、立ち上がりを止めない
+        extra = f"\n\n【待ちの今の状態】確かめられなかった（{type(e).__name__}）。待ちは全て「分からない」として扱う。\n" + NOTE
+    print(json.dumps(output(extra), ensure_ascii=False))
     return 0
 
 
