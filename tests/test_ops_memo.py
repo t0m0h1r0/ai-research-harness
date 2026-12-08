@@ -117,7 +117,14 @@ class WaitLineTests(MemoTests):
         self.assertIn(f"無い行：{n}（", r["待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）"])
         self.assertEqual(r["頭の注（待ちの行は書いた時の物）"], "在る")
 
+    def put_waits(self, *targets):
+        d = os.path.join(self.work, ".arh-waits")
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "g.json"), "w") as f:
+            json.dump({"role": "g", "kind": "merge", "on": list(targets), "since": "2026-12-08T10:00:00Z", "note": ""}, f)
+
     def test_all_wait_lines_with_references_pass_and_headings_are_not_lines(self):
+        self.put_waits("ai-research-harness#243", "ai-research-harness#245")
         with open(self.p, "w") as f:
             f.write("# 今の仕事（判定待ちの物）\n- #243 の承認待ち\n- ai-research-harness#245 のマージ待ち\n> 引用の判定\n"
                     "# 次の具体の 1 手\n- 稽古\n# 実験の状態\n無い\n# 途中の考え\n無い\n")
@@ -141,6 +148,23 @@ class WaitLineTests(MemoTests):
         cell = r["待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）"]
         self.assertIn("無い行：" + "・".join(str(n) for n in range(2, 22)) + "（", cell)    # 先頭の 20 件
         self.assertNotIn("・22", cell)
+
+    def test_paper_only_waits_stop(self):
+        """その 96 の (c)：「待ち」の行の #番号 が待ちの記録に無ければ止める（足した待ちも数える）。"""
+        body = "# 今の仕事\n- #243 の承認待ち\n- #248 の判定待ち\n- #230 はマージ済み（記録）\n"
+        with open(self.p, "w") as f:
+            f.write(body)
+        self.put_waits("ai-research-harness#243")
+        code, r, _ = self.main("check", "g")
+        self.assertEqual(code, 1)
+        self.assertEqual(r["紙だけに在る待ち（待ちの記録に無い #番号 の「待ち」の行）"],
+                         "在る行：3（waits.py set … --add で記録に置き、紙は指しだけに）")       # 「待ち」の無い行は数えない
+        with open(os.path.join(self.work, ".arh-waits", "g.more.json"), "w") as f:
+            json.dump([{"role": "g", "kind": "verdict", "on": ["ai-research-harness#248"], "since": "2026-12-08T10:00:00Z",
+                        "note": "", "by": "ce"}], f)
+        code, r, _ = self.main("check", "g")
+        self.assertEqual(code, 0, r)
+        self.assertEqual(r["紙だけに在る待ち（待ちの記録に無い #番号 の「待ち」の行）"], "無い")
 
     def test_template_starts_with_the_head_note(self):
         self.assertTrue(MM.TEMPLATE.startswith(MM.HEAD_NOTE + "\n"))
