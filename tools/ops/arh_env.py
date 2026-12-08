@@ -4,6 +4,8 @@
 
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] [--opt <置き場>] status
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] [--opt <置き場>] doctor
+    python3 -I tools/ops/arh_env.py [--work <作業の場所>] backup [--triggers <一覧>]
+    python3 -I tools/ops/arh_env.py [--work <作業の場所>] [--opt <置き場>] update [--tag <タグ>]
 
 status：環境の印（envmark.py status）・役割の状態（role.py status）・push の前の門と pin（restore.py --check-gates）・
   待ちの記録（waits.py check）・最後の保全の書庫のファイルの時刻・再開の段の印（<作業>/.arh-resume/）を、段ごとに並べる。
@@ -11,7 +13,10 @@ status：環境の印（envmark.py status）・役割の状態（role.py status�
 doctor：前提の確かめ（読むだけ。何も直さない）。門と pin・共有の写しの版と変更・gh のログインの有無（値は出さない）・
   Claude Code の版・印の状態・各役割の作業の紙の在り（memo.py check）。外れた所ごとに「次に流す命令」を 1 行で出す。
   終了 0（全て通った）／1（外れが在る）。
-書く物は無い（GitHub・印・作業の場所・設定のどれにも書かない）。
+status・doctor は書く物が無い（GitHub・印・作業の場所・設定のどれにも書かない）。
+backup：preserve.py を呼ぶだけ（置き先は非公開の保全の置き場。追記だけ）。
+update：共有の写しと pin を一緒に、承認済みのリリースの版（release_check.py の照らし）へ替える。#231 の文と同じ守り：
+  替える前が同じ版で変更が無い時だけ進み、替えた後に門の本体まで流して読み、通らなければ戻して止まる。読む物の一覧を出す。
 """
 
 from __future__ import annotations
@@ -114,6 +119,125 @@ def doctor(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     return 1 if bad else 0
 
 
+def backup(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> int:
+    """手で保全を取る：preserve.py を呼ぶだけ（B 7528305697 の小さい足し）。定期の起動の一覧は --triggers で渡せる。"""
+    argv = tool("preserve.py", "--work", a.work) + (["--triggers", a.triggers] if a.triggers else [])
+    code, text = call(run, argv, timeout=1800)
+    out.write(text if text.endswith("\n") or not text else text + "\n")
+    if code != 0:
+        print(f"== 次に流す命令：止まった行を読み、直してから python3 -I {HERE}/arh_env.py --work {a.work} backup をもう一度"
+              "（保全は追記だけ。もう一度流しても、前の写しは替わらない）", file=out)
+    return 0 if code == 0 else 1
+
+
+def readers(work: str) -> list[str]:
+    """共有の写しと pin を読む物の一覧（F の決め：update は、読む物の一覧を出力に出す）。中身でなく数と種類だけ。"""
+    hooks: dict[str, int] = {}
+    places = [os.path.join(work, "basilisk-cupy")] + sorted(
+        os.path.join(work, d, r) for d in (os.listdir(work) if os.path.isdir(work) else [])
+        if re.fullmatch(r"session-[a-g]", d) and os.path.isdir(os.path.join(work, d)) for r in os.listdir(os.path.join(work, d)))
+    for c in places:
+        for h in ("pre-push", "pre-commit"):
+            p = os.path.join(c, ".git", "hooks", h)
+            try:
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    if "arh-tool" in f.read():
+                        hooks[h] = hooks.get(h, 0) + 1
+            except OSError:
+                pass
+    return [f"クローンの {h} の門・検査：{n}" for h, n in sorted(hooks.items())] + [
+        "各役割が手で流す道具（漏えいの検査・待ちの記録・Meter）：全ての役割"]
+
+
+def update(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> int:
+    """共有の写しと pin を、一緒に、承認済みのリリースの版へ替える（#231 の文の本体を関数にした物。守りは同じ）。
+    版は release_check.py が照らした物だけ（最新のリリースか --tag）。替える前の写しと pin が同じ版で、写しに手の変更が無い時
+    だけ進む。替えた後に、pin ＝ 写しの版 ＝ 承認の版・写しに変更なし・門の本体が空の push で通る事を読み、どれかが通らなければ
+    替える前に戻して止まる（戻した事も読む）。"""
+    A, L = os.path.join(a.opt, "arh-tool"), os.path.join(a.opt, "arh-tool-local")
+    pinf = os.path.join(L, "pin")
+    g = lambda *x: call(run, ["git", "--no-optional-locks", "-C", A, *x], timeout=300)
+    code, text = call(run, tool("release_check.py", *(["--tag", a.tag] if a.tag else [])), timeout=300)
+    lines = text.strip().splitlines()
+    if code != 0 or not lines or not re.fullmatch(r"[0-9a-f]{40}", lines[-1]):
+        print((lines[0] if lines else "=== 承認済みのリリースを読めない ===") + "（何も替えていない）", file=out)
+        return 1
+    T = lines[-1]
+    print(lines[0], file=out)
+    for r in readers(a.work):
+        print(f"== 読む物：{r}", file=out)
+    c1, head = g("rev-parse", "HEAD")
+    c2, dirty = g("status", "--porcelain")
+    try:
+        with open(pinf, encoding="utf-8") as f:
+            P = f.read().strip()
+    except OSError:
+        P = ""
+    H = head.strip()
+    if c1 != 0 or c2 != 0 or not re.fullmatch(r"[0-9a-f]{40}", H):
+        print("=== 止めた：共有の写しを読めない（何も替えていない） ===", file=out)
+        return 1
+    if dirty.strip():
+        print("=== 止めた：写しに手の変更が在る（何も替えていない） ===", file=out)
+        return 1
+    if H == T and P == T:
+        print(f"== 既に写しも pin も {T[:7]}（何も替えていない）", file=out)
+        return 0
+    if H != P:
+        print(f"=== 止めた：思っていない状態（写し {H[:7]}・pin {P[:7] or '無い'}。何も替えていない） ===", file=out)
+        return 1
+    print(f"== 替える前：写し {H[:7]}・pin {P[:7]}", file=out)
+
+    def put_pin(v: str) -> bool:
+        tmp = f"{pinf}.new-{os.getpid()}"
+        try:
+            with open(tmp, "x", encoding="utf-8") as f:
+                f.write(v + "\n")
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, pinf)                                # 半分だけ書かれた pin を、門が読まない
+            return True
+        except OSError:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+            return False
+
+    def gate_ok() -> bool:
+        env = {**os.environ, "ARH_TOOL": A, "ARH_TOOL_LOCAL": L}
+        try:
+            p = run(["sh", os.path.join(A, "arh", "hooks", "pre-push"), "origin", "none"], cwd=A, env=env,
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=300)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return p.returncode == 0
+
+    ok = g("fetch", "-q", "origin", T)[0] == 0 and g("checkout", "-q", T)[0] == 0 and put_pin(T)
+    if ok:
+        c3, now = g("rev-parse", "HEAD")
+        c4, d2 = g("status", "--porcelain")
+        try:
+            with open(pinf, encoding="utf-8") as f:
+                ok = f.read().strip() == T and now.strip() == T and c3 == 0 and c4 == 0 and not d2.strip() and gate_ok()
+        except OSError:
+            ok = False
+    if ok:
+        print(f"== 替えた：写しも pin も {T[:7]}。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、"
+              "門の本体で流して通った", file=out)
+        return 0
+    g("checkout", "-q", H)
+    put_pin(P)
+    c5, back = g("rev-parse", "HEAD")
+    try:
+        with open(pinf, encoding="utf-8") as f:
+            pin_back = f.read().strip()
+    except OSError:
+        pin_back = ""
+    if back.strip() == H and pin_back == P:
+        print(f"=== 止めた：替えた後の確かめが通らないので、替える前（写し {H[:7]}・pin {P[:7]}）に戻した。上の行を B に ===", file=out)
+    else:
+        print("=== 止めた：戻した事も確かめられない。上の行を全て B に ===", file=out)
+    return 1
+
+
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout,
          home: str | None = None) -> int:
     ap = argparse.ArgumentParser(prog="arh_env.py")
@@ -122,10 +246,14 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("status", help="環境の状態を段ごとに並べる（読むだけ）")
     sub.add_parser("doctor", help="前提の確かめと、外れた所の次の命令（読むだけ）")
+    bk = sub.add_parser("backup", help="手で保全を取る（preserve.py を呼ぶだけ）")
+    bk.add_argument("--triggers", help="定期の起動の一覧（list_triggers の結果のファイル）")
+    up = sub.add_parser("update", help="共有の写しと pin を一緒に、承認済みのリリースの版へ替える（守りは #231 の文と同じ）")
+    up.add_argument("--tag", help="替える先のタグ（無ければ最新のリリース）")
     a = ap.parse_args(argv)
     a.work, a.opt = os.path.abspath(a.work), os.path.abspath(a.opt)
     home = home or os.path.expanduser("~")
-    return status(a, run, out, home) if a.cmd == "status" else doctor(a, run, out, home)
+    return {"status": status, "doctor": doctor, "backup": backup, "update": update}[a.cmd](a, run, out, home)
 
 
 if __name__ == "__main__":
