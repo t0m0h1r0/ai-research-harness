@@ -39,6 +39,10 @@ class GatePushTests(unittest.TestCase):
         head = self.git("-C", ROOT, "rev-parse", "HEAD").strip()
         self.git("clone", "-q", "--no-checkout", ROOT, self.tool)
         self.git("-C", self.tool, "checkout", "-q", "--detach", head)
+        for rel in ("arh/hooks/pre-push", "arh/leakcheck.py"):                 # 試す版（作業の木）の門と検査を写しに
+            shutil.copy2(os.path.join(ROOT, rel), os.path.join(self.tool, rel))
+        if self.git("-C", self.tool, "status", "--porcelain").strip():
+            self.git("-C", self.tool, "commit", "-q", "-am", "試す版の門と検査")
         with open(os.path.join(self.local, "leak-local.toml"), "w") as f:
             f.write(f'forbidden = ["{SECRET}"]\n')
         self.set_pin(self.git("-C", self.tool, "rev-parse", "HEAD").strip())

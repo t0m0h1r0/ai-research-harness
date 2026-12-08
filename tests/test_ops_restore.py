@@ -313,6 +313,15 @@ class RestoreTests(unittest.TestCase):
         code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv", "--dry-run")
         self.assertEqual(code, 1)
 
+    def test_tools_refuses_an_existing_template_dir_when_writing(self):
+        """書く段も、別の init.templateDir が在れば止まる（dry-run の確かめと別に。変異 w2 の穴）。"""
+        gc = os.path.join(self.w.home, ".gitconfig")
+        self.w.template[gc] = "/elsewhere"
+        with self.assertRaises(RS.Stop):
+            RS.tools(self.w.run, self.w.opt, False, self.w.work, self.w.home)
+        self.assertEqual(self.w.template, {gc: "/elsewhere"})
+        self.assertFalse(os.path.exists(os.path.join(self.w.opt, "arh-tool-local", "git-template")))
+
     def test_identical_gate_from_the_template_is_kept(self):
         """init.templateDir で、クローンの時に既に同じ門が入っていれば、そのまま受ける（違う中身なら止まる）。"""
         real = self.w.run
