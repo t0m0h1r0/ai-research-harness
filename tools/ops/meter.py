@@ -12,6 +12,10 @@
     呼んだ道具の環境の CLAUDE_CODE_SESSION_ID から取る。識別・場所・会話の中身は出さない（数だけ）。
     1 つの応答が複数の行に分かれて記録されるので、利用量は応答（message.id）ごとに 1 回だけ数える。
   - 待ちの記録：waits.py の <作業>/.arh-waits/<x>.log（--role の時）。
+  会話の記録は、この命令を呼んだ会話の物だけ。--role の役割の会話かどうかを、この命令は見分けられない（全ての役割が同じ OS の
+  利用者で、記録が同じ場所に並ぶ。#65 F 7504600566：F が --role c・e で流して F の記録が出た）。そのため --role の時は、会話の
+  記録の行を「未計測」と出す。自分の役割を測る時は --role <自分> --self（呼んだ側が「この会話はその役割」と言う）か、--role を
+  付けない。
 取れない物は「未計測」と出す（推しはかった値・0 で埋めない）。数の使い方（いつ引き継ぐか等）は、役割が決める（行動の指示は出さない）。
 """
 
@@ -106,11 +110,15 @@ def main(argv: list[str] | None = None, out=sys.stdout, env: dict | None = None,
     ap.add_argument("--since")
     ap.add_argument("--until")
     ap.add_argument("--refs", nargs="*", default=None)
+    ap.add_argument("--self", action="store_true", help="--role がこの会話の役割である（呼んだ側が言う）")
     a = ap.parse_args(argv)
     env = os.environ if env is None else env
     home = home or os.path.expanduser("~")
     if a.role is not None and (len(a.role) != 1 or a.role not in ROLES):
         print("=== METER STOP：役割は a〜g の 1 文字 ===", file=out)
+        return 1
+    if a.self and a.role is None:
+        print("=== METER STOP：--self は --role と一緒に（--role を付けなければ、この会話の記録だけを読む） ===", file=out)
         return 1
     since = _t(a.since) if a.since else None
     until = (_t(a.until) if a.until else now()) if a.since else (_t(a.until) if a.until else None)
@@ -121,8 +129,13 @@ def main(argv: list[str] | None = None, out=sys.stdout, env: dict | None = None,
         print("=== METER STOP：--refs は <owner/repo#番号> の形 ===", file=out)
         return 1
     rows: list[tuple[str, str, str]] = []
-    path = transcript(home, env.get("CLAUDE_CODE_SESSION_ID"))
-    if path is None:
+    other = a.role is not None and not a.self
+    path = None if other else transcript(home, env.get("CLAUDE_CODE_SESSION_ID"))
+    if other:
+        rows.append(("この会話の記録", "未計測", f"会話の記録は呼んだ会話の物だけを読み、役割 {a.role} の会話と見分けられない"
+                     f"（自分の役割なら --self を付ける）"))
+        m = None
+    elif path is None:
         rows.append(("この会話の記録", "未計測", "CLAUDE_CODE_SESSION_ID が無いか、記録が 1 つに決まらない"))
         m = None
     else:
@@ -172,6 +185,8 @@ def main(argv: list[str] | None = None, out=sys.stdout, env: dict | None = None,
     if since:
         print(f"== 窓：{since.strftime('%Y-%m-%dT%H:%M:%SZ')} → {until.strftime('%Y-%m-%dT%H:%M:%SZ')}"
               "（課題の始めと終わりの差。会話の全体の累積ではない）", file=out)
+    if m:
+        print("== 会話の記録の行は、この命令を呼んだ会話の物（ほかの役割の会話は読まない）", file=out)
     print("| 量 | 値 | 取った所 |", file=out)
     print("| --- | --- | --- |", file=out)
     for k, v, s in rows:
