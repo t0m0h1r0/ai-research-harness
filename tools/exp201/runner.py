@@ -197,16 +197,29 @@ def claude_argv(model: str) -> list[str]:
             "--allowedTools", ALLOWED_TOOLS]
 
 
+def is_init(d: Any) -> bool:
+    return isinstance(d, dict) and d.get("type") == "system" and d.get("subtype") == "init"
+
+
+def init_outside(d: dict) -> list[str] | None:
+    """始めの一覧（system・init）の道具のうち、許した 6 つの外の物。tools の欄が名の一覧でなければ（欄なし・null・
+    文字列など）None＝「一覧が無い」で止める（#227 の C の要修正：欄なしを「外は無い」として通さない）。"""
+    tools = d.get("tools")
+    if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
+        return None
+    return sorted(t for t in tools if t not in TOOLS)
+
+
 def tools_outside(stream: str) -> list[str] | None:
-    """会話の始めの一覧（system・init）の道具のうち、許した 6 つの外の物。始めの一覧が無ければ None。"""
+    """会話の記録の最初の始めの一覧で照らす。始めの一覧が無ければ None。"""
     with open(stream, encoding="utf-8") as f:
         for ln in f:
             try:
                 d = json.loads(ln)
             except ValueError:
                 continue
-            if isinstance(d, dict) and d.get("type") == "system" and d.get("subtype") == "init":
-                return sorted(t for t in d.get("tools", []) if t not in TOOLS)
+            if is_init(d):
+                return init_outside(d)
     return None
 
 
@@ -243,7 +256,7 @@ def supervise(proc: Any, out_path: str, kind: str, now: Callable[[], float], kil
     """出力の行を残しながら数え、上限を超えたら止める。行の読みは別の糸で行い、出力が無いまま固まっても、時間の上限は
     poll 秒ごとに見る（E の #219 の M2：行を待つ読みの中でしか上限を見ないと、無出力の固まりを止められない）。"""
     t_cap, w_cap = CAPS[kind]
-    m, t0, capped = Meter(), now(), None
+    m, t0, capped, seen_init = Meter(), now(), None, False
     q: "queue.Queue[str | None]" = queue.Queue()
 
     def reader() -> None:
@@ -263,8 +276,18 @@ def supervise(proc: Any, out_path: str, kind: str, now: Callable[[], float], kil
                 out.write(line)
                 out.flush()
                 m.feed(line)
+                if not seen_init:                                  # 最初の始めの一覧で、6 つの外が在れば直ちに止める
+                    try:                                           # （#227 の C 軽微 1：被害を会話の始めで止める）
+                        d = json.loads(line)
+                    except ValueError:
+                        d = None
+                    if is_init(d):
+                        seen_init = True
+                        if capped is None and init_outside(d) != []:
+                            capped = "tools"
             if capped is None and (now() - t0 > t_cap or m.total > w_cap):
                 capped = "time" if now() - t0 > t_cap else "tokens"
+            if capped is not None:
                 kill(proc.pid, signal.SIGTERM)
                 for _ in range(30):
                     if proc.poll() is not None:

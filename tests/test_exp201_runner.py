@@ -761,7 +761,24 @@ class RunnerTests(World):
         self.assertEqual(code, 1)
         self.assertIn("許した 6 つの外を含む：RemoteTrigger・mcp__x__y", out)
         with open(os.path.join(self.base, "out", "r0000abcd", "result.json")) as f:
-            self.assertEqual(json.load(f)["tools_outside"], ["RemoteTrigger", "mcp__x__y"])
+            r = json.load(f)
+        self.assertEqual(r["tools_outside"], ["RemoteTrigger", "mcp__x__y"])
+        self.assertEqual(r["capped"], "tools")                                  # 始めの一覧で直ちに止めた
+        self.assertIn((FAKE_NUM, signal.SIGTERM), self.killed)
+        self.assertEqual(r["responses"], 0)                                     # 続く応答を読む前に止めた
+
+    def test_tool_list_of_the_wrong_shape_is_no_list(self):
+        """#227 の C の要修正：tools の欄なし・null・文字列は「一覧が無い」で止める（外は無いとして通さない）。"""
+        for i, d in enumerate(({}, {"tools": None}, {"tools": "Bash"}, {"tools": ["Bash", 3]})):
+            line = json.dumps({"type": "system", "subtype": "init", **d}) + "\n"
+            self.killed.clear()
+            self.lines = [line]
+            code, out = self.main("run", f"r0000ab{i:02x}", "--task", self.task, "--manifest", self.manifest,
+                                  "--arm", self.arm, "--model", "m", "--kind", "S")
+            self.assertEqual(code, 1, (d, out))
+            self.assertIn("始めの道具の一覧が 無い", out)
+            self.assertIn((FAKE_NUM, signal.SIGTERM), self.killed)
+            self.main("clean", f"r0000ab{i:02x}", "--sha", self.main("pack", f"r0000ab{i:02x}")[1].split("SHA-256 ")[1].strip())
 
     def test_run_stops_without_the_initial_tool_list(self):
         code, out = self.run_with([asst("a", i=1)])
