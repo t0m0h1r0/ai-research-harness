@@ -17,6 +17,7 @@ ROOT = os.path.dirname(HERE)
 DOC = os.path.join(ROOT, "docs", "shared-tool-redo-user-text.md")
 T = "d2c88bb14459cfea40bc677d269e532a1b13ab0c"
 O = "6373b66c81dfe06ddde0e65ff86a50cc02f8e61e"
+V223 = "94a88e1f7e34111ff9b683d4666eb2ea7986ed45"                 # #223 の C・E の OK の head（文書 20516eb4…）
 GUARD_END = '= https://github.com/t0m0h1r0/ai-research-harness.git ]'
 
 
@@ -31,7 +32,7 @@ def have(sha: str) -> bool:
     return subprocess.run(["git", "-C", ROOT, "cat-file", "-e", sha + "^{commit}"], capture_output=True).returncode == 0
 
 
-@unittest.skipUnless(have(T) and have(O), "版 d2c88bb・6373b66 が手元の履歴に無い（浅い取得）")
+@unittest.skipUnless(have(T) and have(O) and have(V223), "版 d2c88bb・6373b66 が手元の履歴に無い（浅い取得）")
 class RedoTextTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="arh-redo-test-")
@@ -141,10 +142,19 @@ class RedoTextTests(unittest.TestCase):
         self.assertEqual(self.now(), (O, O))
         self.assertEqual(self.gate(), 0)
 
+    def test_the_223_text_is_retired_without_a_paste_block(self):
+        """#1 B 7518076002 の 7：#223 の文書は先頭で廃止と言い、貼る文の塊を残さない。"""
+        with open(os.path.join(ROOT, "docs", "shared-tool-upgrade-user-text.md"), encoding="utf-8") as f:
+            s = f.read()
+        self.assertTrue(s.startswith("> **廃止。後継は #228 の文"))
+        self.assertEqual(re.findall(r"^```", s, re.M), [])
+        self.assertNotIn("git -C \"$A\" checkout", s)
+
     def test_the_guard_is_the_223_guard(self):
         """最初の確かめは #223 の文と同じ 9 つの条件（文字のまま）。"""
-        with open(os.path.join(ROOT, "docs", "shared-tool-upgrade-user-text.md"), encoding="utf-8") as f:
-            old = re.findall(r"^```\n(.*?)^```$", f.read(), re.S | re.M)[0]
+        doc = subprocess.run(["git", "-C", ROOT, "show", V223 + ":docs/shared-tool-upgrade-user-text.md"],
+                             capture_output=True, text=True, check=True).stdout   # #223 の承認の時の版（今は廃止で塊が無い）
+        old = re.findall(r"^```\n(.*?)^```$", doc, re.S | re.M)[0]
         g = lambda b: b[b.index("[ ! -e /var/tmp/arh-bootstrap.sh ]"):b.index(GUARD_END) + len(GUARD_END)]
         self.assertEqual(g(body()), g(old))
 
