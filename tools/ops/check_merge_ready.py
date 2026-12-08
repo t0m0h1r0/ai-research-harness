@@ -76,6 +76,10 @@ def main(argv: list[str], gh=None, run=None) -> int:
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         ok = False
         lines.append("head の完全な SHA が読めない")
+    names = [l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)]
+    if all(verdict(comments, p, sha)[0] for p in REVIEWERS.values()) and not (
+            "owner:f" in names and "status:decision" in names):     # 判定を書いた役割が、その場で見る（#1 G 7527691127 の 2）
+        lines.append("C・E とも今の head で OK なのに owner:f・status:decision でない（最後に OK を出した側が付け替える）")
     for l in lines:
         print(f"PR {n}：{l}")
     print(f"PR {n}：確かめた head（完全な SHA）：{sha}")

@@ -269,3 +269,32 @@ class ApprovalsTests(unittest.TestCase):
         new_wrong = f_ok(f"**承認します**：{OTHER}", t="2026-12-02T12:00:00Z")
         code, _ = self.run_main(APPROVED + [new_wrong])
         self.assertEqual(code, 1)
+
+
+import contextlib  # noqa: E402
+import io  # noqa: E402
+
+
+class HandoverLineTests(unittest.TestCase):
+    """C・E とも OK の後の付け替え漏れを、判定を書いた役割が check_merge_ready で見る（#1 G 7527691127 の 2）。"""
+    def run_main(self, labels, comments=None):
+        p = pr(labels=labels)
+
+        def gh(path):
+            if path.endswith("/comments?per_page=100"):
+                return GOOD if comments is None else comments
+            if "/files" in path:
+                return [{"filename": "docs/x.md", "status": "modified"}]
+            return p
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cmr.main(["232"], gh=gh, run=lambda *a, **k: None)
+        return out.getvalue()
+
+    def test_line_only_when_not_handed_over(self):
+        self.assertIn("owner:f・status:decision でない", self.run_main(["owner:c", "status:review"]))
+        self.assertNotIn("owner:f・status:decision でない", self.run_main(["owner:f", "status:decision"]))
+        self.assertIn("owner:f・status:decision でない", self.run_main(["owner:f", "status:review"]))      # status だけ違う
+        self.assertIn("owner:f・status:decision でない", self.run_main(["owner:c", "status:decision"]))    # owner だけ違う
+        one = [c("C", "`6e7e234`：判定：OK", "2026-12-02T10:00:00Z"), GOOD[1]]                      # 片方の OK が古い head
+        self.assertNotIn("owner:f・status:decision でない", self.run_main(["owner:c", "status:review"], comments=one))

@@ -7,7 +7,7 @@
 次の印を付ける。判断は F に残す（この道具はマージしない・ラベルを変えない）。
 - `マージ可`：C・E の最新の判定が今の head を名指す OK で、`needs:` が無く、base が main。
 - `ラベル：needs:c が残るが C は OK` など：判定とラベルが食い違う（外し忘れ・付け忘れ）。
-- `ラベル：owner が 0／2 以上`、`status:review なのに needs が無い`。
+- `ラベル：owner が 0／2 以上`、`status:review なのに needs が無い`、`C・E とも今の head で OK なのに owner:f・status:decision でない`。
 - `止まっている（H 時間）`：最後の更新から --stale-hours（既定 6）より長い。
 """
 
@@ -22,6 +22,9 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from verdict import REVIEWERS, judge, verdict  # noqa: E402
+
+
+HANDOVER = "ラベル：C・E とも今の head で OK なのに owner:f・status:decision でない（最後に OK を出した側が付け替える）"
 
 
 def gh_api(path: str) -> object:
@@ -57,6 +60,8 @@ def marks(item: dict, labels: list[str], now: float, stale_h: float, pr: dict | 
         both = all(verdict(comments or [], p, head)[0] for p in REVIEWERS.values())
         if both and not needs and not ok:
             out.append("C・E は OK だがマージ可でない（base・状態を見る）")
+        if both and not ("owner:f" in labels and "status:decision" in labels):
+            out.append(HANDOVER)                                 # #1 G 7527691127 の 2（12-08 に #232・#233 で 2 回）
     age = _age_hours(item.get("updated_at") or item.get("created_at"), now)
     if age > stale_h:
         out.append(f"止まっている（{age:.0f} 時間）")

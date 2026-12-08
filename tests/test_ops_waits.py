@@ -159,7 +159,7 @@ class WaitsTests(unittest.TestCase):
         self.assertEqual({k: r[k]["state"] for k in "abcdef"},
                          {"a": "済んでいる（動かす）", "b": "待っている", "c": "待っている", "d": "機械では読めない",
                           "e": "待っている", "f": "待っている"})
-        self.comments["ai-research-harness#181"] = [c("F 研究執行", "#181 を承認します", "2026-12-07T10:10:00Z")]
+        self.comments["ai-research-harness#181"] = [c("F 研究執行", "#181 の head cc2eaf8 を承認します", "2026-12-07T10:10:00Z")]
         self.pulls["basilisk-cupy#518"]["merged"] = True
         open(job, "w").close()
         self.queue["t0m0h1r0/basilisk-cupy"] = [{"number": 9, "title": "x", "labels": [{"name": "owner:b"}]}]
@@ -220,7 +220,7 @@ class WaitsTests(unittest.TestCase):
             c("F 研究執行", "承認します", at, assoc="NONE")]                     # 持ち主でない：数えない
         _, r = self.rows(T0)
         self.assertEqual((r["g"]["state"], r["f"]["state"]), ("待っている", "待っている"))
-        self.comments["ai-research-harness#182"] += [c("C 監修", "cc2eaf8 判定：OK", at), c("F 研究執行", "承認します", at)]
+        self.comments["ai-research-harness#182"] += [c("C 監修", "cc2eaf8 判定：OK", at), c("F 研究執行", "承認します（cc2eaf8）", at)]
         _, r = self.rows(T0)
         self.assertEqual((r["g"]["state"], r["f"]["state"]), ("済んでいる（動かす）", "済んでいる（動かす）"))
 
@@ -661,8 +661,8 @@ class WaitsTests(unittest.TestCase):
         self.main("set", "a", "user", "basilisk-cupy#20")
         self.pr("ai-research-harness#1")
         self.main("set", "f", "approval", "ai-research-harness#1")
-        self.comments["ai-research-harness#1"] = [c("F 研究執行", "承認します（2 回目）", "2026-12-07T10:45:00Z"),
-                                                  c("F 研究執行", "承認します", "2026-12-07T10:30:00Z")]
+        self.comments["ai-research-harness#1"] = [c("F 研究執行", "承認します（2 回目。cc2eaf8）", "2026-12-07T10:45:00Z"),
+                                                  c("F 研究執行", "承認します（cc2eaf8）", "2026-12-07T10:30:00Z")]   # PR：head を名指す
         self.pr("basilisk-cupy#518", merged=True, merged_at="2026-12-07T10:05:00Z")
         self.issues["basilisk-cupy#575"] = {"state": "closed", "closed_at": "2026-12-07T10:40:00Z"}
         self.main("set", "c", "merge", "basilisk-cupy#518", "basilisk-cupy#575")   # 2 つとも読める → 遅い方
@@ -682,3 +682,147 @@ class WaitsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TableTests(WaitsTests):
+    """その 96 の 2・3（#1 G 7529331561、F の決め）：複数の待ち・承認の照らし・頼み・割り当て・短い表。"""
+    AT = "2026-12-07T10:30:00Z"
+
+    def table(self, role, at=T0 + dt.timedelta(hours=1)):
+        code, out = self.main("table", role, at=at)
+        self.assertEqual(code, 0, out)
+        return {l.split(" | ")[0][2:]: l.split(" | ")[2] for l in out.splitlines()
+                if l.startswith("| ") and not l.startswith(("| 相手", "| ---"))}, out
+
+    def test_several_waits_per_role_and_clear_one(self):
+        self.pr("ai-research-harness#243")
+        self.pr("ai-research-harness#245", merged=True)
+        self.issues["basilisk-cupy#482"] = {"state": "open"}
+        self.main("set", "g", "verdict", "ai-research-harness#243")
+        self.main("set", "g", "merge", "ai-research-harness#245", "--add")
+        self.main("set", "g", "user", "basilisk-cupy#482", "--add")
+        t, out = self.table("g")
+        self.assertEqual(t, {"ai-research-harness#243": "まだ", "ai-research-harness#245": "済み", "basilisk-cupy#482": "分からない"})
+        self.assertIn("に GitHub をその場で読んだ", out)
+        code, rows = self.rows(T0 + dt.timedelta(hours=1))                     # check・stats は最初の待ちを読む（今まで通り）
+        self.assertEqual(rows["g"]["on"], ["ai-research-harness#243"])
+        self.main("clear", "g", "--on", "ai-research-harness#243")
+        t, _ = self.table("g")
+        self.assertEqual(set(t), {"ai-research-harness#245", "basilisk-cupy#482"})
+        code, rows = self.rows(T0 + dt.timedelta(hours=1))
+        self.assertEqual(rows["g"]["on"], ["ai-research-harness#245"])         # 残りの最初の物が、最初の待ちに上がる
+        self.main("set", "g", "verdict", "ai-research-harness#243")             # 足さない set は、全てを替える
+        t, _ = self.table("g")
+        self.assertEqual(set(t), {"ai-research-harness#243"})
+        self.main("clear", "g")
+        t, _ = self.table("g")
+        self.assertEqual(t, {"―": "待ちの記録が無い"})
+
+    def test_approval_must_name_the_current_head_or_the_sha(self):
+        self.pr("ai-research-harness#247", head="55cc23d" + "1" * 33)
+        self.main("set", "f", "approval", "ai-research-harness#247")
+        key = "ai-research-harness#247"
+        self.comments[key] = [c("F 研究執行", "**承認します**：head 364c9e8 の文", self.AT)]       # 前の head
+        t, _ = self.table("f")
+        self.assertEqual(t[key], "まだ")
+        self.assertIn("承認の後に head が変わった", self.table("f")[1])          # 既知の誤り（F の足し）
+        self.comments[key] = [dict(c("F 研究執行", "**承認します**：head 55cc23d", self.AT), updated_at="2026-12-07T10:40:00Z")]
+        self.assertEqual(self.table("f")[0][key], "まだ")                       # 編集された承認は数えない
+        self.comments[key] = [c("F 研究執行", "**承認します**：head 55cc23d", self.AT),
+                              c("F 研究執行", "承認の取り消し：見直す", "2026-12-07T10:40:00Z")]
+        t, out = self.table("f")
+        self.assertEqual(t[key], "まだ")
+        self.assertIn("取り消し", out)
+        self.comments[key] = [c("F 研究執行", "**承認します**：head 55cc23d", self.AT)]
+        self.assertEqual(self.table("f")[0][key], "済み")
+        sha = "d7bcf58c" + "0" * 56
+        self.main("set", "f", "approval", key, "--sha", sha)
+        self.assertEqual(self.table("f")[0][key], "まだ")                       # SHA-256 を名指さない
+        self.comments[key] = [c("F 研究執行", f"**承認します**：文書 SHA-256 `{sha}`", self.AT)]
+        self.assertEqual(self.table("f")[0][key], "済み")
+        code, out = self.main("set", "f", "approval", key, "--sha", "d7bcf58c")
+        self.assertEqual(code, 1)                                               # 全桁でない SHA-256 は受けない
+
+    def test_ask_and_assign(self):
+        self.issues["ai-research-harness#1"] = {"state": "open"}
+        self.issues["basilisk-cupy#482"] = {"state": "open"}
+        self.main("set", "g", "ask", "ai-research-harness#1", "--by", "d")
+        self.main("set", "d", "assign", "basilisk-cupy#482")
+        self.comments["ai-research-harness#1"] = [c("E 品質保証", "答え", self.AT)]
+        self.comments["basilisk-cupy#482"] = [c("F 研究執行", "DE の割り当ての相談", self.AT),     # D の 1 文字でない
+                                              c("F 研究執行", "割り当て：D2 の候補の表は A", self.AT)]   # 数字の続く語（#248 C）
+        self.assertEqual(self.table("g")[0]["ai-research-harness#1"], "まだ")
+        self.assertEqual(self.table("d")[0]["basilisk-cupy#482"], "まだ")
+        self.comments["ai-research-harness#1"].append(c("D 設計", "頼まれた数", self.AT))
+        self.comments["basilisk-cupy#482"].append(c("F 研究執行", "割り当て：D は順 160 の表", self.AT))
+        t, out = self.table("g")
+        self.assertEqual(t["ai-research-harness#1"], "済み")
+        self.assertIn("1 行目の役割の頭で読む", out)                             # 限りを書く
+        self.assertEqual(self.table("d")[0]["basilisk-cupy#482"], "済み")
+        code, out = self.main("set", "g", "ask", "ai-research-harness#1", "--by", "x")
+        self.assertEqual(code, 1)
+
+    def test_unknown_and_broken_are_never_done(self):
+        self.issues["basilisk-cupy#20"] = {"state": "open"}
+        self.main("set", "a", "user", "basilisk-cupy#20")
+        with open(os.path.join(self.work, ".arh-waits", "a.more.json"), "w") as f:
+            f.write("{壊れ")
+        t, out = self.table("a")
+        self.assertEqual(t["basilisk-cupy#20"], "分からない")
+        self.assertIn("| ― | ― | 分からない | 記録が壊れている | ― |", out)
+
+
+class TableGapTests(TableTests):
+    """#248 E 7529686289 の Major 1・Minor 2・3・5。"""
+    KEY = "ai-research-harness#247"
+
+    def approval_state(self, comments):
+        self.pr(self.KEY, head="55cc23d" + "1" * 33)
+        self.main("set", "f", "approval", self.KEY)
+        self.comments[self.KEY] = comments
+        return self.table("f")[0][self.KEY]
+
+    def test_retraction_and_negation_are_not_approvals(self):
+        AT, LATER = self.AT, "2026-12-07T10:40:00Z"
+        self.assertEqual(self.approval_state([c("F 研究執行", "承認の取り消し：head 55cc23d の承認を取り消す", AT)]), "まだ")
+        self.assertEqual(self.approval_state([c("F 研究執行", "**承認します**：head 55cc23d", AT),
+                                              c("F 研究執行", "承認の取り消し：head 55cc23d の承認を取り消す", LATER)]), "まだ")
+        for neg in ("承認しません：head 55cc23d は未確認", "承認待ち：head 55cc23d を C が見ている", "承認できません：55cc23d"):
+            with self.subTest(neg):
+                self.assertEqual(self.approval_state([c("F 研究執行", neg, AT)]), "まだ")
+        self.assertEqual(self.approval_state([c("C 監修", "**承認します**：head 55cc23d", AT)]), "まだ")     # F でない
+        self.assertEqual(self.approval_state([c("F 研究執行", "**承認します**：head 55cc23", AT)]), "まだ")   # 6 字
+        self.assertEqual(self.approval_state([c("F 研究執行", "メモ\n**承認します**：head 55cc23d", AT)]), "まだ")  # 2 行目
+        self.assertEqual(self.approval_state([c("F 研究執行", "**v0.6.1 のリリースの承認。** head 55cc23d", AT)]), "済み")
+
+    def test_clear_on_keeps_other_targets_and_refuses_unknown(self):
+        self.pr("ai-research-harness#243")
+        self.pr("ai-research-harness#245")
+        self.main("set", "g", "verdict", "ai-research-harness#243", "ai-research-harness#245")
+        self.main("clear", "g", "--on", "ai-research-harness#243")
+        self.assertEqual(set(self.table("g")[0]), {"ai-research-harness#245"})
+        code, out = self.main("clear", "g", "--on", "ai-research-harness#999")
+        self.assertEqual(code, 1)
+        self.assertIn("相手 ai-research-harness#999 が無い", out)
+        with open(os.path.join(self.work, ".arh-waits", "g.log")) as f:
+            self.assertIn('"clear_on": "ai-research-harness#243"', f.read())
+        self.main("set", "g", "merge", "ai-research-harness#243", "--add")
+        self.main("clear", "g")
+        self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-waits", "g.more.json")))
+
+    def test_ask_needs_every_role_and_assign_needs_the_word_and_f(self):
+        self.issues["ai-research-harness#1"] = {"state": "open"}
+        self.issues["basilisk-cupy#482"] = {"state": "open"}
+        self.main("set", "g", "ask", "ai-research-harness#1", "--by", "d,e")
+        self.main("set", "d", "assign", "basilisk-cupy#482")
+        self.comments["ai-research-harness#1"] = [c("D 設計", "答え", self.AT)]
+        self.comments["basilisk-cupy#482"] = [c("F 研究執行", "D は順 160 の表", self.AT),          # 割り当ての語が無い
+                                              c("B 総監督", "割り当て：D は順 160", self.AT)]         # F でない
+        self.assertEqual(self.table("g")[0]["ai-research-harness#1"], "まだ")
+        self.assertEqual(self.table("d")[0]["basilisk-cupy#482"], "まだ")
+
+    def test_empty_is_unknown_in_the_table_and_sha_only_for_approval(self):
+        self.main("set", "a", "empty")
+        self.assertEqual(self.table("a")[0]["（自分のキュー）"], "分からない")
+        code, out = self.main("set", "a", "verdict", "ai-research-harness#1", "--sha", "a" * 64)
+        self.assertEqual(code, 1)
