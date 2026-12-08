@@ -71,6 +71,10 @@ class World(unittest.TestCase):
                     f.write(f"# {n}\n")
         with open(os.path.join(self.base, "proxy.pid"), "w") as f:
             f.write(f"{os.getpid()}\n")
+        os.makedirs(os.path.join(self.proc, str(os.getpid())))                # 中継の処理の命令の列（偽の /proc）
+        with open(os.path.join(self.proc, str(os.getpid()), "cmdline"), "wb") as f:
+            f.write(b"tinyproxy\0-c\0" + os.path.join(self.base, "proxy.conf").encode() + b"\0")
+        self.missing = set()                                                 # 無い命令（偽の which）
         self.net_ok = True
         with open(os.path.join(self.home, ".claude", ".credentials.json"), "w") as f:
             f.write("{}")                                                   # ログインの印の形（中身は偽）
@@ -138,6 +142,9 @@ class World(unittest.TestCase):
 
             def claude_src(self_):
                 return w.fake_claude
+
+            def which(self_, cmd):
+                return None if cmd in w.missing else "/usr/sbin/" + cmd
         self.fake_claude = os.path.join(self.root, "fake-claude")             # 写す元も偽（本物の claude を読まない）
         with open(self.fake_claude, "w") as f:
             f.write("FAKE-CLAUDE\n")
@@ -512,6 +519,123 @@ class RunnerTests(World):
         self.assertEqual(len(offs), 6)                                         # 入れた物を外した
         self.assertIn((os.getpid(), signal.SIGTERM), self.killed)               # 中継も番号で止めた
 
+
+    def proxy_killed(self):
+        return (os.getpid(), signal.SIGTERM) in self.killed
+
+    def test_net_on_without_a_command_starts_nothing(self):
+        """#201 G 7500121543：iptables が無い時は、中継も規則も起こさずに止まる。"""
+        self.missing = {"iptables"}
+        code, out = self.main("net-on")
+        self.assertEqual(code, 1)
+        self.assertIn("命令が無い（何も起こしていない）：iptables", out)
+        self.assertEqual(self.calls, [])
+        self.assertFalse(self.proxy_killed())
+
+    def test_net_on_missing_binary_midway_rolls_back_the_proxy(self):
+        """命令が途中で無い（FileNotFoundError）時も、入れた規則を外し、中継を番号で止める。"""
+        real = self.x.call
+
+        def call(argv, cwd=None):
+            if argv[0] == "ip6tables":
+                raise FileNotFoundError(2, "No such file or directory", "ip6tables")
+            return real(argv, cwd)
+        self.x.call = call
+        code, out = self.main("net-on")
+        self.assertEqual(code, 1, out)
+        self.assertTrue(self.proxy_killed())
+        self.assertFalse(os.path.exists(os.path.join(self.base, "proxy.pid")))
+        offs = [c[1] for c in self.calls if c[1][:1] == ["iptables"] and c[1][1] in ("-F", "-D", "-X")]
+        self.assertEqual(len(offs), 3)                                          # iptables の側は外した
+
+    def test_owner_match_not_effective_stops_and_rolls_back(self):
+        """U1：規則は入ったが、入れ物の中で owner の照合が効かず直に繋がる時は、止まり、入れた物を全て外す。"""
+        real = self.x.call
+
+        def call(argv, cwd=None):
+            if argv[0] == "setpriv":
+                self.calls.append(("call", argv, cwd))
+                return subprocess.CompletedProcess(argv, 0, "open\n", "")
+            return real(argv, cwd)
+        self.x.call = call
+        code, out = self.main("net-on")
+        self.assertEqual(code, 1)
+        self.assertIn("直に繋がる", out)
+        self.assertTrue(self.proxy_killed())
+        offs = [c[1] for c in self.calls if c[1][:1] in (["iptables"], ["ip6tables"]) and c[1][1] in ("-F", "-D", "-X")]
+        self.assertEqual(len(offs), 6)
+        self.x.call = call                                                     # 本物の本も流れない
+        code, out = self.main("run", "r1", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
+                              "--model", "m", "--kind", "S")
+        self.assertEqual(code, 1)
+        self.assertFalse([c for c in self.calls if c[0] == "popen"])
+
+    def test_net_off_without_commands_still_stops_the_proxy(self):
+        def call(argv, cwd=None):
+            raise FileNotFoundError(2, "No such file or directory", argv[0])
+        self.x.call = call
+        code, out = self.main("net-off")
+        self.assertEqual(code, 1)
+        self.assertIn("中継を止めた", out)
+        self.assertIn("規則の取り消しで失敗", out)
+        self.assertTrue(self.proxy_killed())
+        self.assertFalse(os.path.exists(os.path.join(self.base, "proxy.pid")))
+
+    def test_stale_proxy_number_is_not_signalled(self):
+        """番号のファイルの処理が中継でなければ、信号を送らず、古い番号のファイルだけを消す。"""
+        with open(os.path.join(self.proc, str(os.getpid()), "cmdline"), "wb") as f:
+            f.write(b"python3\0something-else\0")
+        code, out = self.main("net-off")
+        self.assertEqual(code, 0, out)
+        self.assertFalse(self.proxy_killed())
+        self.assertFalse(os.path.exists(os.path.join(self.base, "proxy.pid")))
+
+    def test_setup_installs_missing_net_commands_on_the_test_host(self):
+        """F 7500126608 (b)：setup は、試験用のホストの確かめの後に、無い tinyproxy・iptables を入れる。"""
+        self.missing = {"iptables", "ip6tables"}
+        real = self.x.call
+
+        def call(argv, cwd=None):
+            if argv[:3] == ["apt-get", "install", "-y"]:
+                self.missing -= {"iptables", "ip6tables"} if argv[3] == "iptables" else {argv[3]}
+            return real(argv, cwd)
+        self.x.call = call
+        with mock.patch.object(RN.pwd, "getpwnam", side_effect=KeyError("偽")):
+            code, out = self.main("setup")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([c[1] for c in self.calls if c[1][:1] == ["apt-get"]], [["apt-get", "install", "-y", "iptables"]])
+
+    def test_setup_stops_if_a_command_is_still_missing(self):
+        self.missing = {"ip6tables"}
+        with mock.patch.object(RN.pwd, "getpwnam", side_effect=KeyError("偽")):
+            code, out = self.main("setup")
+        self.assertEqual(code, 1)
+        self.assertIn("入れた後も命令が無い：ip6tables", out)
+        self.assertFalse([c for c in self.calls if c[1][:1] == ["useradd"]])
+
+    def test_setup_installs_nothing_when_the_host_guard_stops(self):
+        self.missing = {"iptables", "tinyproxy"}
+        os.remove(os.path.join(self.fs, "etc", "arh-test-host"))
+        code, out = self.main("setup")
+        self.assertEqual(code, 1)
+        self.assertEqual(self.calls, [])
+
+    def test_real_cli_passes_the_real_root(self):
+        """C 7500113022 の軽微：main が本物の Host に root="" を渡す 1 行を守る（外すと根の確かめで止まる）。"""
+        seen = []
+
+        def guard(x):
+            seen.append(x.root)
+            raise RN.Stop("偽の確かめ：ここで止める")
+
+        class H(RN.Host):
+            pass
+        out = io.StringIO()
+        with redirect_stdout(out), mock.patch.object(RN, "Host", H), mock.patch.object(RN, "host_guard", guard), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("CLAUDECODE", None)
+            self.assertEqual(RN.main(["check"]), 1)
+        self.assertEqual(seen, [""], out.getvalue())
 
     def test_default_poll_is_one_second(self):
         """E 7496072667 の試験の穴 1：本番の既定の poll（上限を見る間隔）が 1 秒である事を、既定のままの呼びで守る。"""
