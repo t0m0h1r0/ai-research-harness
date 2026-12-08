@@ -332,14 +332,14 @@ class RestoreTests(unittest.TestCase):
     def test_a_different_non_executable_or_linked_gate_stops(self):
         """既に在る門は「ひな形と同じ中身・実行できる・リンクでない」時だけ受ける。条件を 1 つずつ外した門で止まり、
         上書きしない（E 7524241143 の Major・C 7524217533 の軽微：各条件を単独で押さえる）。"""
-        same = RS.gate_text(GATE, self.w.opt)
-        cases = {"中身が違う（実行できる）": ("# 前から在る門\n", 0o755, False),
-                 "実行できない（中身は同じ）": (same, 0o644, False),
-                 "リンク（中身は同じ・実行できる）": (same, 0o755, True)}
-        for name, (text, mode, link) in cases.items():
+        cases = {"中身が違う（実行できる）": (False, 0o755, False),
+                 "実行できない（中身は同じ）": (True, 0o644, False),
+                 "リンク（中身は同じ・実行できる）": (True, 0o755, True)}
+        for name, (is_same, mode, link) in cases.items():
             with self.subTest(name):
                 w = World()
                 self.addCleanup(w.close)
+                text = RS.gate_text(GATE, w.opt) if is_same else "# 前から在る門\n"   # ひな形の中身は、その World の opt で
                 real = w.run
 
                 def run(argv, _real=real, _body=text, _mode=mode, _link=link, _w=w, **kw):
