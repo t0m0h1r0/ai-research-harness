@@ -102,3 +102,63 @@ class MemoTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MovedTests(unittest.TestCase):
+    """索引の削りの照らし（#1 G 7527691127 の 3、F の決め）。偽の記憶の場所だけを読む。"""
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix="arh-memo-moved-")
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.mem = os.path.join(self.d, "memory")
+        os.makedirs(self.mem)
+        for n in ("a.md", "b.md", "c.md", "d.md", "e.md"):
+            open(os.path.join(self.mem, n), "w").close()
+        self.before = os.path.join(self.d, "before.md")
+        self.write(self.before, "- [A](a.md) — 共通\n- [B](b.md) — G の行\n- [C](c.md) — A の行\n- [D](d.md) — 外した行\n"
+                   "- [E](e.md) — 文を替えて移した\n本文の行（索引の行でない）\n")
+        self.write(os.path.join(self.mem, "MEMORY.md"), "- [A](a.md) — 共通\n- [G の記憶の一覧](g-role-memory-list.md) — 指す 1 行\n")
+        self.write(os.path.join(self.mem, "g-role-memory-list.md"), "---\nname: g\n---\n- [B](b.md) — G の行\n")
+        self.write(os.path.join(self.mem, "a-role-memory-list.md"), "- [C](c.md) — A の行\n- [E](e.md) — 文を替えた\n")
+
+    def write(self, p, t):
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(t)
+
+    def run_moved(self):
+        out = io.StringIO()
+        code = MM.main(["--work", self.d, "moved", self.before, "--memory", self.mem], out=out)
+        return code, out.getvalue()
+
+    def test_moved_lines_are_found_and_others_are_named(self):
+        code, out = self.run_moved()
+        self.assertEqual(code, 1)                                              # D・E は一覧に同じ文で無い
+        self.assertIn("| b.md | 一覧に同じ文で在る（g-role-memory-list.md） |", out)
+        self.assertIn("| c.md | 一覧に同じ文で在る（a-role-memory-list.md） |", out)
+        self.assertIn("| d.md | どこにも同じ文で無い（まとめた・外した行なら、表で名指す） |", out)
+        self.assertIn("| e.md | どこにも同じ文で無い", out)                       # 文を替えた移しは、同じ文でない
+        self.assertNotIn("| a.md |", out)                                      # 索引に残る行は出さない
+        self.assertIn("== 前の索引から外れた行：4", out)
+
+    def test_reworded_in_index_and_moved_to_another_file(self):
+        self.write(os.path.join(self.mem, "MEMORY.md"), "- [A](a.md) — 共通\n- [D](d.md) — 文を縮めた\n")
+        self.write(os.path.join(self.mem, "e.md"), "本体\n- [E](e.md) — 文を替えて移した\n")   # 役割の本体へ移した
+        code, out = self.run_moved()
+        self.assertIn("| d.md | 索引に残る（同じリンク先。文を替えた） |", out)
+        self.assertIn("| e.md | ほかの記憶のファイルに同じ文で在る（e.md） |", out)
+        self.assertIn("| b.md | 一覧に同じ文で在る（g-role-memory-list.md） |", out)
+        self.assertEqual(code, 0, out)                                           # どこにも無い行が無い
+
+    def test_all_moved_verbatim_passes_and_a_lost_file_fails(self):
+        self.write(self.before, "- [A](a.md) — 共通\n- [B](b.md) — G の行\n- [C](c.md) — A の行\n")
+        code, out = self.run_moved()
+        self.assertEqual(code, 0, out)
+        os.remove(os.path.join(self.mem, "b.md"))                              # 移したが、リンク先のファイルが消えた
+        code, out = self.run_moved()
+        self.assertEqual(code, 1)
+        self.assertIn("リンク先のファイルが無い", out)
+
+    def test_unreadable_before_stops(self):
+        out = io.StringIO()
+        code = MM.main(["--work", self.d, "moved", os.path.join(self.d, "none.md"), "--memory", self.mem], out=out)
+        self.assertEqual(code, 1)
+        self.assertIn("MEMO STOP", out.getvalue())
