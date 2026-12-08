@@ -1105,6 +1105,33 @@ class ParentRecordRaceTests(Base):
         rec = self.rec(a["id"])
         self.assertEqual((rec.get("status"), rec.get("end_reason")), ("ended", "completed"), rec)
 
+    def test_parent_does_not_write_after_the_child_ended(self):
+        """C の #215 の軽微 1：親が鍵を取る前に子が最後まで終えても、親は submitted でない記録に書かない。"""
+        real = jb._flock
+
+        class late(real):
+            def __enter__(self):
+                if os.path.basename(self.path).startswith("rec-") and os.getpid() == parent:
+                    time.sleep(1.5)                                          # 親の鍵の前：子が先に終わる
+                return super().__enter__()
+        parent = os.getpid()
+        patch = mock.patch.object(jb, "_flock", late)
+        patch.start()
+        self.addCleanup(patch.stop)
+        a = self.run_direct([PY, "-c", "pass"], label="late")
+        a["_proc"].wait(timeout=20)
+        r = self.rec(a["id"])
+        self.assertEqual((r.get("status"), r.get("end_reason")), ("ended", "completed"), r)
+
+    def test_spec_missing_ends_the_record(self):
+        """C の #215 の軽微 2：投入の写し（.argv）が無い時、子は鍵の中で spec-missing で終える。"""
+        jid = "arh-job-nospec-0123456789ab"
+        jb.write_json(self.st.rec(jid), {"id": jid, "status": "submitted"})
+        self.assertEqual(jb.exec_job(self.st, jid), 2)
+        r = self.rec(jid)
+        self.assertEqual((r.get("status"), r.get("end_reason")), ("ended", "spec-missing"), r)
+        self.assertTrue(os.path.isfile(self.st.rec_lock(jid)))
+
     def test_record_shape_is_unchanged_and_old_records_are_read(self):
         """記録の形は変えない（鍵は別のファイル）。鍵のファイルの無い前の記録も読める・再開できる。"""
         a = self.run_direct([PY, "-c", "import os,sys;sys.exit(0 if os.path.exists(\"ok\") else 3)"], label="shape")

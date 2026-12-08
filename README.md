@@ -4,7 +4,8 @@
 
 **目標**：Claude Code を導入して認証した後、Claude への 1 回の指示で、環境の検査・構築・検証・研究の開始（再開）までを行う。
 
-- 状態：**M0（要求仕様）**。要求は [docs/requirements.md](docs/requirements.md)。実装は段階（M0〜M5）ごとに追加する
+- 状態：リリースは v0.4.0（計測）・v0.5.0（作業の紙・会話の更新・復元と移しの道具）。各版の範囲・成立した範囲と、していない範囲は、GitHub のリリースの欄と #1 に在る。要求は [docs/requirements.md](docs/requirements.md)
+- **環境を失った時の入口**：新しい環境の立ち上げの文は、共有の道具を承認済みの版に固定した復元（`tools/ops/restore.py --tool-rev`）の入ったリリースで出す（#1 B 7527953548 の R0）。**`docs/v0.1-user-text.md` の今の文（`f4c9b3b`）は使えない**（門と pin を置かない版）。それまでは B か F に聞く
 - 開発のタスク：このリポジトリの Issue（ラベルは [docs/development.md](docs/development.md)）
 - 研究プロジェクト固有の設定は `profiles/` に分ける。研究の運用規約の正本は、研究のリポジトリの側に置く（この基盤では複製しない）。
 
