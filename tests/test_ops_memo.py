@@ -166,6 +166,30 @@ class WaitLineTests(MemoTests):
         self.assertEqual(code, 0, r)
         self.assertEqual(r["紙だけに在る待ち（待ちの記録に無い #番号 の「待ち」の行）"], "無い")
 
+    def test_paper_only_waits_reading_rules(self):
+        """#252 E の Minor：読みの規則を固定する。"""
+        K = "紙だけに在る待ち（待ちの記録に無い #番号 の「待ち」の行）"
+        self.put_waits("ai-research-harness#243")
+        cases = {
+            "番号が 2 つで 1 つが記録に在る（1 つでも在れば通す）": ("# 今の仕事\n- #243・#999 の判定待ち\n", "無い"),
+            "見出しの行は数えない": ("# #999 の待ち\n", "無い"),
+            "引用の行は数えない": ("> #999 の待ち\n", "無い"),
+            "「待ち」の語の無い行は数えない": ("# 今の仕事\n- #999 の判定が来た\n", "無い"),
+            "番号の無い「待ち」の行は、紙だけの待ちには数えない（確かめ先の無い行で止める）": ("# 今の仕事\n- 判定待ち\n", "無い"),
+        }
+        for name, (body, want) in cases.items():
+            with self.subTest(name):
+                with open(self.p, "w") as f:
+                    f.write(body)
+                code, r, _ = self.main("check", "g")
+                self.assertEqual(r[K], want, r)
+        with open(self.p, "w") as f:
+            f.write("# 今の仕事\n" + "".join(f"- #{900 + i} の待ち\n" for i in range(25)))
+        code, r, _ = self.main("check", "g")
+        self.assertEqual(code, 1)
+        self.assertIn("在る行：" + "・".join(str(n) for n in range(2, 22)) + "（", r[K])                 # 先頭の 20 件
+        self.assertNotIn("・22", r[K])
+
     def test_template_starts_with_the_head_note(self):
         self.assertTrue(MM.TEMPLATE.startswith(MM.HEAD_NOTE + "\n"))
 
