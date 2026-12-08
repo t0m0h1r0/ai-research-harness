@@ -204,6 +204,49 @@ def _t(x: Any) -> _dt.datetime | None:
     return t if t.tzinfo else t.replace(tzinfo=_dt.timezone.utc)   # E の #195 の軽微：時差の無い時刻は UTC と読む
 
 
+def self_meter(env: dict, home: str) -> dict[str, Any] | None:
+    """set を流した会話の記録から、数だけの 1 組（v0.4.1 の順 2：#1 G 7525063371・F 7525085453・B 7525370438）。
+    会話の識別・場所・中身は持たない。読めない時は None（記録に「self」を書かない＝未計測。0 で埋めない）。"""
+    try:
+        import meter                                             # 同じ場所の道具（meter が waits を読むので、ここで読む）
+        path = meter.transcript(home, env.get("CLAUDE_CODE_SESSION_ID"))
+        if not path:
+            return None
+        m = meter.read_transcript(path)
+    except Exception:                                            # noqa: BLE001  計測は待ちの記録を止めない
+        return None
+    n, tot = m["responses"], m["tot"]
+    if not n or not m["first"]:
+        return None
+    ctx = tot["input_tokens"] + tot["cache_read_input_tokens"] + tot["cache_creation_input_tokens"]
+    return {"start": m["first"].strftime("%Y-%m-%dT%H:%M:%SZ"), "responses": n, "ctx_avg": round(ctx / n),
+            "cache_read": tot["cache_read_input_tokens"], "output": tot["output_tokens"], "compactions": m["compactions"]}
+
+
+def self_rows(work: str, lo: _dt.datetime) -> list[str]:
+    """各役割の、窓の中の set に添えた自分の計測。最後の 1 組と、同じ会話（始めの時刻が同じ）の中の窓の間の増え。"""
+    lines = ["== 各役割の自分の計測（waits.py set を流した会話の記録から。数だけ。set を流した時の値）",
+             "| 役割 | 計測つきの set | 応答の数 | 1 回の応答あたりの文脈（平均、トークン） | キャッシュの読みの累積 | 圧縮の回数 | "
+             "窓の中の増え（応答・キャッシュの読み） |", "| --- | --- | --- | --- | --- | --- | --- |"]
+    for r in ROLES:
+        snaps = [h["self"] for h in history(work, r) if "kind" in h and isinstance(h.get("self"), dict)
+                 and (_t(h.get("since")) or lo) >= lo and all(isinstance(h["self"].get(k), int) for k in
+                                                              ("responses", "ctx_avg", "cache_read", "compactions"))]
+        if not snaps:
+            lines.append(f"| {r} | 0 | 未計測 | 未計測 | 未計測 | 未計測 | 未計測 |")
+            continue
+        last, grow_n, grow_c = snaps[-1], 0, 0
+        for st in dict.fromkeys(x.get("start") for x in snaps):
+            g = [x for x in snaps if x.get("start") == st]
+            grow_n += g[-1]["responses"] - g[0]["responses"]
+            grow_c += g[-1]["cache_read"] - g[0]["cache_read"]
+        lines.append(f"| {r} | {len(snaps)} | {last['responses']:,} | {last['ctx_avg']:,} | {last['cache_read']:,} | "
+                     f"{last['compactions']} | {grow_n:,}・{grow_c:,} |")
+    lines.append("- 数は、その役割が set を流した会話の物（同じ OS の利用者でも、ほかの会話は読まない）。set を流さなかった役割・"
+                 "会話の記録が読めなかった回は「未計測」。増えは、同じ会話の中の最初と最後の set の差（会話が替われば分けて足す）。")
+    return lines
+
+
 def stats(work: str, now: _dt.datetime, hours: float) -> list[str]:
     """履歴から、直近 hours の役割ごとの数（読むだけ）。時間は時間の単位、小数 1 桁。B 7488418223 の 5 つの時刻：
     t1 相手が実際に済んだ（--record の done_at）・t2 waits.py が初めて見た（done_seen）・t3 F が知らせた（notified）・
@@ -273,6 +316,7 @@ def stats(work: str, now: _dt.datetime, hours: float) -> list[str]:
                  "t1→t2 は check --record を流す間隔に依る（F の定期の確認の間隔が上限）。")
     lines.append("- 「待った時間の計」は、上書きで終わった待ちを次の set までの長さで含む。Meter（meter.py --role）の"
                  "「待ちの時間」は clear で終わった待ちだけで、同じ数にならない（定義の違い。#1 E 7524568879 の Minor 2）。")
+    lines += self_rows(work, lo)
     return lines
 
 
@@ -334,7 +378,8 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[d
 
 
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout,
-         now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc)) -> int:
+         now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc), env: dict | None = None,
+         home: str | None = None) -> int:
     ap = argparse.ArgumentParser(prog="waits.py")
     ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -378,11 +423,16 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             rec = {"role": a.role, "kind": a.kind, "on": a.on, "since": stamp, "note": a.note}
             if a.kind == "verdict":
                 rec["by"] = by
+            me = self_meter(os.environ if env is None else env, home or os.path.expanduser("~"))
+            if me:
+                rec["self"] = me
             d = place(work)
             write(os.path.join(d, f"{a.role}.json"), json.dumps(rec, ensure_ascii=False) + "\n")
             write(os.path.join(d, f"{a.role}.log"), json.dumps(rec, ensure_ascii=False) + "\n", append=True)
             print(f"== 待ちを記録した：{a.role}・{KINDS[a.kind]}{'（' + '・'.join(by.upper()) + '）' if a.kind == 'verdict' else ''}・"
-                  f"{' '.join(a.on) or '―'}（{stamp} から）", file=out)
+                  f"{' '.join(a.on) or '―'}（{stamp} から）" +
+                  (f"。自分の計測：応答 {me['responses']:,}・1 回の応答あたりの文脈 {me['ctx_avg']:,}" if me else
+                   "。自分の計測：未計測（この会話の記録が読めない）"), file=out)
             return 0
         if a.cmd == "notified":
             rec = read(work, a.role)
