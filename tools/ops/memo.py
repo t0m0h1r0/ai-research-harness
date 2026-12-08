@@ -3,6 +3,7 @@
 
     python3 -I tools/ops/memo.py template
     python3 -I tools/ops/memo.py [--work <作業の場所>] check <a〜g>
+    python3 -I tools/ops/memo.py [--work <作業の場所>] moved <前の索引> [--memory <記憶の場所>]   （索引の削りの照らし）
 
 作業の紙：<作業>/session-<x>/handover/now.md（このホストの中。GitHub には書かない。保全は写す：非公開の置き先、認証の形の門）。
 会話にしか無い物（今の仕事・次の具体の 1 手・実験の状態・途中の考え）だけを書き、GitHub に在る物は番号で指す。書くのは役割。
@@ -19,7 +20,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from preserve import MAX_FILE, gate_bytes  # noqa: E402
+from preserve import MAX_FILE, gate_bytes, slug  # noqa: E402
 from role import ROLES, LOCKDIR  # noqa: E402
 
 MAX_LINES = 40
@@ -84,6 +85,46 @@ def check(work: str, role: str) -> tuple[list[tuple[str, str]], int]:
     return rows, 1 if hits else 0
 
 
+ENTRY = __import__("re").compile(r"^- \[[^\]]*\]\(([^)]+\.md)\)")
+
+
+def moved(before: str, memdir: str) -> tuple[list[tuple[str, str]], int]:
+    """索引の削りの照らし（#1 G 7527691127 の 3、F の決め）：前の索引に在って今の索引に無い行を、4 つに分ける：
+    役割の一覧（*-role-memory-list.md）に**文字のまま**在る／索引に同じリンク先で残る（文を替えた）／ほかの記憶の
+    ファイルに文字のまま在る／どこにも無い。あわせてリンク先のファイルが残っているか。読むだけ。
+    どこにも無い行は「まとめた・外した行なら、#199 の表で名指す」（機械は意図を決めない）。"""
+    with open(before, encoding="utf-8") as f:
+        old = [l.rstrip("\n") for l in f if ENTRY.match(l)]
+    with open(os.path.join(memdir, "MEMORY.md"), encoding="utf-8") as f:
+        now = {l.rstrip("\n") for l in f}
+    files = {}
+    for n in sorted(os.listdir(memdir)):
+        if n.endswith(".md") and n != "MEMORY.md" and not os.path.islink(os.path.join(memdir, n)):
+            with open(os.path.join(memdir, n), encoding="utf-8") as f:
+                files[n] = {l.rstrip("\n") for l in f}
+    now_targets = {m.group(1) for m in map(ENTRY.match, now) if m}
+    rows, missing = [], 0
+    for l in old:
+        if l in now:
+            continue
+        target = ENTRY.match(l).group(1)
+        lists = [n for n, ls in files.items() if n.endswith("-role-memory-list.md") and l in ls]
+        others = [n for n, ls in files.items() if not n.endswith("-role-memory-list.md") and l in ls]
+        alive = os.path.isfile(os.path.join(memdir, target))
+        if lists:
+            state = "一覧に同じ文で在る（" + "・".join(lists) + "）"
+        elif target in now_targets:
+            state = "索引に残る（同じリンク先。文を替えた）"
+        elif others:
+            state = "ほかの記憶のファイルに同じ文で在る（" + "・".join(others) + "）"
+        else:
+            state = "どこにも同じ文で無い（まとめた・外した行なら、表で名指す）"
+            missing += 1
+        rows.append((target, state + ("" if alive else "。**リンク先のファイルが無い**")))
+        missing += 0 if alive else 1
+    return rows, (1 if missing else 0)
+
+
 def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     ap = argparse.ArgumentParser(prog="memo.py")
     ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
@@ -91,10 +132,26 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     sub.add_parser("template")
     c = sub.add_parser("check")
     c.add_argument("role")
+    mv = sub.add_parser("moved", help="前の索引から外れた行が、役割の一覧に同じ文で在るか（読むだけ）")
+    mv.add_argument("before", help="前の索引（MEMORY.md）のファイル。保全の写しの memory/MEMORY.md など")
+    mv.add_argument("--memory", help="記憶の場所（既定：<ホーム>/.claude/projects/<作業の場所の名>/memory）")
     a = ap.parse_args(argv)
     if a.cmd == "template":
         out.write(TEMPLATE)
         return 0
+    if a.cmd == "moved":
+        memdir = a.memory or os.path.join(os.path.expanduser("~"), ".claude", "projects", slug(a.work), "memory")
+        try:
+            rows, code = moved(a.before, memdir)
+        except OSError as e:
+            print(f"=== MEMO STOP：読めない（{type(e).__name__}） ===", file=out)
+            return 1
+        print("| 外れた行のリンク先 | 状態 |", file=out)
+        print("| --- | --- |", file=out)
+        for k, v in rows:
+            print(f"| {k} | {v} |", file=out)
+        print(f"== 前の索引から外れた行：{len(rows)}。同じ文で一覧に無い・リンク先が無い物が在れば終了 1", file=out)
+        return code
     if len(a.role) != 1 or a.role not in ROLES:
         print("=== MEMO STOP：役割は a〜g の 1 文字 ===", file=out)
         return 1
