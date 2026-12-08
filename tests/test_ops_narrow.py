@@ -187,6 +187,8 @@ class QueueStatusTests(unittest.TestCase):
         self.assertNotIn(qs.HANDOVER, lines[1])                                  # 付け替え済み
         self.assertNotIn(qs.HANDOVER, lines[2])                                  # C の OK が古い head：まだ渡さない
         self.assertIn(qs.HANDOVER, lines[3])                                     # status:decision が無い
+        lines = self.run_qs([self.item(7, ["status:decision"], pr=True)], {7: self.pr()}, {7: ok})
+        self.assertIn(qs.HANDOVER, lines[0])                                     # owner:f が無い（実物の #217 の形）
 
 
 if __name__ == "__main__":
