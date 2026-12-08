@@ -15,6 +15,10 @@
   <opt>/arh-hooks に、漏えいの検査のローカルの禁止の値の一覧を <opt>/arh-tool-local/leak-local.toml に。一覧の値は、写しから
   持ってこず、新しいホストの事実から作る（作業の場所・<opt>/arh-tool・<ホーム>/.claude の絶対パス：研究のホストの一覧と同じ
   種類の 3 つ）。空の一覧は置かない（C 7456314884 の重要 1：空の一覧は投稿の前の確かめを素通りさせる）。
+  固定の版の印 <opt>/arh-tool-local/pin に、置いた道具の版（HEAD の 40 桁）を書く。作ったクローンの全てに、push の前の門
+  （道具の中の arh/hooks/pre-push。--opt が /opt でない時は、門の既定の場所の 2 行だけを --opt に替える）を 0755 で置く。
+  core.hooksPath が設定されたクローン・既に門が在るクローンは止まる（門が使われない・上書きしない）。#1 G 7523594078：
+  前の版は pin も門も置かず、戻した環境では漏えいの検査の門が無いまま push が通った。
 作る物：役割ごとの作業の場所 <作業>/session-<役割>/ に研究のリポジトリ（c・e・f・g は基盤のリポジトリも）、共通の研究の
   クローン <作業>/basilisk-cupy と、その venv（requirements/cpu.lock。GPU は v0.1 の外）。
 守り：既に在る物は上書きしない（在れば止まる）。書庫のファイルの中の絶対パス・`..`・リンク・通常でない物は拒む。
@@ -29,7 +33,12 @@
   全てを確かめてから書く（途中で止まった時は、同じ命令をもう 1 回流すと、書けた物は「同じ」として飛ばす）。
   注（C の #208 の軽微）：1 つの物を退けた後・書く前に止まると、その戻し先は無い。--expect-base つきの流し直しは「前の写しと違う」
   で止まる：restore/before-<日時>/ の退けた物を元の場所へ戻してから流し直すか、中身を確かめて --expect-base を外して流す。
-終了の値：0 = 戻した（--dry-run は確かめが全て通った）、1 = 止まった。
+門の読み（読むだけ。#1 B 7523610885 の (a)）：
+    python3 -I tools/ops/restore.py --check-gates [--work …] [--opt …]
+  <作業>/<repo> と <作業>/session-<役割>/<repo> の git のクローンごとに、push の前の門の状態を 1 行（ひな形と同じ／中身が違う
+  ／無い／core.hooksPath で使われない）と持ち主の役割を出す。pin と道具の版の一致も出す。何も書かない。門を入れるのは、
+  各クローンの持ち主（ほかの担当のクローンは書き換えない）。
+終了の値：0 = 戻した（--dry-run は確かめが全て通った）、1 = 止まった。--check-gates は、門の無い・使われない物が在れば 1。
 """
 
 from __future__ import annotations
@@ -233,11 +242,12 @@ def tools(run, opt: str, dry: bool, work: str = "", home: str = "") -> list[str]
     tool = os.path.join(opt, "arh-tool")
     hooks = os.path.join(opt, "arh-hooks")
     local = os.path.join(opt, "arh-tool-local", "leak-local.toml")
-    for p in (tool, hooks, local):
+    pin = os.path.join(opt, "arh-tool-local", "pin")
+    for p in (tool, hooks, local, pin):
         if os.path.lexists(p):
             raise Stop(f"道具の置き場が既に在る（{p}）。上書きしない")
     if dry:
-        return [f"取る：{tool}", f"置く：{hooks}", f"置く：{local}"]
+        return [f"取る：{tool}", f"置く：{hooks}", f"置く：{local}", f"置く：{pin}"]
     git(run, "clone", "-q", HARNESS, tool)
     os.makedirs(hooks)
     for h in HOOKS:
@@ -247,11 +257,50 @@ def tools(run, opt: str, dry: bool, work: str = "", home: str = "") -> list[str]
     with open(local, "x", encoding="utf-8") as f:
         f.write("# ローカルの禁止の値の一覧（v0.1 の復元で、このホストの事実から作った。必要なら足す）\nforbidden = [\n"
                 + "".join(f"  {json.dumps(v, ensure_ascii=False)},\n" for v in vals) + "]\n")
-    done += [f"取った：{tool}", f"置いた：{hooks}", f"置いた：{local}"]
+    head = git(run, "-C", tool, "rev-parse", "HEAD").strip()
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise Stop("置いた道具の版を読めない（pin を書かない）")
+    with open(pin, "x", encoding="utf-8") as f:
+        f.write(head + "\n")
+    os.chmod(pin, 0o644)
+    done += [f"取った：{tool}", f"置いた：{hooks}", f"置いた：{local}", f"置いた：{pin}（{head[:7]}）"]
     return done
 
 
-def workplaces(run, work: str, roles: str, clone: bool, venv: bool, dry: bool) -> list[str]:
+GATE_DEFAULTS = ('ARH_TOOL="${ARH_TOOL:-/opt/arh-tool}"', 'ARH_TOOL_LOCAL="${ARH_TOOL_LOCAL:-/opt/arh-tool-local}"')
+
+
+def gate_text(template: str, opt: str) -> str:
+    """push の前の門（道具の中のひな形 template）。--opt が /opt なら、ひな形とバイトで同じ。"""
+    with open(template, encoding="utf-8") as f:
+        text = f.read()
+    if os.path.abspath(opt) != "/opt":
+        for d in GATE_DEFAULTS:
+            if text.count(d) != 1:
+                raise Stop("門のひな形の既定の場所の行が見つからない（門を置かない）")
+            text = text.replace(d, d.replace("/opt/", os.path.abspath(opt) + "/"))
+    return text
+
+
+def gates(run, opt: str, clones: list[str]) -> list[str]:
+    """作ったクローンの全てに、push の前の門を置く（#1 G 7523594078）。"""
+    text, done = gate_text(os.path.join(opt, "arh-tool", "arh", "hooks", "pre-push"), opt), []
+    for c in clones:
+        p = run(["git", "-C", c, "config", "--get", "core.hooksPath"], capture_output=True, text=True, timeout=60)
+        if p.returncode == 0 and (p.stdout or "").strip():
+            raise Stop(f"core.hooksPath が設定されている（{c}）：門が使われない")
+        h = os.path.join(c, ".git", "hooks", "pre-push")
+        if os.path.lexists(h):
+            raise Stop(f"門が既に在る（{h}）。上書きしない")
+        os.makedirs(os.path.dirname(h), exist_ok=True)
+        with open(h, "x", encoding="utf-8") as f:
+            f.write(text)
+        os.chmod(h, 0o755)
+        done.append(f"門を置いた：{h}")
+    return done
+
+
+def workplaces(run, work: str, roles: str, clone: bool, venv: bool, dry: bool, opt: str = "/opt") -> list[str]:
     done = []
     jobs = [(os.path.join(work, "basilisk-cupy"), RESEARCH)]
     for r in roles:
@@ -263,11 +312,13 @@ def workplaces(run, work: str, roles: str, clone: bool, venv: bool, dry: bool) -
         if os.path.lexists(dst):
             raise Stop(f"作業の場所のクローンが既に在る（{dst}）。上書きしない")
     if dry or not clone:
-        return [f"取る：{d}" for d, _ in jobs] + (["venv：作る"] if venv else [])
+        return [f"取る：{d}" for d, _ in jobs] + ([f"門を置く：{len(jobs)} のクローン"] if clone else []) + \
+            (["venv：作る"] if venv else [])
     for dst, url in jobs:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         git(run, "clone", "-q", url, dst)
         done.append(f"取った：{dst}")
+    done += gates(run, opt, [d for d, _ in jobs])
     if venv:
         v = os.path.join(work, "basilisk-cupy", ".venv")
         run_ok(run, [sys.executable, "-m", "venv", v], "venv を作る")
@@ -275,6 +326,48 @@ def workplaces(run, work: str, roles: str, clone: bool, venv: bool, dry: bool) -
                      os.path.join(work, "basilisk-cupy", "requirements", "cpu.lock")], "依存を入れる", timeout=3600)
         done.append(f"作った：{v}")
     return done
+
+
+def check_gates(run, work: str, opt: str, out) -> int:
+    """読むだけ：クローンごとの門の状態と持ち主（#1 B 7523610885 の (a)）。"""
+    try:
+        tmpl = gate_text(os.path.join(opt, "arh-tool", "arh", "hooks", "pre-push"), opt)
+    except (OSError, Stop):
+        tmpl = None
+    rows, bad = [], 0
+    places = [("共通", work)] + [(n[len("session-"):].upper(), os.path.join(work, n))
+                                  for n in sorted(os.listdir(work)) if re.fullmatch(r"session-[a-g]", n)]
+    for owner, base in places:
+        for repo in sorted(os.listdir(base)) if os.path.isdir(base) else []:
+            c = os.path.join(base, repo)
+            if not os.path.isdir(os.path.join(c, ".git")) or os.path.islink(c):
+                continue
+            p = run(["git", "-C", c, "config", "--get", "core.hooksPath"], capture_output=True, text=True, timeout=60)
+            h = os.path.join(c, ".git", "hooks", "pre-push")
+            if p.returncode == 0 and (p.stdout or "").strip():
+                state = "core.hooksPath で使われない"
+            elif not os.path.isfile(h):
+                state = "無い"
+            else:
+                with open(h, encoding="utf-8", errors="replace") as f:
+                    state = "ひな形と同じ" if tmpl is not None and f.read() == tmpl else "中身が違う（読む人が確かめる）"
+            bad += state in ("無い", "core.hooksPath で使われない")
+            rows.append((owner, os.path.relpath(c, work), state))
+    pin = os.path.join(opt, "arh-tool-local", "pin")
+    try:
+        with open(pin, encoding="utf-8") as f:
+            pv_ = f.read().strip()
+    except OSError:
+        pv_ = ""
+    head = run(["git", "-C", os.path.join(opt, "arh-tool"), "rev-parse", "HEAD"], capture_output=True, text=True,
+               timeout=60).stdout.strip()
+    print("| 持ち主 | クローン（作業の場所から） | 門 |\n| --- | --- | --- |", file=out)
+    for r in rows:
+        print("| %s | %s | %s |" % r, file=out)
+    print(f"== pin と道具の版：{'一致' if pv_ and pv_ == head else '一致しない・読めない'}"
+          f"（ひな形：{'読めた' if tmpl is not None else '読めない'}）", file=out)
+    print(f"== 門の無い・使われないクローン：{bad}（入れるのは各クローンの持ち主）", file=out)
+    return 1 if bad or not (pv_ and pv_ == head) else 0
 
 
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout) -> int:
@@ -290,7 +383,10 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     ap.add_argument("--update", action="store_true")
     ap.add_argument("--snapshot")
     ap.add_argument("--expect-base")
+    ap.add_argument("--check-gates", action="store_true")
     a = ap.parse_args(argv)
+    if a.check_gates:
+        return check_gates(run, a.work, a.opt, out)
     if not re.fullmatch(r"[a-g]+", a.roles):
         print("=== RESTORE STOP：--roles は a〜g の文字 ===", file=out)
         return 1
@@ -305,7 +401,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         if there:
             raise Stop(f"置く先に既に在る物がある（{len(there)} 件。例：{there[0]}）。上書きしない")
         print(f"== 写し：{os.path.basename(snap)}、戻す物 {len(pairs)}（MANIFEST と全て一致）", file=out)
-        notes = tools(run, a.opt, True, a.work, a.home) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, True)
+        notes = tools(run, a.opt, True, a.work, a.home) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, True,
+                                                                     a.opt)
         if a.dry_run:
             for n in notes:
                 print("  " + n, file=out)
@@ -314,7 +411,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         place(pairs)
         placed = True
         print(f"== 戻した：{len(pairs)}（~/.claude の下は 0600・場所は 0700）", file=out)
-        for n in tools(run, a.opt, False, a.work, a.home) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, False):
+        for n in tools(run, a.opt, False, a.work, a.home) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, False,
+                                                                       a.opt):
             print("  " + n, file=out)
         print(f"== ローカルの禁止の値：このホストの事実から {len(local_values(a.work, a.opt, a.home))} 個（作業の場所・道具・"
               "Claude の設定の場所の絶対パス）。ほかに伏せる値があれば足す", file=out)

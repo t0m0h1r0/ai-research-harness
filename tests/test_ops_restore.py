@@ -17,6 +17,7 @@ spec = importlib.util.spec_from_file_location("restore", os.path.join(HERE, ".."
 RS = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(RS)
 STAMP = "20261206T090000Z"
+GATE = os.path.join(HERE, "..", "arh", "hooks", "pre-push")         # push の前の門のひな形（本物）
 
 
 class World:
@@ -27,6 +28,8 @@ class World:
         self.files = {"CLAUDE.md": b"# common\n", "claude/settings.json": b"{}\n", "memory/MEMORY.md": b"- x\n",
                       "memory/a.md": b"a\n", "extra/session-e/keep/r.py": b"print(1)\n", "triggers.json": b"[]\n"}
         self.calls = []
+        self.tool_head = "ab" * 20
+        self.hooks_path = {}
         self.write_snap()
 
     def write_snap(self, man_override=None):
@@ -56,9 +59,14 @@ class World:
         self.calls.append(list(argv))
         if argv[0] == "gh":
             return subprocess.CompletedProcess(argv, 0, json.dumps({"private": True, "visibility": "private"}), "")
+        if argv[0] == "git" and argv[1] == "-C" and argv[3:5] == ["config", "--get"]:   # 門の確かめ（認証なし）
+            hp = self.hooks_path.get(argv[2], "")
+            return subprocess.CompletedProcess(argv, 0 if hp else 1, hp + ("\n" if hp else ""), "")
         if argv[0] == "git":
             assert argv[1:5] == RS._pv.GIT_AUTH and kw.get("env", {}).get("GIT_TERMINAL_PROMPT") == "0"
             args = argv[5:]
+            if args[0] == "-C" and args[2:] == ["rev-parse", "HEAD"]:
+                return subprocess.CompletedProcess(argv, 0, self.tool_head + "\n", "")
             if args[0] == "clone":
                 dst = args[-1]
                 os.makedirs(dst)
@@ -67,7 +75,13 @@ class World:
                         shutil.copytree(os.path.join(os.path.dirname(self.snap), n), os.path.join(dst, "snapshots", n),
                                         symlinks=True)                         # git はリンクをリンクのまま
                     os.makedirs(os.path.join(dst, "snapshots", "20261205T000000Z"))
-                elif args[-2] == RS.HARNESS:
+                if args[-2] in (RS.HARNESS, RS.RESEARCH):
+                    os.makedirs(os.path.join(dst, ".git", "hooks"))
+                if args[-2] == RS.HARNESS and "arh-tool" in dst:              # 道具の写し：門のひな形は本物を写す
+                    g = os.path.join(dst, "arh", "hooks", "pre-push")
+                    os.makedirs(os.path.dirname(g))
+                    shutil.copyfile(GATE, g)
+                if args[-2] == RS.HARNESS:
                     for h in RS.HOOKS:
                         p = os.path.join(dst, "tools", "ops", "hooks", h)
                         os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -116,6 +130,124 @@ class RestoreTests(unittest.TestCase):
         self.assertFalse(any(c[0] == "gh" for c in self.w.calls))                  # 書庫からは置き先を読まない
         self.assertFalse([n for n in os.listdir(tempfile.gettempdir()) if n.startswith("arh-restore-") and
                           os.path.getmtime(os.path.join(tempfile.gettempdir(), n)) > os.path.getmtime(self.w.root)])
+
+    def test_pin_and_gates_are_placed(self):
+        """#1 G 7523594078：pin（置いた道具の版）と、全てのクローンの push の前の門を置く。"""
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "eg", "--no-venv")
+        self.assertEqual(code, 0, out)
+        pin = os.path.join(self.w.opt, "arh-tool-local", "pin")
+        with open(pin) as f:
+            self.assertEqual(f.read(), self.w.tool_head + "\n")
+        self.assertEqual(os.stat(pin).st_mode & 0o777, 0o644)
+        with open(GATE, encoding="utf-8") as f:
+            tmpl = f.read()
+        want = tmpl.replace("/opt/arh-tool}", os.path.abspath(self.w.opt) + "/arh-tool}").replace(
+            "/opt/arh-tool-local}", os.path.abspath(self.w.opt) + "/arh-tool-local}")
+        clones = ["work/basilisk-cupy", "work/session-e/basilisk-cupy", "work/session-e/ai-research-harness",
+                  "work/session-g/basilisk-cupy", "work/session-g/ai-research-harness"]
+        for c in clones:
+            h = os.path.join(self.w.root, c, ".git", "hooks", "pre-push")
+            with open(h, encoding="utf-8") as f:
+                self.assertEqual(f.read(), want, c)
+            self.assertEqual(os.stat(h).st_mode & 0o777, 0o755)
+        self.assertIn(f"pin（{self.w.tool_head[:7]}）", out)
+        self.assertIn('ARH_TOOL="${ARH_TOOL:-' + os.path.abspath(self.w.opt) + '/arh-tool}"', want)   # 偽の置き場を指す
+        self.assertNotIn('ARH_TOOL="${ARH_TOOL:-/opt/arh-tool}"', want)
+
+    def test_gate_text_is_the_template_itself_under_opt(self):
+        """--opt が /opt の時は、門はひな形とバイトで同じ（研究のホストの各クローンの門と同じ中身）。"""
+        with open(GATE, encoding="utf-8") as f:
+            self.assertEqual(RS.gate_text(GATE, "/opt"), f.read())
+        bad = os.path.join(self.w.root, "bad-template")
+        with open(bad, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        with self.assertRaises(RS.Stop):
+            RS.gate_text(bad, self.w.opt)
+
+    def test_hooks_path_or_existing_gate_stops(self):
+        self.w.hooks_path[os.path.join(self.w.work, "session-g", "basilisk-cupy")] = "/elsewhere"
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv")
+        self.assertEqual(code, 1)
+        self.assertIn("core.hooksPath が設定されている", out)
+        w2 = World()
+        self.addCleanup(w2.close)
+        real = w2.run
+
+        def run(argv, **kw):
+            p = real(argv, **kw)
+            if argv[0] == "git" and "clone" in argv and argv[-1].endswith(os.path.join("session-g", "basilisk-cupy")):
+                with open(os.path.join(argv[-1], ".git", "hooks", "pre-push"), "w") as f:
+                    f.write("# 前から在る門\n")
+            return p
+        w2.run = run
+        code, out = w2.main("--from-archive", w2.archive(), "--roles", "g", "--no-venv")
+        self.assertEqual(code, 1)
+        self.assertIn("門が既に在る", out)
+        with open(os.path.join(w2.work, "session-g", "basilisk-cupy", ".git", "hooks", "pre-push")) as f:
+            self.assertEqual(f.read(), "# 前から在る門\n")                       # 上書きしない
+
+    def test_unreadable_tool_head_writes_no_pin(self):
+        self.w.tool_head = "not-a-sha"
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv")
+        self.assertEqual(code, 1)
+        self.assertIn("置いた道具の版を読めない", out)
+        self.assertFalse(os.path.exists(os.path.join(self.w.opt, "arh-tool-local", "pin")))
+
+    def test_dry_run_lists_pin_and_gates(self):
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv", "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertIn("arh-tool-local/pin", out)
+        self.assertIn("門を置く：3 のクローン", out)
+        self.assertFalse(os.path.exists(os.path.join(self.w.opt, "arh-tool-local", "pin")))
+
+    def test_check_gates_lists_clones_by_owner_and_writes_nothing(self):
+        """#1 B 7523610885 の (a)：読むだけで、門の無い・使われないクローンを持ち主ごとに出す。"""
+        w = self.w
+        tool = os.path.join(w.opt, "arh-tool")
+        os.makedirs(os.path.join(tool, "arh", "hooks"))
+        shutil.copyfile(GATE, os.path.join(tool, "arh", "hooks", "pre-push"))
+        os.makedirs(os.path.join(w.opt, "arh-tool-local"))
+        with open(os.path.join(w.opt, "arh-tool-local", "pin"), "w") as f:
+            f.write(w.tool_head + "\n")
+        gate = RS.gate_text(GATE, w.opt)
+        layout = {"basilisk-cupy": "same", "session-a/basilisk-cupy": "same", "session-b/ai-research-harness": "none",
+                  "session-c/basilisk-cupy": "other", "session-g/basilisk-cupy": "hooks-path"}
+        for rel, kind in layout.items():
+            hd = os.path.join(w.work, rel, ".git", "hooks")
+            os.makedirs(hd)
+            if kind in ("same", "hooks-path"):
+                with open(os.path.join(hd, "pre-push"), "w") as f:
+                    f.write(gate)
+            if kind == "other":
+                with open(os.path.join(hd, "pre-push"), "w") as f:
+                    f.write("#!/bin/sh\n# 役割の門\n")
+            if kind == "hooks-path":
+                w.hooks_path[os.path.join(w.work, rel)] = "/elsewhere"
+        os.makedirs(os.path.join(w.work, "session-a", "notes"))                   # git でない場所は数えない
+        before = {p: os.stat(os.path.join(dp, p)).st_mtime for dp, _, fs in os.walk(w.root) for p in fs}
+
+        def run(argv, **kw):
+            if argv[:2] == ["git", "-C"] and argv[3:] == ["rev-parse", "HEAD"]:
+                return subprocess.CompletedProcess(argv, 0, w.tool_head + "\n", "")
+            return w.run(argv, **kw)
+        out = io.StringIO()
+        code = RS.main(["--work", w.work, "--opt", w.opt, "--check-gates"], run=run, out=out)
+        o = out.getvalue()
+        self.assertEqual(code, 1, o)
+        self.assertIn("| 共通 | basilisk-cupy | ひな形と同じ |", o)
+        self.assertIn("| A | session-a/basilisk-cupy | ひな形と同じ |", o)
+        self.assertIn("| B | session-b/ai-research-harness | 無い |", o)
+        self.assertIn("| C | session-c/basilisk-cupy | 中身が違う（読む人が確かめる） |", o)
+        self.assertIn("| G | session-g/basilisk-cupy | core.hooksPath で使われない |", o)
+        self.assertNotIn("notes", o)
+        self.assertIn("== pin と道具の版：一致", o)
+        self.assertIn("== 門の無い・使われないクローン：2", o)
+        after = {p: os.stat(os.path.join(dp, p)).st_mtime for dp, _, fs in os.walk(w.root) for p in fs}
+        self.assertEqual(before, after)                                           # 何も書かない
+        w.tool_head = "cd" * 20                                                   # pin と版が違えば 1
+        out = io.StringIO()
+        self.assertEqual(RS.main(["--work", w.work, "--opt", w.opt, "--check-gates"], run=run, out=out), 1)
+        self.assertIn("一致しない・読めない", out.getvalue())
 
     def test_restore_from_repo_takes_the_latest_snapshot(self):
         code, out = self.w.main("--roles", "a", "--no-venv")
