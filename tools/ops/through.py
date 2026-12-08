@@ -20,7 +20,8 @@ research（S2・S6・S7）：
   8 印を取る（envmark.py claim --from <予備の名> --old-stopped：根拠は 2 の人の確かめと、予備が書いた手放しの機械の読み）。
   9 形：beta は role.py start <x> --ask を 7 つ。alpha は、人が橋を起こして会話を開く事を出す。
 backup（S0・S3・S5）：
-  1 前の確かめ：印が別の環境を指す（envmark status＝2）。switch.py check を出す（読むだけ）。
+  1 前の確かめ：印が別の環境を指す（envmark status＝2）。switch.py check を出す（読むだけ）。各クローンの push の前の門と
+    pin を restore.py --check-gates で読み、無い・合わなければ止まる（読むだけ）。
   2 信頼の答え：まだの役割ごとに、その作業の場所で claude を端末の前に開く。人が信頼の問いに答え、/exit で閉じる（道具は答えない・
     設定のファイルを読まない・書かない）。「はい」でなかった役割は 6 で起こさずに数え、3 の待ちの前なら、流し直すたびに
     その役割だけ聞き直す。
@@ -298,6 +299,9 @@ def backup(t: Through, claude: str) -> None:
         if m and m["env"] == me:
             raise Stop("印がこの環境を指している：段の進みと印が合わない（envmark.py status を見る）")
         t.tool("switch.py", "--work", t.work, "check", ok=(0, 1))
+        # この環境の各クローンに push の前の門が在り、pin と写しの版が合う事（#1 B 7523989988：環境の移しでも門が保たれる）。
+        # 無ければ、役割を起こす前に止まる（門を入れるのは各クローンの持ち主か、環境の立ち上げ：restore.py）
+        t.tool("restore.py", "--work", t.work, "--check-gates")
 
     def trust():
         done = t.st.setdefault("trusted", [])
