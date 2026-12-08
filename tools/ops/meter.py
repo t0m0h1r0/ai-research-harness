@@ -174,7 +174,7 @@ def main(argv: list[str] | None = None, out=sys.stdout, env: dict | None = None,
                 cur = None
         openw = f"、今も開いている待ち {clip(cur, now()):.1f} 時間" if cur else ""
         rows.append(("待ちの時間（時間）", f"{waited:.1f}{openw}" if hs else "未計測",
-                     "waits.py の履歴（set → clear。待ちを記録しなかった回は入らない）"))
+                     "waits.py の履歴（set → clear。待ちを記録しなかった回と、clear の前に次の set で上書きされた待ちは入らない。waits.py stats の「待った時間の計」は上書きも次の set まで含むので、同じ数にならない）"))
     rows += [
         ("この窓で進んだ仕事（GitHub の番号）", "・".join(a.refs) if a.refs else "未（--refs で並べる）",
          "役割が渡した番号を並べるだけ。並んだ仕事が 2 つ以上なら、上の量を 1 つの仕事だけの消費と読まない（質は監修の結果で読む）"),

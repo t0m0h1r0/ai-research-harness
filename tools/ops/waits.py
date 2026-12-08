@@ -212,16 +212,33 @@ def stats(work: str, now: _dt.datetime, hours: float) -> list[str]:
     lo = now - _dt.timedelta(hours=hours)
     lines = [f"== 待ちの実測（直近 {hours:g} 時間、このホストの履歴から。各区間は「測れた件数・平均（時間）・未計測の件数」）",
              "| 役割 | 待ちの件数 | 待った時間の計 | 済んだ → 初めて見た（t1→t2） | 初めて見た → 記録を消した（t2→t4） | "
-             "知らせ → 記録を消した（t3→t4） | 今も開いている |",
-             "| --- | --- | --- | --- | --- | --- | --- |"]
+             "知らせ → 記録を消した（t3→t4） | 今も開いている | 終わり方（clear・上書き・開いている） |",
+             "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+    sums = {"waits": 0, "clear": 0, "over": 0, "open": 0, "12": 0, "24": 0, "34": 0}
     for r in ROLES:
         cur, waits, total = None, 0, 0.0
         lags: dict[str, list[float]] = {"12": [], "24": [], "34": []}
         miss = {"12": 0, "24": 0, "34": 0}
+        ends = {"clear": 0, "over": 0}
+
+        def close(c: dict[str, Any], t4: _dt.datetime | None) -> None:
+            """待ちを 1 つ閉じる（clear か、次の set の上書き）。窓の中の待ちは、どの区間でも「測れた」か「未計測」の
+            どちらか 1 つに必ず入る（#1 E 7524568879 の Minor 1：上書きで終わった待ちが、どちらにも入らなかった）。
+            上書きで終わった待ちに t4（記録を消した時刻）は無い：t2→t4・t3→t4 は未計測。次の set の時刻で埋めない。"""
+            if c["since"] < lo:
+                return
+            ends["clear" if t4 else "over"] += 1
+            for k, a_, b_ in (("12", c["t1"], c["t2"]), ("24", c["t2"], t4), ("34", c["t3"], t4)):
+                if a_ and b_:
+                    lags[k].append((b_ - a_).total_seconds() / 3600)
+                else:
+                    miss[k] += 1
         for h in history(work, r):
             if "kind" in h and _t(h.get("since")):
-                if cur and cur["since"] >= lo:                    # C の #195 の軽微：clear の前に set が重なった時、前の待ちは次の set まで
-                    total += (_t(h["since"]) - cur["since"]).total_seconds() / 3600
+                if cur:
+                    if cur["since"] >= lo:                        # C の #195 の軽微：clear の前に set が重なった時、前の待ちは次の set まで
+                        total += (_t(h["since"]) - cur["since"]).total_seconds() / 3600
+                    close(cur, None)
                 cur = {"since": _t(h["since"]), "since_s": h["since"], "t1": None, "t2": None, "t3": None}
                 if cur["since"] >= lo:
                     waits += 1
@@ -233,20 +250,29 @@ def stats(work: str, now: _dt.datetime, hours: float) -> list[str]:
                 t4 = _t(h["clear"])
                 if cur["since"] >= lo:
                     total += (t4 - cur["since"]).total_seconds() / 3600
-                    for k, a, b in (("12", cur["t1"], cur["t2"]), ("24", cur["t2"], t4), ("34", cur["t3"], t4)):
-                        if a and b:
-                            lags[k].append((b - a).total_seconds() / 3600)
-                        else:
-                            miss[k] += 1
+                close(cur, t4)
                 cur = None
 
         def cell(k: str) -> str:
             xs = lags[k]
             return f"{len(xs)}・{sum(xs) / len(xs):.1f}・未計測 {miss[k]}" if xs else f"0・―・未計測 {miss[k]}"
         open_ = f"{(now - cur['since']).total_seconds() / 3600:.1f} 時間" if cur else "―"
-        lines.append(f"| {r} | {waits} | {total:.1f} | {cell('12')} | {cell('24')} | {cell('34')} | {open_} |")
+        open_in = 1 if cur and cur["since"] >= lo else 0
+        lines.append(f"| {r} | {waits} | {total:.1f} | {cell('12')} | {cell('24')} | {cell('34')} | {open_} | "
+                     f"{ends['clear']}・{ends['over']}・{open_in} |")
+        for k, v in (("waits", waits), ("clear", ends["clear"]), ("over", ends["over"]), ("open", open_in),
+                     ("12", len(lags["12"])), ("24", len(lags["24"])), ("34", len(lags["34"]))):
+            sums[k] += v
+    n = sums["waits"]
+    pct = lambda k: f"{sums[k]}/{n}（{100 * sums[k] / n:.0f}%）" if n else "0/0"
+    lines.append(f"- 窓の中の全ての待ち {n} 件：clear で終わった {sums['clear']}・上書きで終わった {sums['over']}"
+                 f"（clear の前に次の set が来た。t2→t4・t3→t4 は未計測に数える）・今も開いている {sums['open']}。"
+                 f"測れた割合：t1→t2 {pct('12')}・t2→t4 {pct('24')}・t3→t4 {pct('34')}。"
+                 "各区間で、測れた件数 ＋ 未計測 ＋ 今も開いている ＝ 待ちの件数")
     lines.append("- 「記録を消した」（t4）は担当が待ちの記録を消した時刻で、研究の仕事へ戻ったか（t5）は見ていない（未計測）。"
                  "t1→t2 は check --record を流す間隔に依る（F の定期の確認の間隔が上限）。")
+    lines.append("- 「待った時間の計」は、上書きで終わった待ちを次の set までの長さで含む。Meter（meter.py --role）の"
+                 "「待ちの時間」は clear で終わった待ちだけで、同じ数にならない（定義の違い。#1 E 7524568879 の Minor 2）。")
     return lines
 
 
