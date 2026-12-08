@@ -104,6 +104,48 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class WaitLineTests(MemoTests):
+    """#1 B 7529187349：待ち・判定・承認・マージの行は、確かめ先（#番号）を持つ。無い行が在れば check が止まる（終了 1）。"""
+    def test_wait_lines_need_a_reference(self):
+        with open(self.p, "w") as f:
+            f.write(MM.TEMPLATE.replace("（どの Issue・PR で、何をするか。1〜3 行）",
+                                        "1. #243 の F の承認待ち\n2. C・E の判定を待つ\n3. 稽古を流す"))
+        code, r, _ = self.main("check", "g")
+        self.assertEqual(code, 1)
+        self.assertIn("無い行：", r["待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）"])
+        n = MM.TEMPLATE.splitlines().index("（どの Issue・PR で、何をするか。1〜3 行）") + 2   # 「2. C・E の判定を待つ」の行
+        self.assertIn(f"無い行：{n}（", r["待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）"])
+        self.assertEqual(r["頭の注（待ちの行は書いた時の物）"], "在る")
+
+    def test_all_wait_lines_with_references_pass_and_headings_are_not_lines(self):
+        with open(self.p, "w") as f:
+            f.write("# 今の仕事（判定待ちの物）\n- #243 の承認待ち\n- ai-research-harness#245 のマージ待ち\n> 引用の判定\n"
+                    "# 次の具体の 1 手\n- 稽古\n# 実験の状態\n無い\n# 途中の考え\n無い\n")
+        code, r, _ = self.main("check", "g")
+        self.assertEqual(code, 0, r)
+        self.assertEqual(r["待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）"], "全ての行に在る")
+        self.assertEqual(r["頭の注（待ちの行は書いた時の物）"], "無い（memo.py template の 1 行目を足す）")   # 知らせるだけ
+
+    def test_each_word_alone_needs_a_reference_and_the_list_is_cut_at_20(self):
+        """#246 E 7529515347：語ごとに単独で効く事と、無い行の表示を 20 件で切る事。"""
+        for word_line in ("C の承認を受ける", "マージする", "待ちのまま", "判定を見る"):
+            with self.subTest(word_line):
+                with open(self.p, "w") as f:
+                    f.write("# 今の仕事\n" + word_line + "\n")
+                code, r, _ = self.main("check", "g")
+                self.assertEqual(code, 1)
+                self.assertIn("無い行：2（", r["待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）"])
+        with open(self.p, "w") as f:
+            f.write("# 今の仕事\n" + "".join(f"待ち {i}\n" for i in range(25)))
+        code, r, _ = self.main("check", "g")
+        cell = r["待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）"]
+        self.assertIn("無い行：" + "・".join(str(n) for n in range(2, 22)) + "（", cell)    # 先頭の 20 件
+        self.assertNotIn("・22", cell)
+
+    def test_template_starts_with_the_head_note(self):
+        self.assertTrue(MM.TEMPLATE.startswith(MM.HEAD_NOTE + "\n"))
+
+
 class MovedTests(unittest.TestCase):
     """索引の削りの照らし（#1 G 7527691127 の 3、F の決め）。偽の記憶の場所だけを読む。"""
     def setUp(self):

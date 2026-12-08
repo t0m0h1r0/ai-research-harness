@@ -8,7 +8,8 @@
 作業の紙：<作業>/session-<x>/handover/now.md（このホストの中。GitHub には書かない。保全は写す：非公開の置き先、認証の形の門）。
 会話にしか無い物（今の仕事・次の具体の 1 手・実験の状態・途中の考え）だけを書き、GitHub に在る物は番号で指す。書くのは役割。
 check（読むだけ）：在るか・行の数（40 行を超えたら知らせるだけ）・4 つの見出し・最後の更新（待ちの記録・止めた印の時刻と並べる）・
-認証の形の門（当たれば終了 1：保全の全体が止まるため、先に知らせる）。数の使い方・いつ書き直すかは役割が決める。
+認証の形の門（当たれば終了 1：保全の全体が止まるため、先に知らせる）・待ち・判定・承認・マージの行に確かめ先（#番号）が無い
+（終了 1：古い紙の待ちを、GitHub を確かめずに使わないため。#1 B 7529187349）・頭の注の在り。数の使い方・いつ書き直すかは役割が決める。
 """
 
 from __future__ import annotations
@@ -25,7 +26,12 @@ from role import ROLES, LOCKDIR  # noqa: E402
 
 MAX_LINES = 40
 HEADINGS = ("# 今の仕事", "# 次の具体の 1 手", "# 実験の状態", "# 途中の考え")
-TEMPLATE = """# 今の仕事
+HEAD_NOTE = "> 待ち・判定・承認・マージの行は、書いた時の物。使う前に GitHub で確かめる（その行に Issue・PR の番号を書く）。"
+WAIT_RE = __import__("re").compile(r"待ち|判定|承認|マージ")
+REF_RE = __import__("re").compile(r"#\d+")
+TEMPLATE = HEAD_NOTE + """
+
+# 今の仕事
 （Issue・PR の番号と、その中のどこか。GitHub に在る中身は写さない）
 
 # 次の具体の 1 手
@@ -80,9 +86,16 @@ def check(work: str, role: str) -> tuple[list[tuple[str, str]], int]:
         since = None
     rows.append(("今の待ちの記録の始め", since or "無い"))
     rows.append(("止めた印の時刻", _mtime(os.path.join(work, LOCKDIR, f"{role}.stopped.json")) or "無い"))
+    rows.append(("頭の注（待ちの行は書いた時の物）", "在る" if any(ln.strip() == HEAD_NOTE for ln in lines[:3])
+                 else "無い（memo.py template の 1 行目を足す）"))
+    noref = [i + 1 for i, ln in enumerate(lines) if not ln.startswith("#") and not ln.startswith(">")
+             and WAIT_RE.search(ln) and not REF_RE.search(ln)]
+    rows.append(("待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）",
+                 "全ての行に在る" if not noref else "無い行：" + "・".join(map(str, noref[:20])) +
+                 "（その行に #番号 を書く。#1 B 7529187349）"))
     hits = gate_bytes([("now.md", data)])
     rows.append(("認証の形の門", "当たらない" if not hits else "当たる：" + "；".join(hits)))
-    return rows, 1 if hits else 0
+    return rows, 1 if hits or noref else 0
 
 
 ENTRY = __import__("re").compile(r"^- \[[^\]]*\]\(([^)]+\.md)\)")
