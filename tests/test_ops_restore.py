@@ -801,7 +801,7 @@ class OldUserTextTests(unittest.TestCase):
         import re as _re
         with open(os.path.join(HERE, "..", "docs", "v0.1-user-text.md"), encoding="utf-8") as f:
             s = f.read()
-        self.assertIn("利用者の文の版 4：v0.5.2", s.split("\n", 1)[0])
+        self.assertIn("利用者の文の版 4：v0.6.0", s.split("\n", 1)[0])
         self.assertEqual(s.count("f4c9b3b"), 1)
         self.assertIn("**版 3 の文（`f4c9b3b` を指す物）を貼らない**", s)
         block = _re.findall(r"^```\n(.*?)^```$", s, _re.S | _re.M)

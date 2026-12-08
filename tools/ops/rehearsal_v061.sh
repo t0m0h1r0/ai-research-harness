@@ -1,5 +1,5 @@
 set -u
-# v0.5.2 の条件 2 の稽古（ai-research-harness #1 F 7528702988：v0.5.0 の稽古の本文〔#233〕を、版を替えて使う）。試験用のホストで、G が ssh_guarded.sh で流す
+# v0.6.1 の条件 2 の稽古（ai-research-harness #1 F 7529327296・7528702988：v0.5.0 の稽古の本文〔#233〕を、版を替えて使う。流す版は v0.6.0 のタグ ed5e2b0）。試験用のホストで、G が ssh_guarded.sh で流す
 # （人の操作は 0 回）。研究のホストでは最初の確かめで止まる。本物の写し・本物の置き先・認証は使わない：写しは偽の元の木から
 # 本物の preserve.py で作り、push の先は手元の bare。
 #
@@ -10,16 +10,16 @@ set -u
 #   s8 版の食い違い（pin ≠ 道具の版）で push が止まり、--check-gates が 1
 #   s9 門の欠け（ひな形を使わないクローン）を --check-gates が見つける／init.templateDir で新しいクローンに門が入る
 #   s10 復元をもう一度流しても、既に在る物を上書きしない（中身の SHA-256 が前と同じ）
-# 出力の最後の行は `=== V052-REHEARSAL END ===`。途中で止まった時は `=== V052-REHEARSAL ABORT step=<段> ===`（その時の場所は
+# 出力の最後の行は `=== V061-REHEARSAL END ===`。途中で止まった時は `=== V061-REHEARSAL ABORT step=<段> ===`（その時の場所は
 # 残す。後片付けは、出どころが分かってから、名を名指して消す）。
 REV=ed5e2b0b91182febdc70884dbcc9ffc41ad0f712
 BOOT_SHA=b6639e3ec9d058da6d80a13a52e1ea77691aecb95c2493876a680abae4a716f9   # 後継の貼る文（docs/v0.1-user-text.md の版 4）が照らす bootstrap.sh の SHA-256
 RUN=r1
-SRC=/var/tmp/arh-reh052-src-$RUN
+SRC=/var/tmp/arh-reh061-src-$RUN
 BASE=/var/tmp/arh-rehearsal                  # bootstrap.sh の稽古の場所（固定）
 WORK=$BASE/work; RHOME=$BASE/home; OPT=$BASE/opt
 EXPECT='{"dest": "str", "files": [{"bytes": "int", "name": "str", "sha256": "str"}], "harness_main": "str", "skipped": [{"name": "str", "reason": "str"}], "snapshot": "str", "sources": [{"head": "str", "path": "str", "url": "str"}], "triggers_from": "str", "visibility": {"private": "bool", "visibility": "str"}}'
-stop() { echo "=== V052-REHEARSAL ABORT step=$1 ==="; exit 1; }
+stop() { echo "=== V061-REHEARSAL ABORT step=$1 ==="; exit 1; }
 # s0：試験用のホストか（印・研究のホストの置き場が無い・exp201 の印）。稽古の場所の残りが無いか
 [ -e /etc/arh-test-host ] && [ ! -e /opt/arh-tool-local ] && [ ! -e /etc/pve ] && [ -d /var/lib/arh/resume-test ] \
   || stop "s0-host（試験用のホストでない。何も変えていない）"
@@ -197,4 +197,4 @@ echo "== s10 2 回目の復元：止まった（既に在る）。中身の SHA-
 # 後片付け（この稽古の場所だけ。名を固定）
 rm -rf /var/tmp/arh-rehearsal "$SRC"
 echo "== 後片付け：稽古の場所を消した"
-echo "=== V052-REHEARSAL END ==="
+echo "=== V061-REHEARSAL END ==="

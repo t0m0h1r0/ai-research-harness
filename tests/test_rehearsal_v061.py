@@ -1,4 +1,4 @@
-"""tools/ops/rehearsal_v052.sh（v0.5.2 の条件 2 の稽古の本文。#1 F 7528702988。v0.5.0 の本文の版を替えた物）の、流さずに見られる守りの試験。
+"""tools/ops/rehearsal_v061.sh（v0.6.1 の条件 2 の稽古の本文。#1 F 7529327296・7528702988。v0.5.0 の本文の版を替えた物）の、流さずに見られる守りの試験。
 
 本文は試験用のホストでだけ流す物なので、ここでは流さない（研究のホストで試験用のホストの文を流さない）。見る物：構文、最初の命令が
 ホストの確かめで、それより前に何も作らない事、消す命令は稽古の場所の名を名指す物だけである事、REV が手元の履歴の commit で、
@@ -12,7 +12,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-BODY = os.path.join(ROOT, "tools", "ops", "rehearsal_v052.sh")
+BODY = os.path.join(ROOT, "tools", "ops", "rehearsal_v061.sh")
 
 
 def text() -> str:
@@ -32,7 +32,7 @@ def have(sha: str) -> bool:
     return subprocess.run(["git", "-C", ROOT, "cat-file", "-e", sha + "^{commit}"], capture_output=True).returncode == 0
 
 
-class RehearsalV052Tests(unittest.TestCase):
+class RehearsalV061Tests(unittest.TestCase):
     def test_syntax(self):
         self.assertEqual(subprocess.run(["bash", "-n", BODY]).returncode, 0)
 
@@ -49,7 +49,7 @@ class RehearsalV052Tests(unittest.TestCase):
     def test_removals_name_only_rehearsal_places(self):
         rms = [l.split("#")[0].strip() for l in text().splitlines() if re.search(r"\brm\b", l.split("#")[0])]
         self.assertEqual(rms, ['rm -rf "$WORK/session-c/reh05-nogate"', 'rm -rf /var/tmp/arh-rehearsal "$SRC"'])
-        self.assertIn("SRC=/var/tmp/arh-reh052-src-$RUN", text())
+        self.assertIn("SRC=/var/tmp/arh-reh061-src-$RUN", text())
         self.assertIn("BASE=/var/tmp/arh-rehearsal ", text())
         self.assertIn("WORK=$BASE/work", text())
 
@@ -86,7 +86,7 @@ class RehearsalV052Tests(unittest.TestCase):
         for bad in ("/opt", "/etc", "bootstrap", "rm -rf", "restore.py"):
             self.assertNotIn(bad, part)                                       # 偽の場所の中だけ
         head = "\n".join(l for l in body.splitlines() if re.fullmatch(r"REV=[0-9a-f]{40}", l) or l.startswith(("EXPECT=", "stop() {")))
-        tmp = tempfile.mkdtemp(prefix="arh-reh052-test-")
+        tmp = tempfile.mkdtemp(prefix="arh-reh061-test-")
         self.addCleanup(shutil.rmtree, tmp, True)
         src = os.path.join(tmp, "src")
         env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "ARH_", "GH_"))}
