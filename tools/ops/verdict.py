@@ -88,6 +88,44 @@ def verdict(comments: list[dict], prefix: str, head: str, min_len: int = 7) -> t
     return True, f"最新の OK が今の head（{head[:7]}）を名指す"
 
 
+SHA256 = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])")
+APPROVER = ("F", "【F", "承認します")
+
+
+def approvals(comments: list[dict], head: str, file_sha: str) -> tuple[bool, list[str]]:
+    """利用者に渡す文・試験用のホストの文の承認の一致（#1 G 7527691127 の 1、F の決め）：C・E の最新の判定が OK で
+    1 行目に今の head を名指し、F の最新の「承認します」（1 行目）が編集されておらず、**3 つの本文の全てに、head の
+    その文のファイルの SHA-256 の全桁（64 字）が在る**か。読むだけ。省いた SHA-256（頭の 8 字など）は数えない。"""
+    ok, lines = True, []
+    file_sha = (file_sha or "").lower()
+    if not re.fullmatch(r"[0-9a-f]{64}", file_sha):
+        return False, ["文のファイルの SHA-256 が読めない"]
+    for who, prefix in REVIEWERS.items():
+        good, why = verdict(comments, prefix, head)
+        mine = [c for c in comments if (c.get("body") or "").lstrip().startswith(prefix)
+                and c.get("author_association") in TRUSTED and word(c.get("body") or "") is not None]
+        last = max(mine, key=lambda c: c.get("created_at", "")) if mine else None
+        shas = SHA256.findall((last or {}).get("body") or "")
+        has = file_sha in shas
+        ok = ok and good and has
+        lines.append(f"{who}：{why}。SHA-256 の全桁：" + ("一致" if has else ("違う値だけ" if shas else "無い")))
+    who, prefix, word_ = APPROVER
+    mine = [c for c in comments if (c.get("body") or "").lstrip().startswith(prefix)
+            and c.get("author_association") in TRUSTED and word_ in first_line(c.get("body") or "")]
+    if not mine:
+        return False, lines + [f"{who}：1 行目に「{word_}」の在るコメントが無い"]
+    last = max(mine, key=lambda c: c.get("created_at", ""))
+    shas = SHA256.findall(last.get("body") or "")
+    names_head = any(head.lower().startswith(n) for n in HEX.findall((last.get("body") or "").lower()) if len(n) >= 7)
+    good = not edited(last) and file_sha in shas
+    ok = ok and good
+    lines.append(f"{who}：最新の承認" + ("が編集されている（数えない）" if edited(last) else "") + "。SHA-256 の全桁：" +
+                 ("一致" if file_sha in shas else ("違う値だけ" if shas else "無い")) + "。head：" +
+                 ("名指す" if names_head else "名指さない"))
+    lines.append(f"文のファイル（head {head[:7]}）の SHA-256：{file_sha}")
+    return ok, lines
+
+
 def rule_for(path: str) -> str:
     for prefix, need in PATH_RULES:
         if path == prefix or path.startswith(prefix):
