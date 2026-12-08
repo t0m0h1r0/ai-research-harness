@@ -247,7 +247,7 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
         r_ = (role or "").upper()
         hits = sorted(c.get("created_at", "") for c in cs if (c.get("body") or "").lstrip().startswith("【F")
                       and re.search(r"割り当て|割り振", first_line(c.get("body") or ""))
-                      and re.search(rf"(?<![A-Za-z]){r_}(?![A-Za-z])", first_line(c.get("body") or "")))
+                      and re.search(rf"(?<![A-Za-z0-9]){r_}(?![A-Za-z0-9])", first_line(c.get("body") or "")))   # G2・D1 は名指しでない
         return done(f"F の割り当て（1 行目が {r_} を名指す）", hits[0]) if r_ and hits else (False, "割り当てがまだ")
     return False, "まだ"
 
