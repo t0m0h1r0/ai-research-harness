@@ -479,6 +479,7 @@ class WaitsTests(unittest.TestCase):
         #       t2→t4・t3→t4 は clear の 3 件目に t2・t3 が無いので測れない：未計測 3 ＋ 開いている 1
         self.assertIn("| f | 4 | 3.0 | 1・0.4・未計測 2 | 0・―・未計測 3 | 0・―・未計測 3 | 1.0 時間 | 1・2・1 |", out)
         self.assertIn("- 窓の中の全ての待ち 4 件：clear で終わった 1・上書きで終わった 2", out)
+        self.assertIn("・今も開いている 1。", out)                                  # 合計の行の開いている
         self.assertIn("測れた割合：t1→t2 1/4（25%）・t2→t4 0/4（0%）・t3→t4 0/4（0%）", out)
         self.assertIn("Meter（meter.py --role）の「待ちの時間」は clear で終わった待ちだけ", out)
 
