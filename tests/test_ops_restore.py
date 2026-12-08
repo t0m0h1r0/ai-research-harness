@@ -29,6 +29,8 @@ class World:
                       "memory/a.md": b"a\n", "extra/session-e/keep/r.py": b"print(1)\n", "triggers.json": b"[]\n"}
         self.calls = []
         self.tool_head = "ab" * 20
+        self.tool_rev = "ab" * 20                                          # 承認済みの版（--tool-rev）
+        self.checkout_lands = None                                         # checkout の後の HEAD（None なら渡した版）
         self.hooks_path = {}
         self.template = {}
         self.write_snap()
@@ -74,6 +76,9 @@ class World:
             args = argv[5:]
             if args[0] == "-C" and args[2:] == ["rev-parse", "HEAD"]:
                 return subprocess.CompletedProcess(argv, 0, self.tool_head + "\n", "")
+            if args[0] == "-C" and args[2:5] == ["checkout", "-q", "--detach"]:      # 道具を承認の版に
+                self.tool_head = self.checkout_lands or args[5]
+                return subprocess.CompletedProcess(argv, 0, "", "")
             if args[0] == "clone":
                 dst = args[-1]
                 os.makedirs(dst)
@@ -97,9 +102,10 @@ class World:
                 return subprocess.CompletedProcess(argv, 0, "", "")
         return subprocess.CompletedProcess(argv, 0, "", "")                    # venv・pip
 
-    def main(self, *args):
+    def main(self, *args, rev=True):
         out = io.StringIO()
-        code = RS.main(["--work", self.work, "--home", self.home, "--opt", self.opt, *args], run=self.run, out=out)
+        extra = ["--tool-rev", self.tool_rev] if rev and "--check-gates" not in args and "--update" not in args else []
+        code = RS.main(["--work", self.work, "--home", self.home, "--opt", self.opt, *extra, *args], run=self.run, out=out)
         return code, out.getvalue()
 
     def close(self):
@@ -194,11 +200,58 @@ class RestoreTests(unittest.TestCase):
             self.assertEqual(f.read(), "# 前から在る門\n")                       # 上書きしない
 
     def test_unreadable_tool_head_writes_no_pin(self):
-        self.w.tool_head = "not-a-sha"
+        self.w.checkout_lands = "not-a-sha"
         code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv")
         self.assertEqual(code, 1)
-        self.assertIn("置いた道具の版を読めない", out)
+        self.assertIn("置いた道具の版が、承認の版 abababa でない", out)
         self.assertFalse(os.path.exists(os.path.join(self.w.opt, "arh-tool-local", "pin")))
+        self.assertFalse(os.path.exists(os.path.join(self.w.opt, "arh-hooks")))      # hook も置かない
+
+    # #1 B 7527953548 の R0 (a)：共有の道具を承認済みの版に固定する
+    def test_tool_is_pinned_to_the_approved_rev(self):
+        self.w.tool_rev = "cd" * 20
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv")
+        self.assertEqual(code, 0, out)
+        tool = os.path.join(self.w.opt, "arh-tool")
+        self.assertIn(["git", *RS._pv.GIT_AUTH, "-C", tool, "checkout", "-q", "--detach", "cd" * 20], self.w.calls)
+        with open(os.path.join(self.w.opt, "arh-tool-local", "pin")) as f:
+            self.assertEqual(f.read(), "cd" * 20 + "\n")
+        self.assertIn("pin（cdcdcdc）", out)
+
+    def test_without_an_approved_rev_nothing_is_placed(self):
+        for args in ((), ("--dry-run",)):
+            for bad in (None, "main", "ab" * 19, "AB" * 20):
+                with self.subTest(args=args, bad=bad):
+                    w = World()
+                    self.addCleanup(w.close)
+                    extra = () if bad is None else ("--tool-rev", bad)
+                    code, out = w.main("--from-archive", w.archive(), "--roles", "g", "--no-venv", *extra, *args, rev=False)
+                    self.assertEqual(code, 1, out)
+                    self.assertIn("共有の道具の版（--tool-rev：承認済みのリリースの 40 桁）が要る", out)
+                    self.assertFalse(os.path.exists(w.opt) and os.listdir(w.opt))
+                    self.assertFalse([c for c in w.calls if "clone" in c and RS.HARNESS in c])
+
+    def test_hooks_that_differ_from_the_tool_stop(self):
+        real = shutil.copyfile
+
+        def bad_copy(a, b, *k, **kw):
+            real(a, b, *k, **kw)
+            if b.endswith("no_wait.py"):
+                with open(b, "a") as f:
+                    f.write("# 違う版\n")
+        RS.shutil.copyfile = bad_copy
+        self.addCleanup(setattr, RS.shutil, "copyfile", real)
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv")
+        self.assertEqual(code, 1)
+        self.assertIn("1 つの版 abababa でそろわない", out)
+
+    def test_bootstrap_passes_its_rev_to_restore(self):
+        with open(os.path.join(HERE, "..", "tools", "ops", "bootstrap.sh"), encoding="utf-8") as f:
+            boot = f.read()
+        calls = [l for l in boot.splitlines() if "restore.py" in l and not l.lstrip().startswith("#")]
+        self.assertEqual(len(calls), 2)
+        for l in calls:
+            self.assertIn('--tool-rev "$REV"', l)
 
     def test_dry_run_lists_pin_and_gates(self):
         code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv", "--dry-run")
@@ -324,7 +377,7 @@ class RestoreTests(unittest.TestCase):
         os.makedirs(tdir)
         for dry in (True, False):
             with self.assertRaises(RS.Stop) as e:
-                RS.tools(self.w.run, self.w.opt, dry, self.w.work, self.w.home)
+                RS.tools(self.w.run, self.w.opt, dry, self.w.work, self.w.home, self.w.tool_rev)
             self.assertIn("git-template", str(e.exception))
         self.assertFalse(os.path.exists(os.path.join(self.w.opt, "arh-tool")))
         self.assertEqual(os.listdir(tdir), [])
@@ -368,7 +421,7 @@ class RestoreTests(unittest.TestCase):
         gc = os.path.join(self.w.home, ".gitconfig")
         self.w.template[gc] = "/elsewhere"
         with self.assertRaises(RS.Stop):
-            RS.tools(self.w.run, self.w.opt, False, self.w.work, self.w.home)
+            RS.tools(self.w.run, self.w.opt, False, self.w.work, self.w.home, self.w.tool_rev)
         self.assertEqual(self.w.template, {gc: "/elsewhere"})
         self.assertFalse(os.path.exists(os.path.join(self.w.opt, "arh-tool-local", "git-template")))
 
@@ -740,3 +793,14 @@ class UpdateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OldUserTextTests(unittest.TestCase):
+    def test_the_f4c9b3b_text_is_marked_unusable_without_a_paste_block(self):
+        """#1 B 7527953548 の R0 (c)：門と pin を置かない版の文は、頭で使えないと分かり、貼る塊が無い。"""
+        with open(os.path.join(HERE, "..", "docs", "v0.1-user-text.md"), encoding="utf-8") as f:
+            s = f.read()
+        self.assertTrue(s.startswith("> **使えない（貼らない）。"))
+        self.assertIn("`f4c9b3b`", s.split("\n", 1)[0])
+        self.assertNotIn("```", s)
+        self.assertNotIn("REV=", s)
