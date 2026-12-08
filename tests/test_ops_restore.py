@@ -30,6 +30,7 @@ class World:
         self.calls = []
         self.tool_head = "ab" * 20
         self.hooks_path = {}
+        self.template = {}
         self.write_snap()
 
     def write_snap(self, man_override=None):
@@ -59,6 +60,12 @@ class World:
         self.calls.append(list(argv))
         if argv[0] == "gh":
             return subprocess.CompletedProcess(argv, 0, json.dumps({"private": True, "visibility": "private"}), "")
+        if argv[:3] == ["git", "config", "--file"]:                                # init.templateDir（認証なし）
+            if argv[4] == "--get":
+                v = self.template.get(argv[3], "")
+                return subprocess.CompletedProcess(argv, 0 if v else 1, v + ("\n" if v else ""), "")
+            self.template[argv[3]] = argv[5]
+            return subprocess.CompletedProcess(argv, 0, "", "")
         if argv[0] == "git" and argv[1] == "-C" and argv[3:5] == ["config", "--get"]:   # 門の確かめ（認証なし）
             hp = self.hooks_path.get(argv[2], "")
             return subprocess.CompletedProcess(argv, 0 if hp else 1, hp + ("\n" if hp else ""), "")
@@ -286,6 +293,43 @@ class RestoreTests(unittest.TestCase):
         with open(os.path.join(self.w.opt, "arh-tool-local", "pin")) as f:
             self.assertEqual(f.read(), "前から在る\n")
 
+    def test_template_dir_puts_the_gate_into_later_clones(self):
+        """#1 B 7523989988：後から作るクローンにも門が入るように、git のひな形の場所と init.templateDir を置く。"""
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv")
+        self.assertEqual(code, 0, out)
+        tdir = os.path.join(self.w.opt, "arh-tool-local", "git-template")
+        self.assertEqual(self.w.template, {os.path.join(self.w.home, ".gitconfig"): tdir})
+        g = os.path.join(tdir, "hooks", "pre-push")
+        with open(g, encoding="utf-8") as f:
+            self.assertEqual(f.read(), RS.gate_text(GATE, self.w.opt))
+        self.assertEqual(os.stat(g).st_mode & 0o777, 0o755)
+
+    def test_existing_template_dir_stops(self):
+        self.w.template[os.path.join(self.w.home, ".gitconfig")] = "/elsewhere"
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv")
+        self.assertEqual(code, 1)
+        self.assertIn("init.templateDir が既に在る", out)
+        self.assertEqual(self.w.template, {os.path.join(self.w.home, ".gitconfig"): "/elsewhere"})
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv", "--dry-run")
+        self.assertEqual(code, 1)
+
+    def test_identical_gate_from_the_template_is_kept(self):
+        """init.templateDir で、クローンの時に既に同じ門が入っていれば、そのまま受ける（違う中身なら止まる）。"""
+        real = self.w.run
+
+        def run(argv, **kw):
+            p = real(argv, **kw)
+            if argv[0] == "git" and "clone" in argv and "session-g" in argv[-1]:
+                h = os.path.join(argv[-1], ".git", "hooks", "pre-push")
+                with open(h, "w", encoding="utf-8") as f:
+                    f.write(RS.gate_text(GATE, self.w.opt))
+                os.chmod(h, 0o755)
+            return p
+        self.w.run = run
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv")
+        self.assertEqual(code, 0, out)
+        self.assertIn("門は既に在る（ひな形と同じ。init.templateDir から）", out)
+
     def test_restore_from_repo_takes_the_latest_snapshot(self):
         code, out = self.w.main("--roles", "a", "--no-venv")
         self.assertEqual(code, 0, out)
@@ -297,7 +341,8 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("DRY-RUN", out)
         self.assertFalse(os.path.exists(self.w.work) or os.path.exists(self.w.opt))
-        self.assertFalse(any(c[0] == "git" for c in self.w.calls))
+        self.assertFalse([c for c in self.w.calls if c[0] == "git" and c[4:6] != ["--get", "init.templateDir"]])  # 読むだけ
+        self.assertEqual(self.w.template, {})
 
     def test_manifest_mismatch_stops_before_placing(self):
         self.w.write_snap(lambda m: m["files"][0].update(sha256="0" * 64))

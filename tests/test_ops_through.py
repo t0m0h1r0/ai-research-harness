@@ -80,7 +80,7 @@ class World(unittest.TestCase):
         self.assertEqual(argv[:2], [sys.executable, "-I"])
         name, args = os.path.basename(argv[2]), argv[3:]
         self.tools.append((name, args))
-        if name == "restore.py":
+        if name == "restore.py" and "--update" in args:
             self.restore_saw.append(dict(self.mark))                         # 差を戻した時の印（相手が手放した後か）
         if name in self.fail_tool:
             return subprocess.CompletedProcess(argv, self.fail_tool.pop(name), "止まった\n", "")
@@ -361,6 +361,16 @@ class BackupTests(World):
     def research_gives(self):
         self.mark = dict(self.mark, released={"at": "w", "snapshot": MINE, "note": ""})
 
+    def test_backup_stops_before_trust_without_gates(self):
+        """#1 B 7523989988：環境の移しの先で、門の無いクローンか pin の不一致が在れば、信頼の問い・役割の起動の前に止まる。"""
+        self.fail_tool["restore.py"] = 1
+        code, out = self.main("backup")
+        self.assertEqual(code, 1)
+        self.assertIn("restore.py", out)
+        self.assertEqual(self.opened, [])
+        self.assertFalse([a for n, a in self.tools if n == "role.py"])
+        self.assertEqual([(n, a[a.index("--work") + 2:]) for n, a in self.tools if n == "restore.py"], [("restore.py", ["--check-gates"])])
+
     def test_whole_backup_side(self):
         self.on_wait = [self.research_gives, lambda: self.comments.append(TH.DONE)]
         code, out = self.main("backup")
@@ -369,12 +379,13 @@ class BackupTests(World):
         self.assertEqual(len(self.asked), 7)
         seq = [(n, a[a.index("--work") + 2:] if "--work" in a else a) for n, a in self.tools]
         self.assertEqual(seq[0], ("switch.py", ["check"]))
-        self.assertEqual(seq[1], ("restore.py", ["--dry-run"]))
-        self.assertEqual(self.tools[1][1][:3], ["--update", "--snapshot", MINE])
+        self.assertEqual(seq[1], ("restore.py", ["--check-gates"]))                # 門と pin の読み（#1 B 7523989988）
+        self.assertEqual(seq[2], ("restore.py", ["--dry-run"]))
+        self.assertEqual(self.tools[2][1][:3], ["--update", "--snapshot", MINE])
         self.assertTrue(self.restore_saw and all("released" in m and m["env"] == ME for m in self.restore_saw))
-        self.assertNotIn("--expect-base", self.tools[1][1])
-        self.assertEqual(seq[2], ("restore.py", []))
-        self.assertEqual(seq[3], ("envmark.py", ["claim", "--from", ME, "--old-stopped", "--note", "v0.5 の通し"]))
+        self.assertNotIn("--expect-base", self.tools[2][1])
+        self.assertEqual(seq[3], ("restore.py", []))
+        self.assertEqual(seq[4], ("envmark.py", ["claim", "--from", ME, "--old-stopped", "--note", "v0.5 の通し"]))
         self.assertEqual([a[a.index("start") + 1] for n, a in self.tools if n == "role.py"], list("abcdefg"))
         self.assertEqual(seq[-2], ("preserve.py", []))
         self.assertEqual(seq[-1], ("envmark.py", ["release", "--snapshot", THEIRS]))

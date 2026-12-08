@@ -17,8 +17,11 @@
   種類の 3 つ）。空の一覧は置かない（C 7456314884 の重要 1：空の一覧は投稿の前の確かめを素通りさせる）。
   固定の版の印 <opt>/arh-tool-local/pin に、置いた道具の版（HEAD の 40 桁）を書く。作ったクローンの全てに、push の前の門
   （道具の中の arh/hooks/pre-push。--opt が /opt でない時は、門の既定の場所の 2 行だけを --opt に替える）を 0755 で置く。
-  core.hooksPath が設定されたクローン・既に門が在るクローンは止まる（門が使われない・上書きしない）。#1 G 7523594078：
+  core.hooksPath が設定されたクローン・中身の違う門が在るクローンは止まる（門が使われない・上書きしない）。#1 G 7523594078：
   前の版は pin も門も置かず、戻した環境では漏えいの検査の門が無いまま push が通った。
+  後から役割が作るクローンにも門が入るように、git のひな形の場所 <opt>/arh-tool-local/git-template（hooks/pre-push＝門）を作り、
+  <ホーム>/.gitconfig の init.templateDir に書く（既に別の init.templateDir が在れば止まる。#1 B 7523989988：新しいクローンでも
+  門が置かれる事）。
 作る物：役割ごとの作業の場所 <作業>/session-<役割>/ に研究のリポジトリ（c・e・f・g は基盤のリポジトリも）、共通の研究の
   クローン <作業>/basilisk-cupy と、その venv（requirements/cpu.lock。GPU は v0.1 の外）。
 守り：既に在る物は上書きしない（在れば止まる）。書庫のファイルの中の絶対パス・`..`・リンク・通常でない物は拒む。
@@ -243,11 +246,15 @@ def tools(run, opt: str, dry: bool, work: str = "", home: str = "") -> list[str]
     hooks = os.path.join(opt, "arh-hooks")
     local = os.path.join(opt, "arh-tool-local", "leak-local.toml")
     pin = os.path.join(opt, "arh-tool-local", "pin")
-    for p in (tool, hooks, local, pin):
+    tdir = os.path.join(opt, "arh-tool-local", "git-template")
+    gitconfig = os.path.join(home or os.path.expanduser("~"), ".gitconfig")
+    for p in (tool, hooks, local, pin, tdir):
         if os.path.lexists(p):
             raise Stop(f"道具の置き場が既に在る（{p}）。上書きしない")
     if dry:
-        return [f"取る：{tool}", f"置く：{hooks}", f"置く：{local}", f"置く：{pin}"]
+        if template_dir(run, gitconfig):
+            raise Stop(f"init.templateDir が既に在る（{gitconfig}）。上書きしない")
+        return [f"取る：{tool}", f"置く：{hooks}", f"置く：{local}", f"置く：{pin}", f"置く：{tdir}（init.templateDir）"]
     git(run, "clone", "-q", HARNESS, tool)
     os.makedirs(hooks)
     for h in HOOKS:
@@ -263,8 +270,22 @@ def tools(run, opt: str, dry: bool, work: str = "", home: str = "") -> list[str]
     with open(pin, "x", encoding="utf-8") as f:
         f.write(head + "\n")
     os.chmod(pin, 0o644)
-    done += [f"取った：{tool}", f"置いた：{hooks}", f"置いた：{local}", f"置いた：{pin}（{head[:7]}）"]
+    if template_dir(run, gitconfig):
+        raise Stop(f"init.templateDir が既に在る（{gitconfig}）。上書きしない")
+    os.makedirs(os.path.join(tdir, "hooks"))
+    g = os.path.join(tdir, "hooks", "pre-push")
+    with open(g, "x", encoding="utf-8") as f:
+        f.write(gate_text(os.path.join(tool, "arh", "hooks", "pre-push"), opt))
+    os.chmod(g, 0o755)
+    run_ok(run, ["git", "config", "--file", gitconfig, "init.templateDir", tdir], "init.templateDir を書く")
+    done += [f"取った：{tool}", f"置いた：{hooks}", f"置いた：{local}", f"置いた：{pin}（{head[:7]}）",
+             f"置いた：{tdir}（{gitconfig} の init.templateDir：後から作るクローンにも門が入る）"]
     return done
+
+
+def template_dir(run, gitconfig: str) -> str:
+    p = run(["git", "config", "--file", gitconfig, "--get", "init.templateDir"], capture_output=True, text=True, timeout=60)
+    return (p.stdout or "").strip() if p.returncode == 0 else ""
 
 
 GATE_DEFAULTS = ('ARH_TOOL="${ARH_TOOL:-/opt/arh-tool}"', 'ARH_TOOL_LOCAL="${ARH_TOOL_LOCAL:-/opt/arh-tool-local}"')
@@ -291,7 +312,12 @@ def gates(run, opt: str, clones: list[str]) -> list[str]:
             raise Stop(f"core.hooksPath が設定されている（{c}）：門が使われない")
         h = os.path.join(c, ".git", "hooks", "pre-push")
         if os.path.lexists(h):
-            raise Stop(f"門が既に在る（{h}）。上書きしない")
+            with open(h, encoding="utf-8", errors="replace") as f:
+                same = not os.path.islink(h) and f.read() == text
+            if same and os.stat(h).st_mode & 0o111:
+                done.append(f"門は既に在る（ひな形と同じ。init.templateDir から）：{h}")
+                continue
+            raise Stop(f"中身の違う門が既に在る（{h}）。上書きしない")
         os.makedirs(os.path.dirname(h), exist_ok=True)
         with open(h, "x", encoding="utf-8") as f:
             f.write(text)
