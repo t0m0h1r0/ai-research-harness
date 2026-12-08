@@ -401,7 +401,8 @@ class PreserveTests(unittest.TestCase):
         self.assertEqual(self._at(0, "--triggers", tf)[0], 0)
         code, out = self._at(60)                                                         # 渡さない：引き継いで同じ中身
         self.assertEqual(code, 0, out)
-        self.assertIn("定期の起動 1（前の写し 20261206T090000Z から引き継いだ）", out)
+        self.assertIn("定期の起動 1（前の写し 20261206T090000Z から引き継いだ：", out)
+        self.assertIn("時間前の一覧。定期の起動を替えた後は --triggers で新しい一覧を渡す）", out)      # R4 (b)
         self.assertIn("PRESERVE SAME", out)
         Box.w(os.path.join(self.b.work, "CLAUDE.md"), "# 変えた\n")
         code, out = self._at(120)
@@ -488,7 +489,8 @@ class PreserveTests(unittest.TestCase):
         code, out = self._at(180)                                                         # 最新が壊れた：二（一ではない）
         self.assertEqual(code, 0, out)
         self.assertIn("最新の写し snapshots/20261206T090200Z が MANIFEST と合わない", out)
-        self.assertIn("前の写し 20261206T090100Z から引き継いだ。最新の写しは壊れていたので、無傷な一番新しい写しから", out)
+        self.assertIn("前の写し 20261206T090100Z から引き継いだ：", out)
+        self.assertIn("を渡す。最新の写しは壊れていたので、無傷な一番新しい写しから", out)
         man = json.loads(self._remote_text("snapshots/20261206T090300Z/MANIFEST.json"))
         self.assertEqual(man["triggers_from"], "20261206T090100Z")
         self.assertIn("二の一覧", self._remote_text("snapshots/20261206T090300Z/triggers.json"))
@@ -654,3 +656,55 @@ class PreserveTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PreserveGapsTests(unittest.TestCase):
+    """#1 B 7527953548 の R4：(b) list_triggers の結果をそのまま渡せる（識別を捨てる）・(c) push していない変更を知らせる。"""
+    def setUp(self):
+        self.b = Box()
+        self.addCleanup(self.b.close)
+
+    def test_list_triggers_output_is_trimmed_to_names_times_and_prompts(self):
+        raw = {"triggers": [{"id": "trig_" + "x" * 10, "name": "F の巡回", "cron_expression": "17 */2 * * *",
+                             "enabled": True, "persistent_session_id": "s" * 12, "prompt": "キューを読む",
+                             "last_run": {"status": "SUCCEEDED", "session_id": "s" * 12}, "next_run_at": "2026-12-09T00:17:00Z"}],
+               "next_cursor": None}
+        got = json.loads(PV.normalize_triggers(json.dumps(raw).encode()))
+        self.assertEqual(got["triggers"], [{"name": "F の巡回", "cron_expression": "17 */2 * * *", "enabled": True,
+                                            "prompt": "キューを読む"}])
+        self.assertNotIn("trig_", json.dumps(got))
+        self.assertNotIn("s" * 12, json.dumps(got))
+        old = json.dumps({"note": "前からの形", "triggers": [{"name": "F", "cron_utc": "17 */2 * * *"}]}).encode()
+        self.assertEqual(PV.normalize_triggers(old), old)                     # 前からの形はそのまま
+        self.assertEqual(PV.normalize_triggers(b"{broken"), b"{broken")       # 読めない物は、そのまま門へ
+        tf = os.path.join(self.b.root, "triggers.json")
+        Box.w(tf, json.dumps(raw))
+        code, out = self.b.main("--triggers", tf)
+        self.assertEqual(code, 0, out)
+        p = subprocess.run(["git", "--git-dir", self.b.bare, "show", "main:snapshots/20261206T090000Z/triggers.json"],
+                           capture_output=True, text=True, env=GIT_ENV, check=True)
+        self.assertNotIn("trig_", p.stdout)                                    # 置き先にも識別は入らない
+
+    def test_unpushed_changes_are_reported_not_copied(self):
+        repo = os.path.join(self.b.work, "session-c", "basilisk-cupy")
+        origin = os.path.join(self.b.root, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True, env=GIT_ENV)
+        subprocess.run(["git", "clone", "-q", origin, repo], check=True, env=GIT_ENV, capture_output=True)
+        g = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t-at-example", "-c", "commit.gpgsign=false"]
+        Box.w(os.path.join(repo, "a.txt"), "a\n")
+        subprocess.run(g + ["add", "-A"], check=True, env=GIT_ENV)
+        subprocess.run(g + ["commit", "-qm", "a"], check=True, env=GIT_ENV)
+        subprocess.run(["git", "-C", repo, "push", "-q", "origin", "main"], check=True, env=GIT_ENV)
+        for n in ("b", "c"):                                                    # push していないコミット 2 つ
+            Box.w(os.path.join(repo, n + ".txt"), n + "\n")
+            subprocess.run(g + ["add", "-A"], check=True, env=GIT_ENV)
+            subprocess.run(g + ["commit", "-qm", n], check=True, env=GIT_ENV)
+        Box.w(os.path.join(repo, "d.txt"), "作業の木の変更\n")
+        clean = os.path.join(self.b.work, "session-g", "ai-research-harness")
+        subprocess.run(["git", "clone", "-q", origin, clean], check=True, env=GIT_ENV, capture_output=True)
+        code, out = self.b.main()
+        self.assertEqual(code, 0, out)
+        self.assertIn("== push していない変更（写さない。この環境を失うと失う分）：クローン 2 のうち 1", out)
+        self.assertIn("session-c/basilisk-cupy：コミット 2・作業の木の変更 1", out)
+        self.assertNotIn("session-g/ai-research-harness：", out)
+        self.assertNotIn(self.b.work, out.split("== push していない変更")[1].split("\n== ")[0])   # 絶対パスを出さない
