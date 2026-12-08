@@ -78,6 +78,8 @@ class ReleaseCheckTests(unittest.TestCase):
             "タグを動かした（承認と違う commit）": Fake(refs={"refs/tags/v0.6.0": C2}),
             "承認が 2 つで commit が違う": Fake(comments=[f_ok("v0.6.0", C1), f_ok("v0.6.0", C2, t="2026-12-10T14:00:00Z", cid=12)]),
             "別のタグの承認だけ": Fake(comments=[f_ok("v0.5.0", C1)]),
+            "古い承認が違う commit（新しい方は合う）": Fake(comments=[f_ok("v0.6.0", C2, t="2026-12-10T11:00:00Z", cid=10),
+                                                               f_ok("v0.6.0", C1)]),
         }
         for name, f in cases.items():
             with self.subTest(name):
