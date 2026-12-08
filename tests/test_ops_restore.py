@@ -249,6 +249,43 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(RS.main(["--work", w.work, "--opt", w.opt, "--check-gates"], run=run, out=out), 1)
         self.assertIn("一致しない・読めない", out.getvalue())
 
+    def test_check_gates_pin_mismatch_alone_is_reported(self):
+        """門が全てそろっていても、pin と道具の版が違えば 1（v9 の変異の穴）。そろえば 0。"""
+        w = self.w
+        tool = os.path.join(w.opt, "arh-tool")
+        os.makedirs(os.path.join(tool, "arh", "hooks"))
+        shutil.copyfile(GATE, os.path.join(tool, "arh", "hooks", "pre-push"))
+        os.makedirs(os.path.join(w.opt, "arh-tool-local"))
+        with open(os.path.join(w.opt, "arh-tool-local", "pin"), "w") as f:
+            f.write(w.tool_head + "\n")
+        hd = os.path.join(w.work, "session-g", "basilisk-cupy", ".git", "hooks")
+        os.makedirs(hd)
+        with open(os.path.join(hd, "pre-push"), "w") as f:
+            f.write(RS.gate_text(GATE, w.opt))
+        head = {"v": w.tool_head}
+
+        def run(argv, **kw):
+            if argv[:2] == ["git", "-C"] and argv[3:] == ["rev-parse", "HEAD"]:
+                return subprocess.CompletedProcess(argv, 0, head["v"] + "\n", "")
+            return w.run(argv, **kw)
+        out = io.StringIO()
+        self.assertEqual(RS.main(["--work", w.work, "--opt", w.opt, "--check-gates"], run=run, out=out), 0, out.getvalue())
+        head["v"] = "cd" * 20
+        out = io.StringIO()
+        self.assertEqual(RS.main(["--work", w.work, "--opt", w.opt, "--check-gates"], run=run, out=out), 1)
+        self.assertIn("一致しない・読めない", out.getvalue())
+
+    def test_existing_pin_alone_stops(self):
+        """pin だけが既に在っても、上書きせずに止まる（v10 の変異の穴）。"""
+        os.makedirs(os.path.join(self.w.opt, "arh-tool-local"))
+        with open(os.path.join(self.w.opt, "arh-tool-local", "pin"), "w") as f:
+            f.write("前から在る\n")
+        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv")
+        self.assertEqual(code, 1)
+        self.assertIn("道具の置き場が既に在る", out)
+        with open(os.path.join(self.w.opt, "arh-tool-local", "pin")) as f:
+            self.assertEqual(f.read(), "前から在る\n")
+
     def test_restore_from_repo_takes_the_latest_snapshot(self):
         code, out = self.w.main("--roles", "a", "--no-venv")
         self.assertEqual(code, 0, out)
