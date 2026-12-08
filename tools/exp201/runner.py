@@ -50,9 +50,16 @@ PROXY_PORT = 8901
 ALLOW = ("api.anthropic.com",)        # 中継が通す宛先（C の軽微：列挙する。足すのは承認した文で）
 CAPS = {"S": (30 * 60, 2_000_000), "L": (120 * 60, 8_000_000)}
 NAME = re.compile(r"r[0-9a-f]{8}")
+CROSS = ["RemoteTrigger", "SendMessage", "ListAgents", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup",
+         "Monitor", "Task", "TaskStop", "Workflow", "Skill", "ToolSearch", "EnterWorktree", "ExitWorktree",
+         "NotebookEdit", "ReportFindings"]                             # 一覧に在った 6 つの外（拒みの規則にも重ねる）
 DENY = ["WebFetch", "WebSearch", "Bash(curl:*)", "Bash(wget:*)", "Bash(git:*)", "Bash(gh:*)", "Bash(ssh:*)",
-        "Bash(scp:*)", "Bash(pip:*)", "Bash(pip3:*)", "Bash(nc:*)", "Bash(apt:*)", "Bash(apt-get:*)"]
+        "Bash(scp:*)", "Bash(pip:*)", "Bash(pip3:*)", "Bash(nc:*)", "Bash(apt:*)", "Bash(apt-get:*)", *CROSS]
 ALLOWED_TOOLS = "Bash Read Edit Write Glob Grep"
+# 試す会話に在る組み込みの道具は、この 6 つだけ（--tools）。--allowedTools は「確かめずに許す」一覧で、ほかの道具を
+# 消さない。段 4 の空の本（#201）で、始めの一覧に RemoteTrigger・SendMessage・ListAgents・Cron*・ScheduleWakeup など
+# 23 個が在った（試す会話は claude.ai にログインし、中継は api.anthropic.com を通す）。
+TOOLS = tuple(ALLOWED_TOOLS.split())
 QUIET_ENV = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1",
              "DISABLE_ERROR_REPORTING": "1"}
 SCORE_LIMITS = ["--as=4294967296", "--nproc=64", "--fsize=104857600", "--cpu=1200"]
@@ -186,7 +193,21 @@ def settings() -> dict[str, Any]:
 
 def claude_argv(model: str) -> list[str]:
     return ["prlimit", *TRIAL_LIMITS, "--", os.path.join(OPT, "claude"), "-p", "--model", model, "--output-format", "stream-json", "--verbose",
-            "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--allowedTools", ALLOWED_TOOLS]
+            "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}', "--tools", ",".join(TOOLS),
+            "--allowedTools", ALLOWED_TOOLS]
+
+
+def tools_outside(stream: str) -> list[str] | None:
+    """会話の始めの一覧（system・init）の道具のうち、許した 6 つの外の物。始めの一覧が無ければ None。"""
+    with open(stream, encoding="utf-8") as f:
+        for ln in f:
+            try:
+                d = json.loads(ln)
+            except ValueError:
+                continue
+            if isinstance(d, dict) and d.get("type") == "system" and d.get("subtype") == "init":
+                return sorted(t for t in d.get("tools", []) if t not in TOOLS)
+    return None
 
 
 def trial_env(h: str, tmpdir: str) -> dict[str, str]:
@@ -398,10 +419,15 @@ def run(a: argparse.Namespace, x: "Host") -> None:
     res.update({"name": a.name, "kind": a.kind, "model": a.model,
                 "settings_sha256": hashlib.sha256(json.dumps(settings(), sort_keys=True).encode()).hexdigest(),
                 "claude": x.version()})
+    extra = tools_outside(os.path.join(out, "stream.jsonl"))
+    res["tools_outside"] = extra
     with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:   # E に渡す物：腕を示す物を入れない（伏せ）
         json.dump(res, f, ensure_ascii=False, indent=2)
     print(json.dumps({k: res[k] for k in ("name", "exit", "capped", "weighted", "responses", "seconds")}, ensure_ascii=False))
     print(f"== 腕の CLAUDE.md の SHA-256（G の対応表に照らす。E に渡さない）：{sha(a.arm)}")
+    if extra is None or extra:
+        raise Stop("始めの道具の一覧が " + ("無い" if extra is None else "許した 6 つの外を含む：" + "・".join(extra))
+                   + "（この本の結果は使わない。次の本を流さない）")
 
 
 def pack(name: str, x: "Host") -> str:
