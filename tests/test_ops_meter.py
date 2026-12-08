@@ -124,8 +124,9 @@ class MeterTests(unittest.TestCase):
                       {"role": "g", "clear": "2026-12-07T10:30:00Z"},
                       {"role": "g", "kind": "user", "on": [], "since": "2026-12-07T11:00:00Z"}):
                 f.write(json.dumps(x) + "\n")
-        code, r, _ = self.main("--role", "g")
+        code, r, out = self.main("--role", "g")
         self.assertEqual(r["待ちの時間（時間）"], "0.5、今も開いている待ち 1.0 時間")
+        self.assertIn("clear の前に次の set で上書きされた待ちは入らない", out)                 # #1 E 7524568879 の Minor 2
         self.assertIn("a〜g", self.main("--role", "x")[2])
 
     def test_role_of_another_conversation_is_unmeasured(self):

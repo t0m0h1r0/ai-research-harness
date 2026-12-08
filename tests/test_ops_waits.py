@@ -461,6 +461,93 @@ class WaitsTests(unittest.TestCase):
         code, out = self.main("stats", at=T0 + dt.timedelta(hours=3))
         self.assertIn("| f | 2 | 2.0 |", out)                                 # C の #195 の軽微
 
+    # v0.4.1 の順 1（#1 E 7524568879 の Minor 1・2、F 7525085453）
+    def test_every_wait_lands_in_exactly_one_place(self):
+        """上書きで終わった待ちも、各区間の「測れた」か「未計測」に入る。測れた ＋ 未計測 ＋ 開いている ＝ 待ちの件数。"""
+        s = lambda h, m=0: (T0 + dt.timedelta(hours=h, minutes=m)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.log("f",
+                 {"role": "f", "kind": "merge", "on": ["x#1"], "since": s(0)},
+                 {"role": "f", "done_seen": s(0, 30), "done_seen_for": s(0), "done_at": s(0, 6)},
+                 {"role": "f", "kind": "user", "on": [], "since": s(1)},           # 上書き：t1→t2 は測れる、t4 は無い
+                 {"role": "f", "notified": s(1, 30)},
+                 {"role": "f", "kind": "user", "on": [], "since": s(2)},           # 上書き：何も測れない
+                 {"role": "f", "clear": s(3)},                                      # clear で終わった
+                 {"role": "f", "kind": "user", "on": [], "since": s(4)})           # 今も開いている
+        code, out = self.main("stats", at=T0 + dt.timedelta(hours=5))
+        self.assertEqual(code, 0)
+        # 4 件、待った時間の計 3.0（開いている待ちは入れない）：t1→t2 は 1 件目だけ測れる（0.4）・未計測 2（上書きの 2 件目・clear の 3 件目）＋ 開いている 1
+        #       t2→t4・t3→t4 は clear の 3 件目に t2・t3 が無いので測れない：未計測 3 ＋ 開いている 1
+        self.assertIn("| f | 4 | 3.0 | 1・0.4・未計測 2 | 0・―・未計測 3 | 0・―・未計測 3 | 1.0 時間 | 1・2・1 |", out)
+        self.assertIn("- 窓の中の全ての待ち 4 件：clear で終わった 1・上書きで終わった 2", out)
+        self.assertIn("測れた割合：t1→t2 1/4（25%）・t2→t4 0/4（0%）・t3→t4 0/4（0%）", out)
+        self.assertIn("Meter（meter.py --role）の「待ちの時間」は clear で終わった待ちだけ", out)
+
+    def test_overwritten_wait_never_borrows_the_next_set_as_t4(self):
+        s = lambda h: (T0 + dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.log("c",
+                 {"role": "c", "kind": "merge", "on": ["x#1"], "since": s(0)},
+                 {"role": "c", "done_seen": s(1), "done_seen_for": s(0), "done_at": s(0)},
+                 {"role": "c", "notified": s(1)},
+                 {"role": "c", "kind": "user", "on": [], "since": s(2)}, {"role": "c", "clear": s(3)})
+        code, out = self.main("stats", at=T0 + dt.timedelta(hours=4))
+        self.assertIn("| c | 2 | 3.0 | 1・1.0・未計測 1 | 0・―・未計測 2 | 0・―・未計測 2 | ― | 1・1・0 |", out)
+
+    def test_window_counts_only_waits_that_start_inside(self):
+        """窓の前に始まった待ちは、終わり方にも区間にも数えない（件数と同じ規則）。開いている待ちが窓の前なら、開いているの
+        時間は出すが、窓の中の件数には入れない。"""
+        s = lambda h: (T0 - dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.log("a", {"role": "a", "kind": "user", "on": [], "since": s(80)},
+                 {"role": "a", "kind": "user", "on": [], "since": s(10)}, {"role": "a", "clear": s(9)},
+                 {"role": "a", "kind": "user", "on": [], "since": s(100)})       # 時刻の順でない古い set：窓の外で開いたまま
+        code, out = self.main("stats", at=T0)
+        self.assertIn("| a | 1 | 1.0 | 0・―・未計測 1 | 0・―・未計測 1 | 0・―・未計測 1 | 100.0 時間 | 1・0・0 |", out)
+        self.assertIn("- 窓の中の全ての待ち 1 件：clear で終わった 1・上書きで終わった 0", out)
+
+    def test_every_row_adds_up_on_many_histories(self):
+        """多くの履歴で、各役割の行の 3 区間の全てで、測れた ＋ 未計測 ＋ 開いている（窓の中）＝ 待ちの件数。"""
+        import random
+        import re
+        rnd = random.Random(7)
+        for trial in range(40):
+            for r in "abcdefg":
+                p = os.path.join(self.work, ".arh-waits", f"{r}.log")
+                if os.path.exists(p):
+                    os.remove(p)
+            for r in "abcdefg":
+                t, last = 0, None
+                rows = []
+                for _ in range(rnd.randint(0, 12)):
+                    t += rnd.randint(1, 50)
+                    at = (T0 + dt.timedelta(minutes=t)).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    kind = rnd.choice(["set", "set", "clear", "seen", "notified"])
+                    if kind == "set":
+                        last = at
+                        rows.append({"role": r, "kind": "user", "on": [], "since": at})
+                    elif kind == "clear":
+                        rows.append({"role": r, "clear": at})
+                    elif kind == "seen" and last:
+                        rows.append({"role": r, "done_seen": at, "done_seen_for": last,
+                                     "done_at": rnd.choice([None, last])})
+                    elif kind == "notified":
+                        rows.append({"role": r, "notified": at})
+                if rows:
+                    self.log(r, *rows)
+            hours = rnd.choice([72, 3, 1])
+            code, out = self.main("stats", "--hours", str(hours), at=T0 + dt.timedelta(hours=11))
+            self.assertEqual(code, 0)
+            tot = 0
+            for line in out.splitlines():
+                m = re.match(r"\| ([a-g]) \| (\d+) \| [\d.]+ \| (.+) \| (.+) \| (.+) \| (.+) \| (\d+)・(\d+)・(\d+) \|$", line)
+                if not m:
+                    continue
+                n, opened = int(m.group(2)), int(m.group(9))
+                self.assertEqual(int(m.group(7)) + int(m.group(8)) + opened, n, (trial, line))
+                for c in m.group(3, 4, 5):
+                    got, miss = re.match(r"(\d+)・.*・未計測 (\d+)", c).groups()
+                    self.assertEqual(int(got) + int(miss) + opened, n, (trial, line))
+                tot += n
+            self.assertIn(f"- 窓の中の全ての待ち {tot} 件", out)
+
 
     # #195 の E の再判定：実際に済んだ時刻の読みの全ての種類と、行への集約
     def test_done_at_kinds_and_row_aggregation(self):
