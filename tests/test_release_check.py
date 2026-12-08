@@ -107,3 +107,13 @@ class ReleaseCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HttpCodeTests(unittest.TestCase):
+    def test_http_code_is_shown(self):
+        class Limited(Fake):
+            def get(self, path):
+                raise urllib.error.HTTPError(path, 403, "rate limit", {}, None)
+        code, out = run_main(Limited())
+        self.assertEqual(code, 1)
+        self.assertIn("読めない（HTTP 403：回数の上限の見込み。時間を置いて流し直す）", out)

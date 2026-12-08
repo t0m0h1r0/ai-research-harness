@@ -122,6 +122,10 @@ def main(argv: list[str] | None = None, get: Callable[[str], Any] = fetch, run: 
     except Stop as e:
         print(f"=== RELEASE STOP：{e} ===", file=out)
         return 1
+    except urllib.error.HTTPError as e:                         # 回数の上限（403・429）などを、番号で分かるように（E #245）
+        print(f"=== RELEASE STOP：読めない（HTTP {e.code}{'：回数の上限の見込み。時間を置いて流し直す' if e.code in (403, 429) else ''}） ===",
+              file=out)
+        return 1
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired) as e:
         print(f"=== RELEASE STOP：読めない（{type(e).__name__}） ===", file=out)
         return 1
