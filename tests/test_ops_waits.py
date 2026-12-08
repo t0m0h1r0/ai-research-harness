@@ -33,6 +33,7 @@ class WaitsTests(unittest.TestCase):
         self.queue = {"t0m0h1r0/basilisk-cupy": [], "t0m0h1r0/ai-research-harness": []}
         self.fail_gh = False
         self.raise_on = None
+        self.env = {}                                                           # 本物の会話の記録を読まない
 
     def run_(self, argv, **kw):
         self.assertEqual(argv[:2], ["gh", "api"])                             # 読むだけ
@@ -55,7 +56,7 @@ class WaitsTests(unittest.TestCase):
 
     def main(self, *args, at=T0):
         out = io.StringIO()
-        code = WT.main(["--work", self.work, *args], run=self.run_, out=out, now=lambda: at)
+        code = WT.main(["--work", self.work, *args], run=self.run_, out=out, now=lambda: at, env=self.env, home=self.work)
         return code, out.getvalue()
 
     def rows(self, at):
@@ -482,6 +483,72 @@ class WaitsTests(unittest.TestCase):
         self.assertIn("・今も開いている 1。", out)                                  # 合計の行の開いている
         self.assertIn("測れた割合：t1→t2 1/4（25%）・t2→t4 0/4（0%）・t3→t4 0/4（0%）", out)
         self.assertIn("Meter（meter.py --role）の「待ちの時間」は clear で終わった待ちだけ", out)
+
+    # v0.4.1 の順 2（自分の計測を set に添える）
+    def talk(self, sid, n, start_min=0, ctx=(5, 100, 1000, 50), compact=False):
+        """偽の会話の記録（応答 n 回）を、本物の置き場の形（<home>/.claude/projects/<名>/<識別>.jsonl）に書く。"""
+        d = os.path.join(self.work, ".claude", "projects", "-x-work")
+        os.makedirs(d, exist_ok=True)
+        rows = [{"type": "user", "timestamp": (T0 + dt.timedelta(minutes=start_min)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                 "message": {"role": "user", "content": "偽"}}]
+        if compact:
+            rows.append({"type": "user", "isCompactSummary": True, "timestamp": rows[0]["timestamp"],
+                         "message": {"role": "user", "content": "要約"}})
+        for i in range(n):
+            u = dict(zip(("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"), ctx))
+            rows.append({"type": "assistant", "timestamp": (T0 + dt.timedelta(minutes=start_min + i + 1)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"), "message": {"id": f"m{i}", "role": "assistant", "usage": u, "content": []}})
+        with open(os.path.join(d, sid + ".jsonl"), "w") as f:
+            for r in rows:
+                f.write(json.dumps(r) + "\n")
+
+    def test_set_adds_own_numbers_only(self):
+        sid = "-".join(["fake", "talk", "one"])
+        self.talk(sid, 4, compact=True)
+        self.env = {"CLAUDE_CODE_SESSION_ID": sid}
+        code, out = self.main("set", "g", "user")
+        self.assertEqual(code, 0)
+        self.assertIn("自分の計測：応答 4・1 回の応答あたりの文脈 1,055", out)      # (5 + 1000 + 50)
+        with open(os.path.join(self.work, ".arh-waits", "g.log")) as f:
+            raw = f.read()
+        rec = json.loads(raw.splitlines()[-1])
+        self.assertEqual(rec["self"], {"start": "2026-12-07T10:00:00Z", "responses": 4, "ctx_avg": 1055,
+                                       "cache_read": 4000, "output": 400, "compactions": 1})
+        self.assertNotIn(sid, raw)                                              # 会話の識別・場所は書かない
+        self.assertNotIn(".claude", raw)
+
+    def test_set_without_a_readable_talk_is_unmeasured(self):
+        for env in ({}, {"CLAUDE_CODE_SESSION_ID": "../x"}, {"CLAUDE_CODE_SESSION_ID": "missing"}):
+            with self.subTest(env=env):
+                self.env = env
+                code, out = self.main("set", "c", "user")
+                self.assertEqual(code, 0)                                       # 計測は待ちの記録を止めない
+                self.assertIn("自分の計測：未計測", out)
+                with open(os.path.join(self.work, ".arh-waits", "c.json")) as f:
+                    self.assertNotIn("self", json.load(f))
+        code, out = self.main("stats", at=T0 + dt.timedelta(hours=1))
+        self.assertIn("| c | 0 | 未計測 | 未計測 | 未計測 | 未計測 | 未計測 |", out)
+
+    def test_stats_lists_latest_and_growth_per_talk(self):
+        sid = "-".join(["fake", "talk", "two"])
+        self.env = {"CLAUDE_CODE_SESSION_ID": sid}
+        self.talk(sid, 2)
+        self.main("set", "e", "user", at=T0 + dt.timedelta(minutes=10))
+        self.main("clear", "e", at=T0 + dt.timedelta(minutes=20))
+        self.talk(sid, 6)                                                       # 同じ会話で応答が 4 回増えた
+        self.main("set", "e", "user", at=T0 + dt.timedelta(minutes=30))
+        self.talk(sid, 3, start_min=40)                                         # 会話が替わった（始めの時刻が違う）
+        self.main("set", "e", "user", at=T0 + dt.timedelta(minutes=50))
+        self.talk(sid, 5, start_min=40)
+        self.main("set", "e", "user", at=T0 + dt.timedelta(minutes=55))
+        code, out = self.main("stats", at=T0 + dt.timedelta(hours=1))
+        # 最後の 1 組：応答 5、文脈の平均 1,055、キャッシュの読み 5,000。増え：(6−2)+(5−3)=6 応答、(6000−2000)+(5000−3000)=6,000
+        self.assertIn("| e | 4 | 5 | 1,055 | 5,000 | 0 | 6・6,000 |", out)
+        self.assertIn("| a | 0 | 未計測 |", out)
+        code, out = self.main("stats", "--hours", "0.2", at=T0 + dt.timedelta(hours=1))   # 10:48 から：10:50・10:55 の 2 つ
+        self.assertIn("| e | 2 | 5 | 1,055 | 5,000 | 0 | 2・2,000 |", out)
+        code, out = self.main("stats", "--hours", "0.1", at=T0 + dt.timedelta(hours=1))   # 10:54 から：10:55 だけ
+        self.assertIn("| e | 1 | 5 | 1,055 | 5,000 | 0 | 0・0 |", out)
 
     def test_overwritten_wait_never_borrows_the_next_set_as_t4(self):
         s = lambda h: (T0 + dt.timedelta(hours=h)).strftime("%Y-%m-%dT%H:%M:%SZ")
