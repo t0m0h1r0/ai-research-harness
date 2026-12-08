@@ -310,8 +310,58 @@ class RestoreTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("init.templateDir が既に在る", out)
         self.assertEqual(self.w.template, {os.path.join(self.w.home, ".gitconfig"): "/elsewhere"})
-        code, out = self.w.main("--from-archive", self.w.archive(), "--roles", "g", "--no-venv", "--dry-run")
+        w2 = World()                                                              # dry-run だけ（道具の置き場がまだ無い所で）
+        self.addCleanup(w2.close)
+        w2.template[os.path.join(w2.home, ".gitconfig")] = "/elsewhere"
+        code, out = w2.main("--from-archive", w2.archive(), "--roles", "g", "--no-venv", "--dry-run")
         self.assertEqual(code, 1)
+        self.assertIn("init.templateDir が既に在る", out)                          # E 7524241143 の Minor：止まる段を見る
+        self.assertFalse(os.path.exists(os.path.join(w2.opt, "arh-tool")))
+
+    def test_an_existing_template_place_stops_before_anything(self):
+        """ひな形の場所が既に在れば、道具を取る前に Stop で止まる（E 7524241143 の Minor：FileExistsError でなく）。"""
+        tdir = os.path.join(self.w.opt, "arh-tool-local", "git-template")
+        os.makedirs(tdir)
+        for dry in (True, False):
+            with self.assertRaises(RS.Stop) as e:
+                RS.tools(self.w.run, self.w.opt, dry, self.w.work, self.w.home)
+            self.assertIn("git-template", str(e.exception))
+        self.assertFalse(os.path.exists(os.path.join(self.w.opt, "arh-tool")))
+        self.assertEqual(os.listdir(tdir), [])
+
+    def test_a_different_non_executable_or_linked_gate_stops(self):
+        """既に在る門は「ひな形と同じ中身・実行できる・リンクでない」時だけ受ける。条件を 1 つずつ外した門で止まり、
+        上書きしない（E 7524241143 の Major・C 7524217533 の軽微：各条件を単独で押さえる）。"""
+        same = RS.gate_text(GATE, self.w.opt)
+        cases = {"中身が違う（実行できる）": ("# 前から在る門\n", 0o755, False),
+                 "実行できない（中身は同じ）": (same, 0o644, False),
+                 "リンク（中身は同じ・実行できる）": (same, 0o755, True)}
+        for name, (text, mode, link) in cases.items():
+            with self.subTest(name):
+                w = World()
+                self.addCleanup(w.close)
+                real = w.run
+
+                def run(argv, _real=real, _body=text, _mode=mode, _link=link, _w=w, **kw):
+                    p = _real(argv, **kw)
+                    if argv[0] == "git" and "clone" in argv and argv[-1].endswith(os.path.join("session-g", "basilisk-cupy")):
+                        h = os.path.join(argv[-1], ".git", "hooks", "pre-push")
+                        target = os.path.join(_w.root, "linked-gate") if _link else h
+                        with open(target, "w", encoding="utf-8") as f:
+                            f.write(_body)
+                        os.chmod(target, _mode)
+                        if _link:
+                            os.symlink(target, h)
+                    return p
+                w.run = run
+                code, out = w.main("--from-archive", w.archive(), "--roles", "g", "--no-venv")
+                self.assertEqual(code, 1, out)
+                self.assertIn("中身の違う門が既に在る", out)
+                h = os.path.join(w.work, "session-g", "basilisk-cupy", ".git", "hooks", "pre-push")
+                self.assertEqual(os.path.islink(h), link)
+                with open(h, encoding="utf-8") as f:
+                    self.assertEqual(f.read(), text)                                 # 上書きしない
+                self.assertEqual(os.stat(h).st_mode & 0o777, mode)
 
     def test_tools_refuses_an_existing_template_dir_when_writing(self):
         """書く段も、別の init.templateDir が在れば止まる（dry-run の確かめと別に。変異 w2 の穴）。"""
