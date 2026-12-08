@@ -26,6 +26,11 @@ def asst(mid, i=0, o=0, cr=0, cc=0):
         "input_tokens": i, "output_tokens": o, "cache_read_input_tokens": cr, "cache_creation_input_tokens": cc}}}) + "\n"
 
 
+def init(tools=("Bash", "Read", "Edit", "Write", "Glob", "Grep")):
+    """会話の始めの一覧（stream-json の system・init）の行。"""
+    return json.dumps({"type": "system", "subtype": "init", "tools": list(tools), "mcp_servers": []}) + "\n"
+
+
 def first_json(out):
     return json.loads([ln for ln in out.splitlines() if ln.startswith("{")][0])
 
@@ -221,7 +226,7 @@ class RunnerTests(World):
         self.assertNotIn("GH_TOKEN", env)
 
     def test_whole_run_pack_clean(self):
-        self.lines = [asst("a", i=100, o=10), json.dumps({"type": "result"}) + "\n"]
+        self.lines = [init(), asst("a", i=100, o=10), json.dumps({"type": "result"}) + "\n"]
         code, out = self.main("run", "r0123abcd", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
                               "--model", "m", "--kind", "S")
         self.assertEqual(code, 0, out)
@@ -266,7 +271,7 @@ class RunnerTests(World):
         self.assertEqual(self.main("check")[0], 0)
 
     def test_keep_work_for_l_until_scoring(self):
-        self.lines = [asst("a", i=1)]
+        self.lines = [init(), asst("a", i=1)]
         self.main("run", "r00000006", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
                   "--model", "m", "--kind", "L")
         with open(os.path.join(self.home, "runs", "r00000006", "work", "sol.py"), "w") as f:
@@ -279,7 +284,7 @@ class RunnerTests(World):
         self.assertEqual(self.main("check")[0], 0)                               # 次の本は流せる
 
     def test_caps_stop_the_group_by_number(self):
-        self.lines = [asst(f"m{i}", o=500_000) for i in range(3)]               # 5 × 500,000 = 2,500,000 > 2,000,000
+        self.lines = [init()] + [asst(f"m{i}", o=500_000) for i in range(3)]               # 5 × 500,000 = 2,500,000 > 2,000,000
         code, out = self.main("run", "r00000001", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
                               "--model", "m", "--kind", "S")
         self.assertEqual(code, 0, out)
@@ -655,6 +660,18 @@ class RunnerTests(World):
         self.assertEqual(self.systemctl_verbs(), ["enable", "start"])
         self.assertEqual(self.unit, {"is-enabled": "enabled", "is-active": "active"})
 
+    def test_teardown_keeps_a_disabled_stopped_unit_as_it_was(self):
+        """#226 の C 軽微 1：元が「無効・止まっていた」記録なら、戻しで enable・start を流さない。"""
+        self.assertEqual(self.setup_with()[0], 0)
+        with open(os.path.join(self.base, "default-unit.state")) as f:
+            self.assertEqual(f.read(), "disabled inactive\n")
+        self.calls.clear()
+        code, out = self.main("teardown")
+        self.assertEqual(code, 0, out)
+        self.assertIn("元の disabled・inactive に戻した", out)
+        self.assertEqual(self.systemctl_verbs(), [])
+        self.assertEqual(self.unit, {"is-enabled": "disabled", "is-active": "inactive"})
+
     def test_setup_stops_if_the_default_proxy_stays_up(self):
         self.unit = {"is-enabled": "enabled", "is-active": "active"}
         self.unit_stuck = True
@@ -724,6 +741,56 @@ class RunnerTests(World):
             self.assertEqual(RN.main(["check"]), 1)
         self.assertEqual(seen, [""], out.getvalue())
 
+    def test_argv_limits_the_builtin_tools_to_six(self):
+        """#201 段 4：--allowedTools はほかの道具を消さない。--tools で 6 つだけにし、ほかの会話に届く道具は拒みにも重ねる。"""
+        argv = RN.claude_argv("claude-opus-5-5")
+        self.assertEqual(argv[argv.index("--tools") + 1], "Bash,Read,Edit,Write,Glob,Grep")
+        deny = RN.settings()["permissions"]["deny"]
+        for t in ("RemoteTrigger", "SendMessage", "ListAgents", "CronCreate", "ScheduleWakeup", "Task", "Workflow"):
+            self.assertIn(t, deny)
+        self.assertFalse(set(RN.TOOLS) & set(deny))
+
+    def run_with(self, lines):
+        self.lines = lines
+        return self.main("run", "r0000abcd", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
+                         "--model", "m", "--kind", "S")
+
+    def test_run_stops_when_tools_outside_the_six_appear(self):
+        """--tools が効かない時（版の替わりなど）は、結果に記録して止まる（次の本を流さない）。"""
+        code, out = self.run_with([init(("Bash", "Read", "RemoteTrigger", "mcp__x__y")), asst("a", i=1)])
+        self.assertEqual(code, 1)
+        self.assertIn("許した 6 つの外を含む：RemoteTrigger・mcp__x__y", out)
+        with open(os.path.join(self.base, "out", "r0000abcd", "result.json")) as f:
+            r = json.load(f)
+        self.assertEqual(r["tools_outside"], ["RemoteTrigger", "mcp__x__y"])
+        self.assertEqual(r["capped"], "tools")                                  # 始めの一覧で直ちに止めた
+        self.assertIn((FAKE_NUM, signal.SIGTERM), self.killed)
+        self.assertEqual(r["responses"], 0)                                     # 続く応答を読む前に止めた
+
+    def test_tool_list_of_the_wrong_shape_is_no_list(self):
+        """#227 の C の要修正：tools の欄なし・null・文字列は「一覧が無い」で止める（外は無いとして通さない）。"""
+        for i, d in enumerate(({}, {"tools": None}, {"tools": "Bash"}, {"tools": ["Bash", 3]})):
+            line = json.dumps({"type": "system", "subtype": "init", **d}) + "\n"
+            self.killed.clear()
+            self.lines = [line]
+            code, out = self.main("run", f"r0000ab{i:02x}", "--task", self.task, "--manifest", self.manifest,
+                                  "--arm", self.arm, "--model", "m", "--kind", "S")
+            self.assertEqual(code, 1, (d, out))
+            self.assertIn("始めの道具の一覧が 無い", out)
+            self.assertIn((FAKE_NUM, signal.SIGTERM), self.killed)
+            self.main("clean", f"r0000ab{i:02x}", "--sha", self.main("pack", f"r0000ab{i:02x}")[1].split("SHA-256 ")[1].strip())
+
+    def test_run_stops_without_the_initial_tool_list(self):
+        code, out = self.run_with([asst("a", i=1)])
+        self.assertEqual(code, 1)
+        self.assertIn("始めの道具の一覧が 無い", out)
+
+    def test_run_with_only_the_six_records_an_empty_list(self):
+        code, out = self.run_with([init(), asst("a", i=1)])
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.base, "out", "r0000abcd", "result.json")) as f:
+            self.assertEqual(json.load(f)["tools_outside"], [])
+
     def test_default_poll_is_one_second(self):
         """E 7496072667 の試験の穴 1：本番の既定の poll（上限を見る間隔）が 1 秒である事を、既定のままの呼びで守る。"""
         import inspect
@@ -760,7 +827,7 @@ class RunnerTests(World):
         def popen(argv, cwd, env, user, stderr):
             seen["stderr"] = stderr.name
             stderr.write("ログインが切れた\n")
-            self.ran = FakeProc([asst("a", i=1)])
+            self.ran = FakeProc([init(), asst("a", i=1)])
             return self.ran
         self.x.popen = popen
         code, out = self.main("run", "r0000000e", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
