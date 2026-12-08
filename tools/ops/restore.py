@@ -15,7 +15,9 @@
   <opt>/arh-hooks に、漏えいの検査のローカルの禁止の値の一覧を <opt>/arh-tool-local/leak-local.toml に。一覧の値は、写しから
   持ってこず、新しいホストの事実から作る（作業の場所・<opt>/arh-tool・<ホーム>/.claude の絶対パス：研究のホストの一覧と同じ
   種類の 3 つ）。空の一覧は置かない（C 7456314884 の重要 1：空の一覧は投稿の前の確かめを素通りさせる）。
-  固定の版の印 <opt>/arh-tool-local/pin に、置いた道具の版（HEAD の 40 桁）を書く。作ったクローンの全てに、push の前の門
+  共有の道具は --tool-rev（承認済みのリリースの 40 桁。立ち上げの REV と同じ）に固定して取り、hook・門のひな形もその版から置く
+  （#1 B 7527953548 の R0：前の版は main の先頭＝未承認の版を置いた）。そろわなければ止まる。
+  固定の版の印 <opt>/arh-tool-local/pin に、置いた道具の版（--tool-rev と同じ 40 桁）を書く。作ったクローンの全てに、push の前の門
   （道具の中の arh/hooks/pre-push。--opt が /opt でない時は、門の既定の場所の 2 行だけを --opt に替える）を 0755 で置く。
   core.hooksPath が設定されたクローン・中身の違う門が在るクローンは止まる（門が使われない・上書きしない）。#1 G 7523594078：
   前の版は pin も門も置かず、戻した環境では漏えいの検査の門が無いまま push が通った。
@@ -49,6 +51,7 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import hashlib
+import filecmp
 import json
 import os
 import re
@@ -240,7 +243,11 @@ def local_values(work: str, opt: str, home: str) -> list[str]:
     return vals
 
 
-def tools(run, opt: str, dry: bool, work: str = "", home: str = "") -> list[str]:
+def tools(run, opt: str, dry: bool, work: str = "", home: str = "", rev: str = "") -> list[str]:
+    """共有の道具・hook・pin・門のひな形を、**承認済みの版 rev（40 桁）に固定して**置く（#1 B 7527953548 の R0 (a)：
+    前の版は版を指さずに取り、その時の main の先頭＝未承認の版が置かれた）。道具・pin・門・hook が 1 つの版でそろわなければ止まる。"""
+    if not re.fullmatch(r"[0-9a-f]{40}", rev or ""):
+        raise Stop("共有の道具の版（--tool-rev：承認済みのリリースの 40 桁）が要る。main の先頭は取らない")
     done = []
     tool = os.path.join(opt, "arh-tool")
     hooks = os.path.join(opt, "arh-hooks")
@@ -254,8 +261,12 @@ def tools(run, opt: str, dry: bool, work: str = "", home: str = "") -> list[str]
     if dry:
         if template_dir(run, gitconfig):
             raise Stop(f"init.templateDir が既に在る（{gitconfig}）。上書きしない")
-        return [f"取る：{tool}", f"置く：{hooks}", f"置く：{local}", f"置く：{pin}", f"置く：{tdir}（init.templateDir）"]
+        return [f"取る：{tool}（版 {rev[:7]}）", f"置く：{hooks}", f"置く：{local}", f"置く：{pin}（{rev[:7]}）",
+                f"置く：{tdir}（init.templateDir）"]
     git(run, "clone", "-q", HARNESS, tool)
+    git(run, "-C", tool, "checkout", "-q", "--detach", rev)
+    if git(run, "-C", tool, "rev-parse", "HEAD").strip() != rev:
+        raise Stop(f"置いた道具の版が、承認の版 {rev[:7]} でない（hook・pin を置かない）")
     os.makedirs(hooks)
     for h in HOOKS:
         shutil.copyfile(os.path.join(tool, "tools", "ops", "hooks", h), os.path.join(hooks, h))
@@ -265,8 +276,8 @@ def tools(run, opt: str, dry: bool, work: str = "", home: str = "") -> list[str]
         f.write("# ローカルの禁止の値の一覧（v0.1 の復元で、このホストの事実から作った。必要なら足す）\nforbidden = [\n"
                 + "".join(f"  {json.dumps(v, ensure_ascii=False)},\n" for v in vals) + "]\n")
     head = git(run, "-C", tool, "rev-parse", "HEAD").strip()
-    if not re.fullmatch(r"[0-9a-f]{40}", head):
-        raise Stop("置いた道具の版を読めない（pin を書かない）")
+    if head != rev:
+        raise Stop("置いた道具の版を読めない・承認の版でない（pin を書かない）")
     with open(pin, "x", encoding="utf-8") as f:
         f.write(head + "\n")
     os.chmod(pin, 0o644)
@@ -278,6 +289,14 @@ def tools(run, opt: str, dry: bool, work: str = "", home: str = "") -> list[str]
         f.write(gate_text(os.path.join(tool, "arh", "hooks", "pre-push"), opt))
     os.chmod(g, 0o755)
     run_ok(run, ["git", "config", "--file", gitconfig, "init.templateDir", tdir], "init.templateDir を書く")
+    with open(pin, encoding="utf-8") as f:                            # そろいの確かめ：道具・pin・hook・門のひな形が同じ版
+        pinned = f.read().strip()
+    differ = [h for h in HOOKS if not filecmp.cmp(os.path.join(tool, "tools", "ops", "hooks", h), os.path.join(hooks, h),
+                                                  shallow=False)]
+    with open(g, encoding="utf-8") as f:
+        gate_ok = f.read() == gate_text(os.path.join(tool, "arh", "hooks", "pre-push"), opt)
+    if pinned != rev or git(run, "-C", tool, "rev-parse", "HEAD").strip() != rev or differ or not gate_ok:
+        raise Stop(f"道具・pin・hook・門のひな形が、1 つの版 {rev[:7]} でそろわない（置いた物は残る：中身を確かめてから退ける）")
     done += [f"取った：{tool}", f"置いた：{hooks}", f"置いた：{local}", f"置いた：{pin}（{head[:7]}）",
              f"置いた：{tdir}（{gitconfig} の init.templateDir：後から作るクローンにも門が入る）"]
     return done
@@ -410,6 +429,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     ap.add_argument("--snapshot")
     ap.add_argument("--expect-base")
     ap.add_argument("--check-gates", action="store_true")
+    ap.add_argument("--tool-rev", default="", help="共有の道具を固定する承認済みの版（40 桁）。立ち上げ（bootstrap.sh）の REV と同じ")
     a = ap.parse_args(argv)
     if a.check_gates:
         return check_gates(run, a.work, a.opt, out)
@@ -427,7 +447,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         if there:
             raise Stop(f"置く先に既に在る物がある（{len(there)} 件。例：{there[0]}）。上書きしない")
         print(f"== 写し：{os.path.basename(snap)}、戻す物 {len(pairs)}（MANIFEST と全て一致）", file=out)
-        notes = tools(run, a.opt, True, a.work, a.home) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, True,
+        notes = tools(run, a.opt, True, a.work, a.home, a.tool_rev) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, True,
                                                                      a.opt)
         if a.dry_run:
             for n in notes:
@@ -437,7 +457,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         place(pairs)
         placed = True
         print(f"== 戻した：{len(pairs)}（~/.claude の下は 0600・場所は 0700）", file=out)
-        for n in tools(run, a.opt, False, a.work, a.home) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, False,
+        for n in tools(run, a.opt, False, a.work, a.home, a.tool_rev) + workplaces(run, a.work, a.roles, not a.no_clone, not a.no_venv, False,
                                                                        a.opt):
             print("  " + n, file=out)
         print(f"== ローカルの禁止の値：このホストの事実から {len(local_values(a.work, a.opt, a.home))} 個（作業の場所・道具・"

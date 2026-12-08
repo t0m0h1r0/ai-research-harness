@@ -47,7 +47,7 @@ if [ "${ARH_REHEARSAL:-0}" != 1 ]; then
   gh auth status >/dev/null 2>&1 || stop "gh-login（ログインできていない）"
   echo "== 3 gh：ログイン済み"
 fi
-# 4：基盤の道具を REV で取る（restore.py をそこから流す。/opt の道具は restore.py が main で別に取る）
+# 4：基盤の道具を REV で取る（restore.py をそこから流す。/opt の共有の道具も、restore.py が同じ REV に固定して取る：#1 B 7527953548 の R0）
 T=$(mktemp -d /var/tmp/arh-bootstrap-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 git clone -q https://github.com/t0m0h1r0/ai-research-harness.git "$T/h" && git -C "$T/h" checkout -q "$REV" \
@@ -56,12 +56,12 @@ echo "== 4 基盤の道具：$(git -C "$T/h" rev-parse --short HEAD)"
 # 5：復元（写しを戻し、道具・hook・作業の場所・venv を作る。既に在る物は上書きしない）
 if [ "${ARH_REHEARSAL:-0}" = 1 ]; then
   mkdir -p "$WORK" "$RHOME" "$OPT"
-  python3 -I "$T/h/tools/ops/restore.py" --from-archive "$ARCHIVE" --work "$WORK" --home "$RHOME" --opt "$OPT" --roles "$ROLE" --no-venv \
+  python3 -I "$T/h/tools/ops/restore.py" --from-archive "$ARCHIVE" --work "$WORK" --home "$RHOME" --opt "$OPT" --tool-rev "$REV" --roles "$ROLE" --no-venv \
     || stop "restore"
   echo "=== BOOTSTRAP REHEARSAL END（$BASE。消す時：rm -rf $BASE） ==="
   exit 0
 fi
-python3 -I "$T/h/tools/ops/restore.py" --work "$WORK" --home "$RHOME" --opt "$OPT" || stop "restore"
+python3 -I "$T/h/tools/ops/restore.py" --work "$WORK" --home "$RHOME" --opt "$OPT" --tool-rev "$REV" || stop "restore"
 # 6：試しの役割の会話を、その作業の場所で開く（初めての起動で Claude のログインを求められる：端末で済ませる）
 echo "== 6 役割 $ROLE の会話を開く。ログインを済ませ、役割が GitHub から自分のキューを読み、未完了の仕事を 1 つ再開するのを見る"
 echo "== 最初に「このフォルダを信頼するか」を問われたら、矢印で「Yes, I trust this folder」を選んで Enter（既定は No：Enter だけだと閉じる）"
