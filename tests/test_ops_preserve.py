@@ -402,8 +402,10 @@ class PreserveTests(unittest.TestCase):
         code, out = self._at(60)                                                         # 渡さない：引き継いで同じ中身
         self.assertEqual(code, 0, out)
         self.assertIn("定期の起動 1（前の写し 20261206T090000Z から引き継いだ：", out)
-        self.assertIn("時間前の一覧。定期の起動を替えた後は --triggers で新しい一覧を渡す）", out)      # R4 (b)
+        self.assertIn("引き継いだ：0 時間前の一覧。定期の起動を替えた後は --triggers で新しい一覧を渡す）", out)
         self.assertIn("PRESERVE SAME", out)
+        code, out = self._at(5 * 3600)                                                   # 5 時間の後も同じ中身：古さの数が出る
+        self.assertIn("引き継いだ：5 時間前の一覧。", out)                               # E 7528447165 の Minor 2
         Box.w(os.path.join(self.b.work, "CLAUDE.md"), "# 変えた\n")
         code, out = self._at(120)
         self.assertEqual(code, 0, out)
@@ -712,3 +714,43 @@ class PreserveGapsTests(unittest.TestCase):
         self.assertIn("session-c/basilisk-cupy：コミット 2・作業の木の変更 1", out)
         self.assertNotIn("session-g/ai-research-harness：", out)
         self.assertNotIn(self.b.work, out.split("== push していない変更")[1].split("\n== ")[0])   # 絶対パスを出さない
+
+    def test_reading_clones_never_writes_their_index(self):
+        """#240 E 7528447165 の Major：ほかの役割のクローンの .git/index を書き換えない（--no-optional-locks）。"""
+        repo = os.path.join(self.b.work, "session-c", "basilisk-cupy")
+        origin = os.path.join(self.b.root, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True, env=GIT_ENV)
+        subprocess.run(["git", "clone", "-q", origin, repo], check=True, env=GIT_ENV, capture_output=True)
+        g = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t-at-example", "-c", "commit.gpgsign=false"]
+        Box.w(os.path.join(repo, "a.txt"), "a\n")
+        subprocess.run(g + ["add", "-A"], check=True, env=GIT_ENV)
+        subprocess.run(g + ["commit", "-qm", "a"], check=True, env=GIT_ENV)
+        f = os.path.join(repo, "a.txt")
+        os.utime(f, (os.stat(f).st_atime, os.stat(f).st_mtime + 100))          # 中身は同じで時刻だけ替える：index の更新が要る形
+        idx = os.path.join(repo, ".git", "index")
+        before = (os.stat(idx).st_mtime_ns, open(idx, "rb").read())
+        code, out = self.b.main()
+        self.assertEqual(code, 0, out)
+        self.assertEqual((os.stat(idx).st_mtime_ns, open(idx, "rb").read()), before)
+        self.assertFalse(os.path.exists(idx + ".lock"))
+        calls = [c for c in self.b.calls if repo in c]
+        self.assertTrue(calls and all("--no-optional-locks" in c for c in calls), calls)
+
+    def test_detached_head_commits_and_unreadable_clones(self):
+        repo = os.path.join(self.b.work, "session-d", "basilisk-cupy")
+        origin = os.path.join(self.b.root, "origin.git")
+        subprocess.run(["git", "init", "-q", "--bare", "-b", "main", origin], check=True, env=GIT_ENV)
+        subprocess.run(["git", "clone", "-q", origin, repo], check=True, env=GIT_ENV, capture_output=True)
+        g = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t-at-example", "-c", "commit.gpgsign=false"]
+        Box.w(os.path.join(repo, "a.txt"), "a\n")
+        subprocess.run(g + ["add", "-A"], check=True, env=GIT_ENV)
+        subprocess.run(g + ["commit", "-qm", "a"], check=True, env=GIT_ENV)
+        subprocess.run(["git", "-C", repo, "push", "-q", "origin", "main"], check=True, env=GIT_ENV)
+        subprocess.run(["git", "-C", repo, "checkout", "-q", "--detach"], check=True, env=GIT_ENV)
+        subprocess.run(g + ["commit", "-q", "--allow-empty", "-m", "切り離した HEAD の上"], check=True, env=GIT_ENV)
+        broken = os.path.join(self.b.work, "session-f", "repo")                  # .git は在るが git が読めない
+        os.makedirs(os.path.join(broken, ".git"))
+        code, out = self.b.main()
+        self.assertEqual(code, 0, out)
+        self.assertIn("session-d/basilisk-cupy：コミット 1・作業の木の変更 0", out)   # #240 C 7528443029 の 1
+        self.assertIn("session-f/repo：コミット 読めない・作業の木の変更 読めない", out)  # 0 で埋めない（E の Minor 1）

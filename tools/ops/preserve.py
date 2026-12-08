@@ -366,8 +366,11 @@ def unpushed(run: Callable[..., Any], work: str) -> list[tuple[str, int | None, 
             continue
         n = d = None
         try:
-            n = int(git(run, "-C", c, "rev-list", "--count", "--branches", "--not", "--remotes").strip())
-            d = len([l for l in git(run, "-C", c, "status", "--porcelain").splitlines() if l.strip()])
+            # --no-optional-locks：ほかの役割のクローンの index を書き換えない・index.lock を取らない（#240 E 7528447165 の Major）。
+            # HEAD も数える：切り離した HEAD の上の、push していないコミット（#240 C 7528443029 の 1）
+            n = int(git(run, "--no-optional-locks", "-C", c, "rev-list", "--count", "HEAD", "--branches", "--not",
+                        "--remotes").strip())
+            d = len([l for l in git(run, "--no-optional-locks", "-C", c, "status", "--porcelain").splitlines() if l.strip()])
         except (Stop, ValueError):
             pass
         rows.append((os.path.relpath(c, work), n, d))
