@@ -250,6 +250,8 @@ class ApprovalsTests(unittest.TestCase):
             "F の承認が編集された": APPROVED[:2] + [f_ok(f"**承認します**：{FSHA}", edited_at="2026-12-02T12:00:00Z")],
             "F の書き手が持ち主でない": APPROVED[:2] + [f_ok(f"**承認します**：{FSHA}", assoc="NONE")],
             "C の OK が古い head": [c("C", f"6e7e234 判定：OK。{FSHA}", "2026-12-02T10:00:00Z")] + APPROVED[1:],
+            "F の 1 行目に承認の語が無い": APPROVED[:2] + [f_ok(f"問い：この文でよいか\n承認します、と書く前に聞く。{FSHA}")],
+            "SHA-256 がより長い 16 進の一部": [c("C", f"{HEAD[:7]} 判定：OK。`{FSHA}0`", "2026-12-02T10:00:00Z")] + APPROVED[1:],
         }
         for name, comments in cases.items():
             with self.subTest(name):
