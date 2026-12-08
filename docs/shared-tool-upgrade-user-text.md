@@ -1,3 +1,6 @@
+> **廃止。後継は #228 の文（`docs/shared-tool-redo-user-text.md`）。この文書の手順を使わない。**
+> この文は写しだけを替え、push の前の門が照らす固定の版の印（pin）を替えなかった。そのため、流した後に全ての役割の push が門で止まった（#1 F 7500981008、G の 6.1a #223 7501025067）。後継の文は、写しと pin を同じ 1 つの文で替え、替えた後に門の本体を流して確かめる。
+
 # 研究のホストの共有の道具の写しを、承認済みの版に上げる（ai-research-harness #1 の B 7499590483 の 4）
 
 **人の操作は 1 回です。時刻の条件はありません（いつ行ってもよい）。** 研究は止めません。
@@ -34,10 +37,8 @@
   - 待ちの記録：`waits.py check`。
 - 役割が漏えいの検査を流している最中に替わると、その 1 回が読めずに失敗しえます。失敗の向きは「止まる」なので、その役割が流し直します。
 
-## 今の研究のホストの root の端末に、次の文を 1 回貼る
-```
-W="$HOME/work"; A=/opt/arh-tool; S=d2c88bb14459cfea40bc677d269e532a1b13ab0c; if [ ! -e /var/tmp/arh-bootstrap.sh ] && [ ! -e /var/tmp/arh-role.py ] && [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -e "$W/CLAUDE.md" ] && [ ! -e /etc/arh-test-host ] && [ ! -e /etc/pve ] && ps -eo args | grep -qE '^([^ ]*/)?(claude|[0-9][0-9.]*) (rc|remote-control)( |$)' && [ "$(git -C "$A" remote get-url origin 2>/dev/null)" = https://github.com/t0m0h1r0/ai-research-harness.git ]; then if [ -n "$(git -C "$A" status --porcelain 2>/dev/null)" ]; then echo "=== 止めた：$A に手の変更が在る（何も替えていない） ==="; else P=$(git -C "$A" rev-parse HEAD); echo "== 今の版：$P（戻す時は git -C $A checkout -q $P）"; if git -C "$A" fetch -q origin "$S" && git -C "$A" checkout -q "$S" && [ "$(git -C "$A" rev-parse HEAD)" = "$S" ]; then echo "== 共有の道具を上げた：$A → $S"; printf '%s\n' "確かめの短い文" | python3 -I "$A/arh/leakcheck.py" --local /opt/arh-tool-local/leak-local.toml text /dev/stdin | grep -q '"findings": \[\]' && echo "== 漏えいの検査：当たり無し（動く）" || echo "=== 漏えいの検査が動かない（上の行を B に） ==="; python3 -I "$A/tools/ops/waits.py" --work "$W" check >/dev/null && echo "== 待ちの記録：読めた" || echo "=== 待ちの記録が読めない（上の行を B に） ==="; else echo "=== 止めた：版 $S に替えられない（上の行を B に） ==="; fi; fi; else echo "=== 止めた：このホストは今の研究のホストでない（何も変えていない） ==="; fi
-```
+## 貼る文（消した）
+貼る文の塊は、誤って流されない形にするため消した（#1 B 7518076002 の 7）。承認の時の本文は、git の履歴（`d2c88bb` の版のこの文書）に在る。
 
 ## してはならないこと
 - この文を、予備の LXC や試験用のホストで貼らない（最初の確かめで止まりますが、貼らないでください）。
