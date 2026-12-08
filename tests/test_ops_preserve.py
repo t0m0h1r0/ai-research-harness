@@ -702,9 +702,13 @@ class PreserveGapsTests(unittest.TestCase):
         Box.w(os.path.join(repo, "d.txt"), "作業の木の変更\n")
         clean = os.path.join(self.b.work, "session-g", "ai-research-harness")
         subprocess.run(["git", "clone", "-q", origin, clean], check=True, env=GIT_ENV, capture_output=True)
+        dirty = os.path.join(self.b.work, "session-e", "basilisk-cupy")              # 作業の木の変更だけ（コミットは push 済み）
+        subprocess.run(["git", "clone", "-q", origin, dirty], check=True, env=GIT_ENV, capture_output=True)
+        Box.w(os.path.join(dirty, "e.txt"), "e\n")
         code, out = self.b.main()
         self.assertEqual(code, 0, out)
-        self.assertIn("== push していない変更（写さない。この環境を失うと失う分）：クローン 2 のうち 1", out)
+        self.assertIn("== push していない変更（写さない。この環境を失うと失う分）：クローン 3 のうち 2", out)
+        self.assertIn("session-e/basilisk-cupy：コミット 0・作業の木の変更 1", out)
         self.assertIn("session-c/basilisk-cupy：コミット 2・作業の木の変更 1", out)
         self.assertNotIn("session-g/ai-research-harness：", out)
         self.assertNotIn(self.b.work, out.split("== push していない変更")[1].split("\n== ")[0])   # 絶対パスを出さない
