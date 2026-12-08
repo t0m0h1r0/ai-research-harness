@@ -128,6 +128,27 @@ class MeterTests(unittest.TestCase):
         self.assertEqual(r["待ちの時間（時間）"], "0.5、今も開いている待ち 1.0 時間")
         self.assertIn("a〜g", self.main("--role", "x")[2])
 
+    def test_role_of_another_conversation_is_unmeasured(self):
+        """#65 F 7504600566：--role c・e が、呼んだ会話（F）の記録を出した。--self が無ければ、会話の記録の行は未計測。"""
+        for role in ("c", "e"):
+            code, r, out = self.main("--role", role)
+            self.assertEqual(code, 0, out)
+            self.assertEqual(r["この会話の記録"], "未計測")
+            self.assertIn(f"役割 {role} の会話と見分けられない", out)
+            self.assertNotIn("応答の数（モデルを起こした回数）", r)
+            self.assertNotIn("道具の呼びの回数", r)
+            self.assertIn("待ちの時間（時間）", r)                                  # 待ちの記録は役割ごとに読める
+        code, r, out = self.main("--role", "g", "--self")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("この会話の記録", r)
+        self.assertIn("応答の数（モデルを起こした回数）", r)
+        self.assertIn("== 会話の記録の行は、この命令を呼んだ会話の物", out)
+        code, r, out = self.main()
+        self.assertIn("応答の数（モデルを起こした回数）", r)                          # --role なしは、この会話の記録
+        code, r, out = self.main("--self")
+        self.assertEqual(code, 1)
+        self.assertIn("--self は --role と一緒に", out)
+
     def test_window_counts_only_the_task(self):
         """B 7492107839 の 4：課題の始めと終わりの差（窓の中の物だけ。会話の全体の累積ではない）。"""
         code, r, out = self.main("--since", "2026-12-07T10:02:00Z", "--until", "2026-12-07T10:20:30Z")
