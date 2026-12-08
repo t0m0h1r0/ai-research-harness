@@ -73,6 +73,32 @@ class RehearsalV05Tests(unittest.TestCase):
         self.assertIn('state = "無い"', rs)
         self.assertIn('[(n[len("session-"):].upper(), os.path.join(work, n))', rs)   # 持ち主は session-c → C
 
+    @unittest.skipUnless(have(rev()), "REV が手元の履歴に無い（浅い取得）")
+    def test_s2_to_s4_run_and_the_manifest_shape_matches(self):
+        """本文の s2〜s4（偽の元の木・本物の preserve.py で偽の写し・MANIFEST の形の比べ）を、本文の行のまま一時の場所で流す
+        （#233 E 7525673384：前の版は s4 で必ず止まり、構文と語だけの試験では見つからなかった）。s0・s1・s5 以後は流さない。"""
+        import tempfile
+        import shutil
+        body = text()
+        part = body[body.index("# s2："):body.index("# s5：")]
+        for bad in ("/opt", "/etc", "bootstrap", "rm -rf", "restore.py"):
+            self.assertNotIn(bad, part)                                       # 偽の場所の中だけ
+        head = "\n".join(l for l in body.splitlines() if l.startswith(("REV=", "EXPECT=", "stop() {")))
+        tmp = tempfile.mkdtemp(prefix="arh-reh05-test-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        src = os.path.join(tmp, "src")
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "ARH_", "GH_"))}
+        env["HOME"] = tmp
+        subprocess.run(["git", "clone", "-q", "--no-checkout", ROOT, os.path.join(src, "h")], check=True, env=env)
+        subprocess.run(["git", "-C", os.path.join(src, "h"), "checkout", "-q", rev()], check=True, env=env)
+        p = subprocess.run(["bash", "-c", f'set -u\n{head}\nSRC={src}\n{part}'], capture_output=True, text=True, env=env,
+                           timeout=300)
+        out = p.stdout + p.stderr
+        self.assertEqual(p.returncode, 0, out[-2000:])
+        self.assertIn("== s4 MANIFEST の鍵と階層：本物と一致", out)
+        self.assertNotIn("ABORT", out)
+        self.assertEqual(len(os.listdir(os.path.join(src, "fakehome", "arh-preserve-archive"))), 2)
+
     def test_push_identity_is_built_at_run_time(self):
         self.assertIn('WHO="reh05"@"users.noreply.github.com"', text())
         self.assertNotIn("reh05@users", text())

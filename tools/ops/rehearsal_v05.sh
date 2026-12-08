@@ -56,9 +56,11 @@ subprocess.run(g + ["commit", "-qm", "seed"], check=True, env=env)
 subprocess.run(["git", "-C", seed, "push", "-q", bare, "main"], check=True, env=env)
 PY
 echo "== s2 偽の元の木（作業の紙を含む）と置き先の代わり：作った"
-# s3：本物の preserve.py（REV の物）で偽の写しを作る。gh は偽（非公開と答える）、置き先の URL は手元の bare に
+# s3：本物の preserve.py（REV の物）で偽の写しを 2 回作る。gh は偽（非公開と答える）、置き先の URL は手元の bare に。
+# 1 回目は定期の起動の写しを渡し、2 回目は渡さずに前の写しから引き継ぐ（本物の写しと同じ形：MANIFEST に triggers_from。
+# #233 E 7525673384）。2 回目の前に作業の紙に 1 行足す（中身が同じなら写しを作らないため）
 python3 -I - "$SRC" "$REV" <<'PY' || stop "s3-preserve"
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 src, rev = sys.argv[1:]
 sys.path.insert(0, os.path.join(src, "h", "tools", "ops"))
 import preserve as pv
@@ -70,13 +72,17 @@ def run(argv, **kw):
         return subprocess.CompletedProcess(argv, 0, json.dumps({"private": True, "visibility": "private"}), "")
     argv = [("file://" + bare) if a == f"https://github.com/{pv.DEST}.git" else a for a in argv]
     return subprocess.run(argv, **kw)
-code = pv.main(["--work", os.path.join(src, "fakehome", "work"), "--triggers", os.path.join(src, "triggers.json")],
-               run=run, home=os.path.join(src, "fakehome"), tmp_parent=src)
-sys.exit(code)
+work, home = os.path.join(src, "fakehome", "work"), os.path.join(src, "fakehome")
+if pv.main(["--work", work, "--triggers", os.path.join(src, "triggers.json")], run=run, home=home, tmp_parent=src) != 0:
+    sys.exit(1)
+with open(os.path.join(work, "session-g", "handover", "now.md"), "a", encoding="utf-8") as f:
+    f.write("2 回目の写しの前に足した行（偽）\n")
+time.sleep(1.1)                                                         # 写しの名は秒の時刻：1 回目と同じ名にしない
+sys.exit(pv.main(["--work", work], run=run, home=home, tmp_parent=src))
 PY
-ARC=$(ls "$SRC"/fakehome/arh-preserve-archive/*.tar.gz 2>/dev/null | head -1)
-[ -n "$ARC" ] || stop "s3-archive（書庫のファイルが無い）"
-echo "== s3 偽の写し：$(basename "$ARC")"
+[ "$(ls "$SRC"/fakehome/arh-preserve-archive/*.tar.gz 2>/dev/null | wc -l)" = 2 ] || stop "s3-archive（書庫のファイルが 2 つでない）"
+ARC=$(ls "$SRC"/fakehome/arh-preserve-archive/*.tar.gz | tail -1)
+echo "== s3 偽の写し：2 つ。使うのは後の物（定期の起動の写しを引き継いだ）：$(basename "$ARC")"
 # s4：偽の写しの MANIFEST の鍵と階層を、本物の写しの形と比べる
 python3 -I - "$ARC" "$EXPECT" <<'PY' || stop "s4-shape（本物の写しと MANIFEST の形が違う）"
 import json, sys, tarfile
