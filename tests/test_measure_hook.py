@@ -7,6 +7,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 BODY = os.path.join(ROOT, "tools", "ops", "measure_hook_v062.sh")
+SECS = 20                                          # この本文の REV の hook の TIMEOUT
 
 
 def text():
@@ -15,6 +16,11 @@ def text():
 
 
 class MeasureHookTests(unittest.TestCase):
+    def setUp(self):
+        global BODY, SECS
+        BODY, SECS = self.BODY, self.SECS
+
+    BODY, SECS = BODY, SECS
     def test_syntax(self):
         self.assertEqual(subprocess.run(["bash", "-n", BODY]).returncode, 0)
 
@@ -40,9 +46,23 @@ class MeasureHookTests(unittest.TestCase):
         if not hook:
             self.skipTest("REV が手元の履歴に無い")
         self.assertIn('"table", role]', hook)
-        self.assertIn("TIMEOUT = 20", hook)
+        self.assertIn(f"TIMEOUT = {SECS} ", hook)
         self.assertIn("確かめられなかった（{TIMEOUT} 秒で打ち切った）", hook)
-        self.assertIn("確かめられなかった（20 秒で打ち切った）", text())
+        self.assertIn(f"確かめられなかった（{SECS} 秒で打ち切った）", text())
+
+
+class MeasureHookV063Tests(MeasureHookTests):
+    """v0.6.3 の測り（v0.6.2 の本文の時間の値と REV・RUN だけを替えた物。#1 F の v0.6.3 の条件）。"""
+    BODY, SECS = os.path.join(ROOT, "tools", "ops", "measure_hook_v063.sh"), 7
+
+    def test_only_the_time_rev_and_run_differ_from_v062(self):
+        with open(os.path.join(ROOT, "tools", "ops", "measure_hook_v062.sh"), encoding="utf-8") as f:
+            old = f.read().splitlines()
+        new = text().splitlines()
+        self.assertEqual(len(old), len(new))
+        changed = [i + 1 for i, (a, b) in enumerate(zip(old, new)) if a != b]
+        self.assertEqual(changed, [2, 7, 10, 11, 54, 55])
+        self.assertIn("RUN=r2", new[10])
 
 
 if __name__ == "__main__":
