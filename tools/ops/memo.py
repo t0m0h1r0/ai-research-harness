@@ -18,6 +18,7 @@ import argparse
 import datetime as _dt
 import json
 import os
+import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -93,9 +94,20 @@ def check(work: str, role: str) -> tuple[list[tuple[str, str]], int]:
     rows.append(("待ち・判定・承認・マージの行の確かめ先（Issue・PR の番号）",
                  "全ての行に在る" if not noref else "無い行：" + "・".join(map(str, noref[:20])) +
                  "（その行に #番号 を書く。#1 B 7529187349）"))
+    # 紙だけに在る待ち（その 96 の 2 の (c)、#1 G 7529331561・F の決め）：「待ち」の語の在る行の #番号 が、その役割の
+    # 待ちの記録（waits.py の最初の待ちと足した待ち）の相手に 1 つも無ければ止める。紙には永続する情報と指しだけを置き、
+    # 動く待ちは waits.py の記録に置く（立ち上がりで機械が最新の状態を出す）。番号だけで照らす（#243 と repo#243 は同じ）。
+    import waits as _w                                           # 同じ場所の道具（waits が memo を読まないので、ここで読む）
+    recs = ([] if (_r := _w.read(work, role)) is None else [_r]) + _w.read_more(work, role)
+    known = {m for r_ in recs if not r_.get("broken") for t in r_.get("on", []) for m in re.findall(r"#(\d+)", t)}
+    paper = [i + 1 for i, ln in enumerate(lines) if not ln.startswith(("#", ">")) and "待ち" in ln and REF_RE.search(ln)
+             and not set(re.findall(r"#(\d+)", ln)) & known]
+    rows.append(("紙だけに在る待ち（待ちの記録に無い #番号 の「待ち」の行）",
+                 "無い" if not paper else "在る行：" + "・".join(map(str, paper[:20])) +
+                 "（waits.py set … --add で記録に置き、紙は指しだけに）"))
     hits = gate_bytes([("now.md", data)])
     rows.append(("認証の形の門", "当たらない" if not hits else "当たる：" + "；".join(hits)))
-    return rows, 1 if hits or noref else 0
+    return rows, 1 if hits or noref or paper else 0
 
 
 ENTRY = __import__("re").compile(r"^- \[[^\]]*\]\(([^)]+\.md)\)")
