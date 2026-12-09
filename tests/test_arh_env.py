@@ -283,3 +283,99 @@ class UpdateTests(unittest.TestCase):
         self.assertTrue(seen[0][2].endswith("preserve.py"))
         self.assertEqual(seen[0][3:], ["--work", self.root, "--triggers", "t.json"])
         self.assertIn("== 次に流す命令：", out.getvalue())
+
+
+class ResumeTests(unittest.TestCase):
+    """R1 の resume（読むだけの示す段）と mark（再開の段の印）。G 7528415004 の 1・2、B 7528598112 の S2。"""
+    def setUp(self):
+        self.w = World()
+        self.addCleanup(self.w.close)
+
+    def resume(self, *args):
+        out = io.StringIO()
+        code = AE.main(["--work", self.w.work, "--opt", self.w.opt, "resume", *args], run=self.w.run, out=out, home=self.w.home)
+        return code, out.getvalue()
+
+    def mark(self, step):
+        out = io.StringIO()
+        return AE.main(["--work", self.w.work, "mark", step], run=self.w.run, out=out, home=self.w.home), out.getvalue()
+
+    def test_mark_state_and_the_guide(self):
+        cases = {0: (0, "印は、この環境を指している"), 3: (0, "old-triggers-off）の印が無い"),
+                 4: (1, "印を手放している"), 1: (1, "印が読めない"),
+                 5: (1, "印が読めない"), 127: (1, "印が読めない"), -9: (1, "印が読めない"), 255: (1, "印が読めない")}   # #255 E の 1
+        for st, (want, text_) in cases.items():
+            with self.subTest(status=st):
+                self.w.codes["envmark.py"] = st
+                code, out = self.resume()
+                self.assertEqual(code, want, out)
+                self.assertIn(text_, out)
+        self.w.codes["envmark.py"] = 0
+        code, out = self.resume()
+        self.assertIn("題「[B総監督]」・作業の場所 session-b", out)
+        self.assertIn("docs/v0.5-handover-questions.md の 7 つ", out)
+        self.assertIn("印はこの環境が取っています", out)
+        self.assertLess(out.index("[B総監督]"), out.index("[F監督]"))             # B、次に F
+        self.assertLess(out.index("[F監督]"), min(out.index(f"[{n}]") for n in ("A実装", "C監修", "D設計", "E品質", "G基盤")))  # 残りは後（#255 E の 3a）
+        self.assertIn("機械の保証ではない", out)                                  # S2：指示だけの段は指示と書く
+        self.assertFalse([c for c in self.w.calls if "claim" in c or "start" in c])   # 読むだけ：印を取らない・起こさない
+
+    def test_other_env_needs_the_old_state_and_unreachable_stops(self):
+        self.w.codes["envmark.py"] = 2
+        code, out = self.resume()
+        self.assertEqual(code, 1)
+        self.assertIn("--old stopped|vanished|unreachable", out)
+        code, out = self.resume("--old", "unreachable")
+        self.assertEqual(code, 1)
+        self.assertIn("人が確かめるまで、印を取らない", out)
+        code, out = self.resume("--old", "stopped")
+        self.assertEqual(code, 0, out)
+        self.assertIn("待つ：古い定期の起動の無効化（old-triggers-off）の印が無い", out)   # #255 C の 1：claim の前に無効化
+        self.assertNotIn("claim --from", out)
+        self.assertIn("**印はまだ取っていません**", out)                          # #255 C の 2：印の前の始めの文
+        self.assertNotIn("印はこの環境が取っています", out)
+        self.mark("old-triggers-off")
+        code, out = self.resume("--old", "stopped")
+        self.assertIn("claim --from <上の行の前の環境の名> --old-stopped", out)
+        self.assertIn("待つ：印を取ってから", out)
+        self.assertNotIn("claude.ai で開く会話", out)                             # 役割の会話を開くのは印の後
+        self.w.codes["envmark.py"] = 3
+        code, out = self.resume()
+        self.assertIn("claim --from none --old-stopped", out)
+
+    def test_marks_dir_link_is_refused(self):
+        """#255 E 7535717658 の 2：.arh-resume がリンクなら、mark は書かず、resume は済んだ段として読まない。"""
+        target = os.path.join(self.w.home, "elsewhere")
+        os.mkdir(target)
+        open(os.path.join(target, "old-triggers-off"), "w").close()
+        os.symlink(target, os.path.join(self.w.work, ".arh-resume"))
+        code, out = self.mark("roster")
+        self.assertEqual(code, 1, out)
+        self.assertIn("ふつうのディレクトリでない", out)
+        self.assertFalse(os.path.exists(os.path.join(target, "roster")))
+        self.w.codes["envmark.py"] = 3
+        code, out = self.resume()
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("claim --from", out)
+
+    def test_gates_must_be_whole(self):
+        self.w.codes.update({"envmark.py": 0, "restore.py": 1})
+        code, out = self.resume()
+        self.assertEqual(code, 1)
+        self.assertIn("門か pin がそろわない", out)
+        self.assertNotIn("claude.ai で開く会話", out)
+
+    def test_mark_once_and_only_known_steps(self):
+        self.assertEqual(self.mark("roster")[0], 0)
+        p = os.path.join(self.w.work, ".arh-resume", "roster")
+        first = open(p).read()
+        code, out = self.mark("roster")
+        self.assertIn("既に済んでいる", out)
+        self.assertEqual(open(p).read(), first)                                   # 重ねない
+        self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.dirname(p)).st_mode & 0o777, 0o700)  # #255 E の 3c
+        self.assertEqual(self.mark("other")[0], 1)
+        self.w.codes["envmark.py"] = 0
+        code, out = self.resume()
+        self.assertIn("[済み] roster（B）", out)
+        self.assertIn("1/5（済み：roster）", out)
