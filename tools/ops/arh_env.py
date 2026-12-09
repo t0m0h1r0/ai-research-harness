@@ -266,7 +266,7 @@ def update(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     return 1
 
 
-STEP_WHO = {"old-triggers-off": ("F", "古い環境の定期の起動を無効にする（会話の中の道具。新しい B・F の会話が、印を取る前に読み取りで確かめ、取った後に行う）"),
+STEP_WHO = {"old-triggers-off": ("B か F", "**印を取る前に**、古い環境の定期の起動を無効にする（会話の中の道具。印の前の会話は、これのほかは読み取りだけ）"),
              "roster": ("B", "会話の識別の表（記憶の session-id-roster）を、新しい会話の識別に替える"),
              "triggers": ("F", "定期の起動を、保全の写しの一覧（triggers.json）から作り直す"),
              "notices": ("F", "役割の間の知らせ：新しい識別へ 1 行ずつ送り、届いた事を読む"),
@@ -274,12 +274,16 @@ STEP_WHO = {"old-triggers-off": ("F", "古い環境の定期の起動を無効�
 ROLE_NAMES = {"a": "A実装", "b": "B総監督", "c": "C監修", "d": "D設計", "e": "E品質", "f": "F監督", "g": "G基盤"}
 
 
-def start_text(role: str) -> str:
+def start_text(role: str, claimed: bool = True) -> str:
+    """claimed：印がこの環境を指すか（#255 C 7535702644 の 2：印の前の会話に「印を取った後」と言わない）。"""
     x = role.upper()
-    return (f"あなたは役割 {x}。作業の場所の共通の決まり（CLAUDE.md）と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の"
+    head = (f"あなたは役割 {x}。作業の場所の共通の決まり（CLAUDE.md）と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の"
             f"自分の行を読み、自分の記憶と作業の紙を読み、自分のキュー（GitHub の owner:{role}・needs:{role}、PR を含む）を確かめ、"
-            "基盤のリポジトリの docs/v0.5-handover-questions.md の 7 つに、最初の応答で番号を付けて答えてから、7 の 1 手から仕事を続けてください。"
-            "これは環境の再開の後の最初の会話です。印を取った後の環境です。")
+            "基盤のリポジトリの docs/v0.5-handover-questions.md の 7 つに、最初の応答で番号を付けて答えてください。")
+    if claimed:
+        return head + "これは環境の再開の後の最初の会話で、印はこの環境が取っています。答えた後、7 の 1 手から仕事を続けてください。"
+    return head + ("これは環境の再開の途中の会話で、**印はまだ取っていません**。GitHub に書かない・push しない・ほかの会話に送らない"
+                   "（読み取りだけ）。頼まれた時だけ、古い環境の定期の起動を無効にし、その後は次の指示を待ってください。")
 
 
 def mark(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> int:
@@ -324,10 +328,22 @@ def resume(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
             print("=== 止めた：印が別の環境を指す。古い環境の状態を --old stopped|vanished|unreachable で答えて、流し直す ===",
                   file=out)
             return 1
-        print(f"== 次に流す命令（人）：python3 -I {HERE}/envmark.py --work {a.work} claim --from <上の行の前の環境の名> "
-              "--old-stopped（古い環境の役割を止め、定期の起動を無効にした事を、人が確かめてから）", file=out)
-    elif code == 3:
-        print(f"== 次に流す命令（人）：python3 -I {HERE}/envmark.py --work {a.work} claim --from none --old-stopped", file=out)
+    claimed = code == 0
+    done = set(os.listdir(os.path.join(a.work, ".arh-resume"))) if os.path.isdir(os.path.join(a.work, ".arh-resume")) else set()
+    if not claimed:
+        # #255 C 7535702644 の 1：claim の申告（--old-stopped＝古い環境の役割を止め、定期の起動を無効にした）の前に、
+        # 古い定期の起動の無効化を済ませる（B 7528598112 の S2 の順）。済むまでは claim の命令を示さない
+        if "old-triggers-off" not in done:
+            print("== 次（印の前）：B か F の会話を 1 つ開き（下の始めの文。読み取りだけ）、古い環境の定期の起動を無効にしてもらう。"
+                  f"済んだら python3 -I {HERE}/arh_env.py --work {a.work} mark old-triggers-off を流し、resume を流し直す", file=out)
+            print(f"   - 題「[{ROLE_NAMES['b']}]」・作業の場所 session-b・始めの文：{start_text('b', False)}", file=out)
+            print("=== 待つ：古い定期の起動の無効化（old-triggers-off）の印が無い ===", file=out)
+            return 0
+        frm = "<上の行の前の環境の名>" if code == 2 else "none"
+        print(f"== 次に流す命令（人）：python3 -I {HERE}/envmark.py --work {a.work} claim --from {frm} --old-stopped"
+              "（古い環境の役割を止めた事を人が確かめてから。定期の起動の無効化は済んでいる）", file=out)
+        print("=== 待つ：印を取ってから、resume を流し直す（役割の会話を開くのは、印の後） ===", file=out)
+        return 0
     else:
         print("== 印は、この環境を指している（取る段は済んでいる）", file=out)
     cg, _ = call(run, tool("restore.py", "--work", a.work, "--opt", a.opt, "--check-gates"))
@@ -338,10 +354,9 @@ def resume(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     print("== 3 claude.ai で開く会話（B、次に F。残りは B・F が起こすか、人が 1 つずつ開く。開いたら、最初の答えを見てから次へ）",
           file=out)
     for r in "bfacdeg":
-        print(f"   - 題「[{ROLE_NAMES[r]}]」・作業の場所 session-{r}・始めの文：{start_text(r)}", file=out)
+        print(f"   - 題「[{ROLE_NAMES[r]}]」・作業の場所 session-{r}・始めの文：{start_text(r, claimed)}", file=out)
     print("== 4 再開の段（新しい B・F の会話が行い、済んだら arh_env.py mark <段>。印を取るまでは読み取りだけ：始めの文の指示で、"
           "機械の保証ではない）", file=out)
-    done = set(os.listdir(os.path.join(a.work, ".arh-resume"))) if os.path.isdir(os.path.join(a.work, ".arh-resume")) else set()
     for st in RESUME_STEPS:
         who, what = STEP_WHO[st]
         print(f"   - [{'済み' if st in done else '残り'}] {st}（{who}）：{what}", file=out)

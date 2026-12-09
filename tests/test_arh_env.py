@@ -301,7 +301,7 @@ class ResumeTests(unittest.TestCase):
         return AE.main(["--work", self.w.work, "mark", step], run=self.w.run, out=out, home=self.w.home), out.getvalue()
 
     def test_mark_state_and_the_guide(self):
-        cases = {0: (0, "印は、この環境を指している"), 3: (0, "claim --from none --old-stopped"),
+        cases = {0: (0, "印は、この環境を指している"), 3: (0, "old-triggers-off）の印が無い"),
                  4: (1, "印を手放している"), 1: (1, "印が読めない")}
         for st, (want, text_) in cases.items():
             with self.subTest(status=st):
@@ -313,6 +313,7 @@ class ResumeTests(unittest.TestCase):
         code, out = self.resume()
         self.assertIn("題「[B総監督]」・作業の場所 session-b", out)
         self.assertIn("docs/v0.5-handover-questions.md の 7 つ", out)
+        self.assertIn("印はこの環境が取っています", out)
         self.assertLess(out.index("[B総監督]"), out.index("[F監督]"))             # B、次に F
         self.assertIn("機械の保証ではない", out)                                  # S2：指示だけの段は指示と書く
         self.assertFalse([c for c in self.w.calls if "claim" in c or "start" in c])   # 読むだけ：印を取らない・起こさない
@@ -327,7 +328,18 @@ class ResumeTests(unittest.TestCase):
         self.assertIn("人が確かめるまで、印を取らない", out)
         code, out = self.resume("--old", "stopped")
         self.assertEqual(code, 0, out)
+        self.assertIn("待つ：古い定期の起動の無効化（old-triggers-off）の印が無い", out)   # #255 C の 1：claim の前に無効化
+        self.assertNotIn("claim --from", out)
+        self.assertIn("**印はまだ取っていません**", out)                          # #255 C の 2：印の前の始めの文
+        self.assertNotIn("印はこの環境が取っています", out)
+        self.mark("old-triggers-off")
+        code, out = self.resume("--old", "stopped")
         self.assertIn("claim --from <上の行の前の環境の名> --old-stopped", out)
+        self.assertIn("待つ：印を取ってから", out)
+        self.assertNotIn("claude.ai で開く会話", out)                             # 役割の会話を開くのは印の後
+        self.w.codes["envmark.py"] = 3
+        code, out = self.resume()
+        self.assertIn("claim --from none --old-stopped", out)
 
     def test_gates_must_be_whole(self):
         self.w.codes.update({"envmark.py": 0, "restore.py": 1})
