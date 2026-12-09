@@ -796,16 +796,24 @@ if __name__ == "__main__":
 
 
 class OldUserTextTests(unittest.TestCase):
-    def test_the_user_text_is_version_4_and_names_version_3_only_to_forbid_it(self):
-        """#1 B 7527953548 の R0：版 3（f4c9b3b。門と pin を置かない）は使えない。後継の版 4 は、R0 の入った版を流す。"""
+    def test_the_user_text_is_version_5_and_names_version_3_only_to_forbid_it(self):
+        """#1 B 7527953548 の R0・R1 の起こし役：版 3（f4c9b3b）は使えない。版 5 は起こし役を、決めた版で SHA-256 を照らして流す。"""
+        import hashlib
         import re as _re
         with open(os.path.join(HERE, "..", "docs", "v0.1-user-text.md"), encoding="utf-8") as f:
             s = f.read()
-        self.assertIn("利用者の文の版 4：v0.6.0", s.split("\n", 1)[0])
+        self.assertIn("利用者の文の版 5", s.split("\n", 1)[0])
         self.assertEqual(s.count("f4c9b3b"), 1)
         self.assertIn("**版 3 の文（`f4c9b3b` を指す物）を貼らない**", s)
         block = _re.findall(r"^```\n(.*?)^```$", s, _re.S | _re.M)
         self.assertEqual(len(block), 1)
+        er = _re.search(r"ENTRY_REV=([0-9a-f]{40}) bash /var/tmp/arh-entry.sh", block[0]).group(1)
+        es = _re.search(r'echo "([0-9a-f]{64})  /var/tmp/arh-entry.sh" \| sha256sum -c -', block[0]).group(1)
+        self.assertIn(f"/{er}/tools/ops/deploy_entry.sh", block[0])
+        got = subprocess.run(["git", "-C", os.path.join(HERE, ".."), "show", f"{er}:tools/ops/deploy_entry.sh"],
+                             capture_output=True).stdout
+        if got:                                                                  # 照らす SHA-256 は、その版の起こし役の物
+            self.assertEqual(hashlib.sha256(got).hexdigest(), es)
         old = subprocess.run(["git", "-C", os.path.join(HERE, ".."), "show", "0e5a97c:docs/v0.1-user-text.md"],
                              capture_output=True, text=True).stdout
         if old:                                                                  # 最初のホストの確かめは版 3 と同じ（文字のまま）

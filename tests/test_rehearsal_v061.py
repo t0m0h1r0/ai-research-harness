@@ -107,8 +107,10 @@ class RehearsalV061Tests(unittest.TestCase):
         import hashlib
         boot_sha = re.search(r"^BOOT_SHA=([0-9a-f]{64})", text(), re.M).group(1)
         self.assertEqual(hashlib.sha256(at_rev("tools/ops/bootstrap.sh").encode()).hexdigest(), boot_sha)
-        with open(os.path.join(ROOT, "docs", "v0.1-user-text.md"), encoding="utf-8") as f:
-            doc = f.read()
+        doc = subprocess.run(["git", "-C", ROOT, "show", "c748cb5:docs/v0.1-user-text.md"], capture_output=True,
+                             text=True).stdout                      # 版 4 の文（v0.6.1 のタグの版。今の main は版 5）
+        if not doc:
+            self.skipTest("v0.6.1 の版が手元の履歴に無い（浅い取得）")
         block = re.findall(r"^```\n(.*?)^```$", doc, re.S | re.M)
         self.assertEqual(len(block), 1)
         self.assertIn(f"/{rev()}/tools/ops/bootstrap.sh", block[0])
