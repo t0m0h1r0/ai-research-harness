@@ -27,6 +27,7 @@ import argparse
 import glob
 import os
 import re
+import stat
 import subprocess
 import sys
 from typing import Any, Callable
@@ -286,19 +287,34 @@ def start_text(role: str, claimed: bool = True) -> str:
                    "（読み取りだけ）。頼まれた時だけ、古い環境の定期の起動を無効にし、その後は次の指示を待ってください。")
 
 
+def marks_dir_ok(d: str) -> bool:
+    """印の場所が、リンクでない、ふつうのディレクトリか（#255 E 7535717658 の 2）。"""
+    try:
+        return stat.S_ISDIR(os.lstat(d).st_mode)
+    except OSError:
+        return False
+
+
 def mark(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> int:
     """再開の段の印（G 7528415004 の 2）：済んだ段を <作業>/.arh-resume/<段> に時刻で残す。既に在れば何もしない（重ねない）。"""
     if a.step not in RESUME_STEPS:
         print("=== 止めた：段は " + "・".join(RESUME_STEPS) + " のどれか ===", file=out)
         return 1
     d = os.path.join(a.work, ".arh-resume")
-    os.makedirs(d, mode=0o700, exist_ok=True)
+    if not os.path.lexists(d):
+        os.mkdir(d, 0o700)
+        os.chmod(d, 0o700)                                    # umask に依らず 0700
+    if not marks_dir_ok(d):                                  # #255 E の 2：リンク・ファイルの先に書かない
+        print("=== 止めた：.arh-resume がふつうのディレクトリでない（リンクなど）。何も書いていない ===", file=out)
+        return 1
     p = os.path.join(d, a.step)
-    if os.path.lexists(p):
+    import datetime as _dt
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
         print(f"== 既に済んでいる：{a.step}（何も替えていない）", file=out)
         return 0
-    import datetime as _dt
-    with open(p, "x", encoding="utf-8") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(_dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") + "\n")
     os.chmod(p, 0o600)
     print(f"== 印を置いた：{a.step}（{resume_marks(a.work)}）", file=out)
@@ -313,7 +329,7 @@ def resume(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     print(f"== 1 環境の印（envmark.py status の終了 {code}）", file=out)
     for line in text.strip().splitlines()[-4:]:
         print("   " + line, file=out)
-    if code is None or code == 1:
+    if code not in (0, 2, 3, 4):                             # #255 E 7535717658 の 1：知らない終了（None・1・5・127・−9…）は読めない
         print("=== 止めた：印が読めない（網・認証を確かめて、もう一度） ===", file=out)
         return 1
     if code == 4:
@@ -329,7 +345,11 @@ def resume(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
                   file=out)
             return 1
     claimed = code == 0
-    done = set(os.listdir(os.path.join(a.work, ".arh-resume"))) if os.path.isdir(os.path.join(a.work, ".arh-resume")) else set()
+    md = os.path.join(a.work, ".arh-resume")
+    if os.path.lexists(md) and not marks_dir_ok(md):
+        print("=== 止めた：.arh-resume がふつうのディレクトリでない（リンクなど）。済んだ段を読まない ===", file=out)
+        return 1
+    done = set(os.listdir(md)) if os.path.lexists(md) else set()
     if not claimed:
         # #255 C 7535702644 の 1：claim の申告（--old-stopped＝古い環境の役割を止め、定期の起動を無効にした）の前に、
         # 古い定期の起動の無効化を済ませる（B 7528598112 の S2 の順）。済むまでは claim の命令を示さない

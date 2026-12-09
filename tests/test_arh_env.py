@@ -302,7 +302,8 @@ class ResumeTests(unittest.TestCase):
 
     def test_mark_state_and_the_guide(self):
         cases = {0: (0, "印は、この環境を指している"), 3: (0, "old-triggers-off）の印が無い"),
-                 4: (1, "印を手放している"), 1: (1, "印が読めない")}
+                 4: (1, "印を手放している"), 1: (1, "印が読めない"),
+                 5: (1, "印が読めない"), 127: (1, "印が読めない"), -9: (1, "印が読めない"), 255: (1, "印が読めない")}   # #255 E の 1
         for st, (want, text_) in cases.items():
             with self.subTest(status=st):
                 self.w.codes["envmark.py"] = st
@@ -315,6 +316,7 @@ class ResumeTests(unittest.TestCase):
         self.assertIn("docs/v0.5-handover-questions.md の 7 つ", out)
         self.assertIn("印はこの環境が取っています", out)
         self.assertLess(out.index("[B総監督]"), out.index("[F監督]"))             # B、次に F
+        self.assertLess(out.index("[F監督]"), min(out.index(f"[{n}]") for n in ("A実装", "C監修", "D設計", "E品質", "G基盤")))  # 残りは後（#255 E の 3a）
         self.assertIn("機械の保証ではない", out)                                  # S2：指示だけの段は指示と書く
         self.assertFalse([c for c in self.w.calls if "claim" in c or "start" in c])   # 読むだけ：印を取らない・起こさない
 
@@ -341,6 +343,21 @@ class ResumeTests(unittest.TestCase):
         code, out = self.resume()
         self.assertIn("claim --from none --old-stopped", out)
 
+    def test_marks_dir_link_is_refused(self):
+        """#255 E 7535717658 の 2：.arh-resume がリンクなら、mark は書かず、resume は済んだ段として読まない。"""
+        target = os.path.join(self.w.home, "elsewhere")
+        os.mkdir(target)
+        open(os.path.join(target, "old-triggers-off"), "w").close()
+        os.symlink(target, os.path.join(self.w.work, ".arh-resume"))
+        code, out = self.mark("roster")
+        self.assertEqual(code, 1, out)
+        self.assertIn("ふつうのディレクトリでない", out)
+        self.assertFalse(os.path.exists(os.path.join(target, "roster")))
+        self.w.codes["envmark.py"] = 3
+        code, out = self.resume()
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("claim --from", out)
+
     def test_gates_must_be_whole(self):
         self.w.codes.update({"envmark.py": 0, "restore.py": 1})
         code, out = self.resume()
@@ -356,6 +373,7 @@ class ResumeTests(unittest.TestCase):
         self.assertIn("既に済んでいる", out)
         self.assertEqual(open(p).read(), first)                                   # 重ねない
         self.assertEqual(os.stat(p).st_mode & 0o777, 0o600)
+        self.assertEqual(os.stat(os.path.dirname(p)).st_mode & 0o777, 0o700)  # #255 E の 3c
         self.assertEqual(self.mark("other")[0], 1)
         self.w.codes["envmark.py"] = 0
         code, out = self.resume()
