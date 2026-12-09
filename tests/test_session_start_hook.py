@@ -123,7 +123,8 @@ class HookGapTests(unittest.TestCase):
     def test_timeout_isolation_and_stdin_are_passed(self):
         seen, run = self.capture()
         t = SS.waits_table(os.path.join(os.sep, "w", "session-g"), run=run)
-        self.assertLessEqual(SS.TIMEOUT, 30)                                    # 立ち上がりを待たせない上限
+        self.assertLessEqual(SS.TIMEOUT + 2, SS.SETTINGS_TIMEOUT)               # v0.6.3：設定の上限 10 秒より 2 秒以上短い（#1 7535839345）
+        self.assertEqual(SS.SETTINGS_TIMEOUT, 10)
         self.assertEqual(seen["kw"]["timeout"], SS.TIMEOUT)
         self.assertIs(seen["kw"]["stdin"], subprocess.DEVNULL)
         self.assertEqual(seen["argv"][1], "-I")
