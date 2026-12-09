@@ -6,6 +6,8 @@
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] [--opt <置き場>] doctor
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] backup [--triggers <一覧>]
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] [--opt <置き場>] update [--tag <タグ>]
+    python3 -I tools/ops/arh_env.py [--work <作業の場所>] [--opt <置き場>] resume [--old stopped|vanished|unreachable]
+    python3 -I tools/ops/arh_env.py [--work <作業の場所>] mark <段>
 
 status：環境の印（envmark.py status）・役割の状態（role.py status）・push の前の門と pin（restore.py --check-gates）・
   待ちの記録（waits.py check）・最後の保全の書庫のファイルの時刻・再開の段の印（<作業>/.arh-resume/）を、段ごとに並べる。
@@ -25,6 +27,7 @@ import argparse
 import glob
 import os
 import re
+import stat
 import subprocess
 import sys
 from typing import Any, Callable
@@ -264,6 +267,123 @@ def update(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     return 1
 
 
+STEP_WHO = {"old-triggers-off": ("B か F", "**印を取る前に**、古い環境の定期の起動を無効にする（会話の中の道具。印の前の会話は、これのほかは読み取りだけ）"),
+             "roster": ("B", "会話の識別の表（記憶の session-id-roster）を、新しい会話の識別に替える"),
+             "triggers": ("F", "定期の起動を、保全の写しの一覧（triggers.json）から作り直す"),
+             "notices": ("F", "役割の間の知らせ：新しい識別へ 1 行ずつ送り、届いた事を読む"),
+             "first-work": ("F", "各役割の最初の作業の妥当さ：新しい会話の 7 つの答えを、その時刻の GitHub と照らす")}
+ROLE_NAMES = {"a": "A実装", "b": "B総監督", "c": "C監修", "d": "D設計", "e": "E品質", "f": "F監督", "g": "G基盤"}
+
+
+def start_text(role: str, claimed: bool = True) -> str:
+    """claimed：印がこの環境を指すか（#255 C 7535702644 の 2：印の前の会話に「印を取った後」と言わない）。"""
+    x = role.upper()
+    head = (f"あなたは役割 {x}。作業の場所の共通の決まり（CLAUDE.md）と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の"
+            f"自分の行を読み、自分の記憶と作業の紙を読み、自分のキュー（GitHub の owner:{role}・needs:{role}、PR を含む）を確かめ、"
+            "基盤のリポジトリの docs/v0.5-handover-questions.md の 7 つに、最初の応答で番号を付けて答えてください。")
+    if claimed:
+        return head + "これは環境の再開の後の最初の会話で、印はこの環境が取っています。答えた後、7 の 1 手から仕事を続けてください。"
+    return head + ("これは環境の再開の途中の会話で、**印はまだ取っていません**。GitHub に書かない・push しない・ほかの会話に送らない"
+                   "（読み取りだけ）。頼まれた時だけ、古い環境の定期の起動を無効にし、その後は次の指示を待ってください。")
+
+
+def marks_dir_ok(d: str) -> bool:
+    """印の場所が、リンクでない、ふつうのディレクトリか（#255 E 7535717658 の 2）。"""
+    try:
+        return stat.S_ISDIR(os.lstat(d).st_mode)
+    except OSError:
+        return False
+
+
+def mark(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> int:
+    """再開の段の印（G 7528415004 の 2）：済んだ段を <作業>/.arh-resume/<段> に時刻で残す。既に在れば何もしない（重ねない）。"""
+    if a.step not in RESUME_STEPS:
+        print("=== 止めた：段は " + "・".join(RESUME_STEPS) + " のどれか ===", file=out)
+        return 1
+    d = os.path.join(a.work, ".arh-resume")
+    if not os.path.lexists(d):
+        os.mkdir(d, 0o700)
+        os.chmod(d, 0o700)                                    # umask に依らず 0700
+    if not marks_dir_ok(d):                                  # #255 E の 2：リンク・ファイルの先に書かない
+        print("=== 止めた：.arh-resume がふつうのディレクトリでない（リンクなど）。何も書いていない ===", file=out)
+        return 1
+    p = os.path.join(d, a.step)
+    import datetime as _dt
+    try:
+        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        print(f"== 既に済んでいる：{a.step}（何も替えていない）", file=out)
+        return 0
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(_dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") + "\n")
+    os.chmod(p, 0o600)
+    print(f"== 印を置いた：{a.step}（{resume_marks(a.work)}）", file=out)
+    return 0
+
+
+def resume(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> int:
+    """再開の示す段（R1 の resume、G 7528415004 の 1・2、B 7528598112 の S2）。**読むだけ**：印・門を読み、次に流す命令と、
+    claude.ai で開く会話（題・始めの文）と、再開の段の残りを順に示す。印を取る・役割を起こす・定期の起動を替えるは、ここでは
+    しない（人か B・F の会話が、示された命令で行う）。古い環境が「届かない」時は、人が止まった事を確かめるまで先へ進まない。"""
+    code, text = call(run, tool("envmark.py", "--work", a.work, "status"))
+    print(f"== 1 環境の印（envmark.py status の終了 {code}）", file=out)
+    for line in text.strip().splitlines()[-4:]:
+        print("   " + line, file=out)
+    if code not in (0, 2, 3, 4):                             # #255 E 7535717658 の 1：知らない終了（None・1・5・127・−9…）は読めない
+        print("=== 止めた：印が読めない（網・認証を確かめて、もう一度） ===", file=out)
+        return 1
+    if code == 4:
+        print("=== 止めた：この環境は印を手放している。次の環境で取る（envmark.py の 22 行目の手順） ===", file=out)
+        return 1
+    if code == 2:
+        if a.old == "unreachable":
+            print("=== 止めた：古い環境が「届かない」。古い入れ物が止まった事を人が確かめるまで、印を取らない"
+                  "（確かめたら --old stopped で流し直す） ===", file=out)
+            return 1
+        if a.old not in ("stopped", "vanished"):
+            print("=== 止めた：印が別の環境を指す。古い環境の状態を --old stopped|vanished|unreachable で答えて、流し直す ===",
+                  file=out)
+            return 1
+    claimed = code == 0
+    md = os.path.join(a.work, ".arh-resume")
+    if os.path.lexists(md) and not marks_dir_ok(md):
+        print("=== 止めた：.arh-resume がふつうのディレクトリでない（リンクなど）。済んだ段を読まない ===", file=out)
+        return 1
+    done = set(os.listdir(md)) if os.path.lexists(md) else set()
+    if not claimed:
+        # #255 C 7535702644 の 1：claim の申告（--old-stopped＝古い環境の役割を止め、定期の起動を無効にした）の前に、
+        # 古い定期の起動の無効化を済ませる（B 7528598112 の S2 の順）。済むまでは claim の命令を示さない
+        if "old-triggers-off" not in done:
+            print("== 次（印の前）：B か F の会話を 1 つ開き（下の始めの文。読み取りだけ）、古い環境の定期の起動を無効にしてもらう。"
+                  f"済んだら python3 -I {HERE}/arh_env.py --work {a.work} mark old-triggers-off を流し、resume を流し直す", file=out)
+            print(f"   - 題「[{ROLE_NAMES['b']}]」・作業の場所 session-b・始めの文：{start_text('b', False)}", file=out)
+            print("=== 待つ：古い定期の起動の無効化（old-triggers-off）の印が無い ===", file=out)
+            return 0
+        frm = "<上の行の前の環境の名>" if code == 2 else "none"
+        print(f"== 次に流す命令（人）：python3 -I {HERE}/envmark.py --work {a.work} claim --from {frm} --old-stopped"
+              "（古い環境の役割を止めた事を人が確かめてから。定期の起動の無効化は済んでいる）", file=out)
+        print("=== 待つ：印を取ってから、resume を流し直す（役割の会話を開くのは、印の後） ===", file=out)
+        return 0
+    else:
+        print("== 印は、この環境を指している（取る段は済んでいる）", file=out)
+    cg, _ = call(run, tool("restore.py", "--work", a.work, "--opt", a.opt, "--check-gates"))
+    print(f"== 2 push の前の門と pin（--check-gates の終了 {cg}）", file=out)
+    if cg != 0:
+        print(f"=== 止めた：門か pin がそろわない。python3 -I {HERE}/arh_env.py --work {a.work} doctor で外れを読む ===", file=out)
+        return 1
+    print("== 3 claude.ai で開く会話（B、次に F。残りは B・F が起こすか、人が 1 つずつ開く。開いたら、最初の答えを見てから次へ）",
+          file=out)
+    for r in "bfacdeg":
+        print(f"   - 題「[{ROLE_NAMES[r]}]」・作業の場所 session-{r}・始めの文：{start_text(r, claimed)}", file=out)
+    print("== 4 再開の段（新しい B・F の会話が行い、済んだら arh_env.py mark <段>。印を取るまでは読み取りだけ：始めの文の指示で、"
+          "機械の保証ではない）", file=out)
+    for st in RESUME_STEPS:
+        who, what = STEP_WHO[st]
+        print(f"   - [{'済み' if st in done else '残り'}] {st}（{who}）：{what}", file=out)
+    print(f"== 再開の段の印：{resume_marks(a.work)}", file=out)
+    return 0
+
+
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout,
          home: str | None = None) -> int:
     ap = argparse.ArgumentParser(prog="arh_env.py")
@@ -276,10 +396,15 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     bk.add_argument("--triggers", help="定期の起動の一覧（list_triggers の結果のファイル）")
     up = sub.add_parser("update", help="共有の写しと pin を一緒に、承認済みのリリースの版へ替える（守りは #231 の文と同じ）")
     up.add_argument("--tag", help="替える先のタグ（無ければ最新のリリース）")
+    mk = sub.add_parser("mark", help="再開の段の印を置く（済んだ段。既に在れば何もしない）")
+    mk.add_argument("step")
+    rs = sub.add_parser("resume", help="再開の示す段（読むだけ：印・門を読み、次の命令・開く会話・再開の段の残りを示す）")
+    rs.add_argument("--old", choices=("stopped", "vanished", "unreachable"), help="古い環境の状態（印が別の環境を指す時に要る）")
     a = ap.parse_args(argv)
     a.work, a.opt = os.path.abspath(a.work), os.path.abspath(a.opt)
     home = home or os.path.expanduser("~")
-    return {"status": status, "doctor": doctor, "backup": backup, "update": update}[a.cmd](a, run, out, home)
+    return {"status": status, "doctor": doctor, "backup": backup, "update": update, "mark": mark,
+            "resume": resume}[a.cmd](a, run, out, home)
 
 
 if __name__ == "__main__":
