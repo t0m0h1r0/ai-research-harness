@@ -11,6 +11,11 @@ roles = ["c"]
 [resources]
 gpus = 0
 
+[dispatch]
+# 役割はスキルを使わない。Skill の deny は初期化の行の一覧から消さないので、起動の命令で外す（K1 の #128 S2i と同じ）。
+# 無いと初期化の行に loop・schedule が出て、道具が「起動の経路を増やす道具が残っている」として保留にする（#20 7454446393）
+disable_slash_commands = true
+
 [dependencies]
 claude_code = "2.1.332"
 [dependencies.pin_exceptions]
@@ -24,9 +29,12 @@ rev = "24b369acab2b0e14106731efe6e0802b6e5d8fa3"
 [roles.c]
 runtime = "design"     # 研究の requirements/cpu.lock（CPU だけ。GPU の依存を入れない）。K4-2 で audit に戻すのは、その段の承認で
 gpu = false
+# 研究のリポジトリの needs:c の PR も読む（B 7454097631 の (a)：読むだけ。研究の PR で影が起きた先頭の 10 本か 2026-12-09 まで。
+# 上限に達したら G が承認済みの本文で timer を止める。止めるのは設定ではなく運用の段）
 queue = [
   { repo = "harness", labels_all = ["owner:c"] },
   { repo = "harness", labels_all = ["needs:c"] },
+  { repo = "research", labels_all = ["needs:c"], kind = ["pr"] },
 ]
 prompt_note = "影の段：GitHub に一切書かない（コメント・ラベル・PR・Issue とも）。PR のコードは流さない。差分を読み、足りない点・確かめるべき点を挙げる前処理だけを行う。結果の文の先頭を【C 役割・影】にし、『判定』の語を含めない。"
 # 読む gh の 6 つだけ（C の #156 7450229389：git fetch は --upload-pack で命令を流せ、git show/diff/log は --output で

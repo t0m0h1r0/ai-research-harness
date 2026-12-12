@@ -166,7 +166,8 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual((c["runtime"], c["gpu"]), ("design", False))
         self.assertEqual(cfg["resources"]["gpus"], 0)                     # 試験用のホスト（GPU が見えない。#20 段 0a）
         self.assertEqual(c["queue"], [{"repo": "harness", "labels_all": ["owner:c"]},
-                                      {"repo": "harness", "labels_all": ["needs:c"]}])
+                                      {"repo": "harness", "labels_all": ["needs:c"]},
+                                      {"repo": "research", "labels_all": ["needs:c"], "kind": ["pr"]}])   # B 7454097631 の (a)
         # 許可は完全一致で固定する（C の #156 7450229389 軽微 3：禁止の一覧では、列挙しない頭や引数の抜け穴を見ない）
         self.assertEqual(sorted(c["allow"]), sorted("Bash(%s:*)" % h for h in (
             "gh pr list", "gh pr view", "gh pr diff", "gh pr checks", "gh issue list", "gh issue view")))
@@ -181,6 +182,9 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(config.unpinned(cfg), ["dependencies.reference_solver"])
         self.assertIn("dependencies.reference_solver", cfg["dependencies"]["pin_exceptions"])
         self.assertNotIn("anomaly_role", cfg["dispatch"])
+        # #20 7454446393：スキルを外す（K1 の #128 S2i と同じ）。研究のプロファイルの dispatch の値は残る
+        self.assertIs(cfg["dispatch"]["disable_slash_commands"], True)
+        self.assertEqual(cfg["dispatch"]["interval"], config.load(PROFILE)["dispatch"]["interval"])
         self.assertEqual(cfg["audits"], {})
 
     def test_role_subset_drops_only_outside_role_errors(self):
