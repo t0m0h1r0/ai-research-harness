@@ -5,10 +5,10 @@
 
 終わったら、最後に出た行（`== 替えた：…` か `== 既に …`）を、そのまま B に伝えてください。止まった時は、`=== 止めた …` の行と、その上の行を、そのまま B に伝えてください。
 
-**戻す時**（替えた後に、道具か hook の動きがおかしいと B か F が言った時だけ）：下の「戻す文」を 1 回貼る。守りは替える文と同じで、向きだけが逆（`6aad1c5` → `ed5e2b0`、hook も前の物へ）です。
+**戻す時**（替えた後に、道具か hook の動きがおかしいと B か F が言った時だけ）：下の「戻す文」を 1 回貼る。守りは替える文と同じで、向きだけが逆（`cfc8452` → `ed5e2b0`、hook も前の物へ）です。
 
 ## 何をするか
-- 共有の道具の写し `/opt/arh-tool` と、push の前の門が照らす固定の版の印 `/opt/arh-tool-local/pin` と、始めの hook の本体 `/opt/arh-hooks/session_start.py` を、**同じ 1 つの文で一緒に**、版 `6aad1c5`（v0.6.3 のタグ）に替える。写しと pin の段は v0.6.0 の文（`docs/shared-tool-v060-user-text.md`。12-08 にユーザーが流して通った）と同じ型・同じ守りで、hook の段を足した。
+- 共有の道具の写し `/opt/arh-tool` と、push の前の門が照らす固定の版の印 `/opt/arh-tool-local/pin` と、始めの hook の本体 `/opt/arh-hooks/session_start.py` を、**同じ 1 つの文で一緒に**、版 `cfc8452`（v0.6.3 のタグ。#1 F 7538060115）に替える。写しと pin の段は v0.6.0 の文（`docs/shared-tool-v060-user-text.md`。12-08 にユーザーが流して通った）と同じ型・同じ守りで、hook の段を足した。
 - **一緒に替える理由**：新しい hook は、写しの `waits.py table` を呼ぶ。今の写し（`ed5e2b0`）には `table` が無いので、hook だけを替えると、全ての役割の立ち上がりに「確かめられなかった（終了 2）」が出る（#249 E 7530049052 の条件 1）。
 - hook の本体は、写しの中の、その版の `tools/ops/hooks/session_start.py` を git から取り、**SHA-256 を照らしてから**、同じ場所の一時のファイルに書き、権限を 644 にして `mv` で差し替える（立ち上がる途中の会話が、半分だけ書かれた hook を読まない）。
 - 替えないもの：`/opt/arh-hooks/no_wait.py`（`ed5e2b0` と v0.6.3 で同じ：SHA-256 `eff79ad9…` を確かめた）・Claude の設定（hook の登録と、上限 10 秒）・各クローンの門（`.git/hooks/`）・禁止の値の一覧（`leak-local.toml`）・認証・許可の設定・端末の設定。安全の仕組みを切る段・回り道の段は無い。
@@ -17,7 +17,7 @@
 | 貼る前の状態 | 替える文 | 戻す文 |
 | --- | --- | --- |
 | 写し `ed5e2b0`・pin `ed5e2b0`・hook `83e5a368…`（今） | 3 つを v0.6.3 に替える | 何も替えない（既に済み） |
-| 写し `6aad1c5`・pin `6aad1c5`・hook `ad12310d…`（替えた後） | 何も替えない（既に済み） | 3 つを前に戻す |
+| 写し `cfc8452`・pin `cfc8452`・hook `ad12310d…`（替えた後） | 何も替えない（既に済み） | 3 つを前に戻す |
 | 写しに手の変更が在る | 何も替えずに止まる | 同じ |
 | それ以外（思っていない版・写しと pin が違う・hook が思っていない中身） | 何も替えずに止まる | 同じ |
 
@@ -42,7 +42,7 @@
 
 ## 今の研究のホストの root の端末に、次の「替える文」を 1 回貼る
 ```
-W="$HOME/work"; A=/opt/arh-tool; L=/opt/arh-tool-local; K=/opt/arh-hooks; F=session_start.py; T=6aad1c539609811da1720060970f09406e90b3ef; O=ed5e2b0b91182febdc70884dbcc9ffc41ad0f712; HT=ad12310d1e1da99a4d8b00db7adc2da15966da9821f326ca34800f27fc53f99e; HO=83e5a36842c6f017391bb9b1b31e6b4f963209c798bbf7893553f949b2570e61
+W="$HOME/work"; A=/opt/arh-tool; L=/opt/arh-tool-local; K=/opt/arh-hooks; F=session_start.py; T=cfc845229b1c0fce6995562acc689939587fc684; O=ed5e2b0b91182febdc70884dbcc9ffc41ad0f712; HT=ad12310d1e1da99a4d8b00db7adc2da15966da9821f326ca34800f27fc53f99e; HO=83e5a36842c6f017391bb9b1b31e6b4f963209c798bbf7893553f949b2570e61
 if [ ! -e /var/tmp/arh-bootstrap.sh ] && [ ! -e /var/tmp/arh-role.py ] && [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -e "$W/CLAUDE.md" ] && [ ! -e /etc/arh-test-host ] && [ ! -e /etc/pve ] && ps -eo args | grep -qE '^([^ ]*/)?(claude|[0-9][0-9.]*) (rc|remote-control)( |$)' && [ "$(git -C "$A" remote get-url origin 2>/dev/null)" = https://github.com/t0m0h1r0/ai-research-harness.git ]; then
   H=$(git -C "$A" rev-parse HEAD 2>/dev/null); P=$(cat "$L/pin" 2>/dev/null); S=$(sha256sum < "$K/$F" 2>/dev/null | cut -d' ' -f1)
   if [ -n "$(git -C "$A" status --porcelain 2>/dev/null)" ]; then echo "=== 止めた：写しに手の変更が在る（何も替えていない） ==="
@@ -67,7 +67,7 @@ else echo "=== 止めた：このホストは今の研究のホストでない�
 
 ## 戻す時だけ：今の研究のホストの root の端末に、次の「戻す文」を 1 回貼る
 ```
-W="$HOME/work"; A=/opt/arh-tool; L=/opt/arh-tool-local; K=/opt/arh-hooks; F=session_start.py; T=ed5e2b0b91182febdc70884dbcc9ffc41ad0f712; O=6aad1c539609811da1720060970f09406e90b3ef; HT=83e5a36842c6f017391bb9b1b31e6b4f963209c798bbf7893553f949b2570e61; HO=ad12310d1e1da99a4d8b00db7adc2da15966da9821f326ca34800f27fc53f99e
+W="$HOME/work"; A=/opt/arh-tool; L=/opt/arh-tool-local; K=/opt/arh-hooks; F=session_start.py; T=ed5e2b0b91182febdc70884dbcc9ffc41ad0f712; O=cfc845229b1c0fce6995562acc689939587fc684; HT=83e5a36842c6f017391bb9b1b31e6b4f963209c798bbf7893553f949b2570e61; HO=ad12310d1e1da99a4d8b00db7adc2da15966da9821f326ca34800f27fc53f99e
 if [ ! -e /var/tmp/arh-bootstrap.sh ] && [ ! -e /var/tmp/arh-role.py ] && [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -e "$W/CLAUDE.md" ] && [ ! -e /etc/arh-test-host ] && [ ! -e /etc/pve ] && ps -eo args | grep -qE '^([^ ]*/)?(claude|[0-9][0-9.]*) (rc|remote-control)( |$)' && [ "$(git -C "$A" remote get-url origin 2>/dev/null)" = https://github.com/t0m0h1r0/ai-research-harness.git ]; then
   H=$(git -C "$A" rev-parse HEAD 2>/dev/null); P=$(cat "$L/pin" 2>/dev/null); S=$(sha256sum < "$K/$F" 2>/dev/null | cut -d' ' -f1)
   if [ -n "$(git -C "$A" status --porcelain 2>/dev/null)" ]; then echo "=== 止めた：写しに手の変更が在る（何も替えていない） ==="
@@ -89,6 +89,10 @@ if [ ! -e /var/tmp/arh-bootstrap.sh ] && [ ! -e /var/tmp/arh-role.py ] && [ -f /
   fi
 else echo "=== 止めた：このホストは今の研究のホストでない（何も変えていない） ==="; fi
 ```
+
+## 替えた後に読む事（人の操作は無い。#1 F 7538060115）
+- 替えた後の最初の立ち上がりで、**本物の Claude が、設定の上限 10 秒の内に、決まった文と待ちの表を文脈に入れる事**を読む。G が自分の会話の `/clear` の後に、文脈の頭の「【役割 G の待ちの今の状態（基盤の hook：waits.py table）】」の在り・無しと中身を #1 に書く（ほかの役割は、自分の立ち上がりで同じ所を読み、無ければ G に 1 行）。
+- 無い・「確かめられなかった」が続く時：B か F が「戻す文」を求める。
 
 ## してはならないこと
 - これらの文を、予備の LXC や試験用のホストで貼らない（最初の確かめで止まりますが、貼らないでください）。
