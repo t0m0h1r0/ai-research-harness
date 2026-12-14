@@ -56,6 +56,11 @@ class WorktreeTests(unittest.TestCase):
         p = os.path.join(self.work, "session-g", "trees", "w-detached")
         git("worktree", "add", "-q", "--detach", p, "main", cwd=self.clone)
         self.trees["w-detached"] = p
+        p = os.path.join(self.work, "session-g", "trees", "w-detached-off")          # 切り離した head・main に無い commit
+        git("worktree", "add", "-q", "--detach", p, "main", cwd=self.clone)
+        git("commit", "-q", "--allow-empty", "-m", "off main", cwd=p)
+        git("update-ref", "refs/remotes/origin/keep-off", "HEAD", cwd=p)             # push 済み（未 push の判定とは分ける）
+        self.trees["w-detached-off"] = p
         os.makedirs(os.path.join(self.proc, "4242"))                                 # 中に作業の場所を持つ処理
         os.symlink(self.trees["w-proc"], os.path.join(self.proc, "4242", "cwd"))
         jd = os.path.join(self.work, "session-g", "jobs", "j1")                     # 流れているジョブ（exit の印が無い・処理が生きている）
@@ -91,7 +96,7 @@ class WorktreeTests(unittest.TestCase):
     def test_known_answer_rows(self):
         t = self.rows()
         want = {"w-merged": "候補", "w-closed": "候補", "w-detached": "候補", "w-open": "残す", "w-nopr": "残す",
-                "w-dirty": "残す", "w-unpushed": "残す", "w-proc": "残す", "w-job": "残す"}
+                "w-dirty": "残す", "w-unpushed": "残す", "w-proc": "残す", "w-job": "残す", "w-detached-off": "残す"}
         self.assertEqual({n: self.kind(t, n) for n in want}, want, t)
         self.assertIn("commit していない変更 1", t)
         self.assertIn("push していない commit 1", t)
@@ -100,7 +105,8 @@ class WorktreeTests(unittest.TestCase):
         self.assertIn("#13 開いている", t)
         self.assertIn("PR 無し", t)
         self.assertIn("切り離した head・main に在る", t)
-        self.assertIn("消してよい候補 3・残す 6", t)
+        self.assertIn("消してよい候補 3・残す 7", t)
+        self.assertIn("切り離した head・main に無い", t)
         self.assertNotIn(self.clone + "（", t)                                            # 主の木は並べない
 
     def test_finished_job_does_not_block(self):

@@ -8,6 +8,8 @@
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] [--opt <置き場>] update [--tag <タグ>]
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] [--opt <置き場>] resume [--old stopped|vanished|unreachable]
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] mark <段>
+    python3 -I tools/ops/arh_env.py [--work <作業の場所>] status --role <a〜g>            （v0.7.3：作業の木の一覧も）
+    python3 -I tools/ops/arh_env.py [--work <作業の場所>] worktree-rm --role <a〜g> <木>   （v0.7.3：守りつきの消し）
 
 status：環境の印（envmark.py status）・役割の状態（role.py status）・push の前の門と pin（restore.py --check-gates）・
   待ちの記録（waits.py check）・最後の保全の書庫のファイルの時刻・再開の段の印（<作業>/.arh-resume/）を、段ごとに並べる。
