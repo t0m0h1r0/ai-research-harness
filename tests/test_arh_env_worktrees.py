@@ -138,6 +138,14 @@ class WorktreeTests(unittest.TestCase):
         self.assertEqual(self.kind(t, "w-merged"), "残す")
         self.assertIn("読めない（GitHub）", t)
 
+    def test_unreadable_ignored_files_keep(self):
+        real = self.run_
+        self.run_ = lambda argv, **kw: (subprocess.CompletedProcess(argv, 128, "", "error") if "--ignored" in argv
+                                        else real(argv, **kw))
+        t = self.rows()
+        self.assertEqual(self.kind(t, "w-merged"), "残す")
+        self.assertIn("無視された物を読めない", t)
+
     def test_rm_refuses_each_kept_tree_and_removes_a_candidate(self):
         for name in ("w-open", "w-nopr", "w-dirty", "w-unpushed", "w-proc", "w-job", "w-ignored"):
             with self.subTest(name=name):
