@@ -65,6 +65,8 @@ class WorktreeTests(unittest.TestCase):
         with open(os.path.join(self.trees["w-ignored"], "out", "r.npz"), "w") as f:
             f.write("結果\n")
         os.makedirs(os.path.join(self.trees["w-pycache"], ".pytest_cache"))
+        with open(os.path.join(self.trees["w-pycache"], ".pytest_cache", "README.md"), "w") as f:   # 空の場所は git に出ない
+            f.write("x")
         os.makedirs(os.path.join(self.trees["w-pycache"], "__pycache__"))
         with open(os.path.join(self.trees["w-pycache"], "__pycache__", "m.cpython-313.pyc"), "w") as f:
             f.write("x")
