@@ -73,7 +73,7 @@ SKIP_DIRS = {".git", "__pycache__", ".venv", "venv", "node_modules"}
 MAX_FILE = 5 * 1024 * 1024
 MAX_TOTAL = 64 * 1024 * 1024
 ARCHIVE_DIR = "arh-preserve-archive"
-PUBLIC = ("t0m0h1r0/ai-research-harness", "t0m0h1r0/basilisk-cupy")
+PUBLIC = ("t0m0h1r0/ai-research-harness", "t0m0h1r0/basilisk-cupy", "t0m0h1r0/ccd-two-phase")   # 研究のリポジトリの新しい名も（その 131 の段 0）
 DENY_NAMES = re.compile(r"(^|/)(\.credentials\.json|hosts\.yml|.*\.env|.*\.pem|.*\.key|id_(rsa|ed25519|ecdsa)(\.pub)?|"
                         r"\.netrc|\.git-credentials)$")
 SECRET_SHAPES = {

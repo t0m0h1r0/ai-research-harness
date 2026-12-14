@@ -67,6 +67,17 @@ class WaitsTests(unittest.TestCase):
         self.issues[key] = {"state": state, "pull_request": {"url": "x"}}           # pulls の実物の鍵：merged・merged_at・head.sha
         self.pulls[key] = {"merged": merged, "merged_at": merged_at if merged else None, "state": state, "head": {"sha": head}}
 
+    def test_new_research_name_reads_the_same_repository(self):
+        """その 131 の段 0：新しい名 ccd-two-phase#N も相手として受け、GitHub は今の名（basilisk-cupy）で読む（同じ番号）。"""
+        self.issues["basilisk-cupy#20"] = {"state": "closed"}
+        code, out = self.main("set", "a", "user", "ccd-two-phase#20")
+        self.assertEqual(code, 0, out)
+        _, r = self.rows(T0)
+        self.assertEqual(r["a"]["state"], "済んでいる（動かす）")
+        code, out = self.main("set", "a", "user", "other-repo#20")
+        self.assertNotEqual(code, 0)
+        self.assertIn("ccd-two-phase", out)
+
     def test_set_and_clear_write_local_records(self):
         code, out = self.main("set", "g", "verdict", "ai-research-harness#181", "--note", "C・E の判定待ち")
         self.assertEqual(code, 0, out)

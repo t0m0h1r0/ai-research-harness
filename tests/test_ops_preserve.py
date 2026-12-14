@@ -653,6 +653,7 @@ class PreserveTests(unittest.TestCase):
 
     def test_dest_is_not_a_public_repository(self):
         self.assertNotIn(PV.DEST, PV.PUBLIC)
+        self.assertIn("t0m0h1r0/ccd-two-phase", PV.PUBLIC)                       # その 131 の段 0：新しい名も公開の側
         self.assertEqual(PV.DEST, "t0m0h1r0/ai-research-preserve")
 
 

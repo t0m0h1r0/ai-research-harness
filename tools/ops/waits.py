@@ -56,7 +56,10 @@ SHA256 = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])")
 APPROVE_RE = re.compile(r"承認します|リリースの承認。")
 NOT_APPROVE_RE = re.compile(r"承認しません|承認できません|承認待ち|承認を待")
 OWNER = "t0m0h1r0"
-TARGET = re.compile(r"(basilisk-cupy|ai-research-harness)#([0-9]+)")
+# 研究のリポジトリの名の変更（ユーザーの指示その 131、basilisk-cupy#145 B 7682484560 の段 0）：移行の間は、旧い名と新しい名の
+# 両方を相手の形として受ける。どちらも同じリポジトリ（同じ番号）なので、GitHub を読む時は今の名 READ_AS で読む（段 2 で替える）
+READ_AS = {"basilisk-cupy": "basilisk-cupy", "ccd-two-phase": "basilisk-cupy", "ai-research-harness": "ai-research-harness"}
+TARGET = re.compile(r"(basilisk-cupy|ccd-two-phase|ai-research-harness)#([0-9]+)")
 DIR = ".arh-waits"
 
 
@@ -178,7 +181,7 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
     m = TARGET.fullmatch(t)
     if not m:
         raise Stop(f"相手の形が読めない（{t}）")
-    repo, n = f"{OWNER}/{m.group(1)}", m.group(2)
+    repo, n = f"{OWNER}/{READ_AS[m.group(1)]}", m.group(2)
     it = gh(run, f"repos/{repo}/issues/{n}")
     head = ""
     if "pull_request" in it:
@@ -515,7 +518,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             for t in a.on:
                 if not (TARGET.fullmatch(t) or (t.startswith("file:") and a.kind == "job"
                                                  and not any(ord(ch) < 32 or ord(ch) == 127 for ch in t))):   # E の #183
-                    raise Stop(f"相手は <basilisk-cupy|ai-research-harness>#番号（job は file:<場所>）：{t}")
+                    raise Stop(f"相手は <basilisk-cupy|ccd-two-phase|ai-research-harness>#番号（job は file:<場所>）：{t}")
             if a.kind not in ("empty", "user") and not a.on:
                 raise Stop(f"{a.kind} は相手が要る")
             if len(a.note) > 200:

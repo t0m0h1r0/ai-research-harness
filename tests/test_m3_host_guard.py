@@ -109,6 +109,11 @@ class HostGuardTest(unittest.TestCase):
                 self.clone(rel, kind)
                 self.assertStops("host-research-clone")
 
+    def test_research_clone_under_the_new_name_stops(self):
+        # その 131 の段 0：研究のリポジトリの新しい名のクローンでも、研究のホストの見込みとして止まる
+        self.clone("root/work/session-a/ccd-two-phase", "dir")
+        self.assertStops("host-research-clone")
+
     def test_same_name_without_git_is_not_counted(self):
         # 試験用のホストにある、名だけが同じ物（基盤の道具のクローンの profiles、展開の設定・状態の場所）は数えない
         # （0.7 の用意が試験用のホストで host-research-clone で止まった。#107、2026-12-02）
