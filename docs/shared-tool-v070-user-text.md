@@ -8,7 +8,8 @@
 **戻す時**（替えた後に、道具の動きがおかしいと B か F が言った時だけ）：下の「戻す文」を 1 回貼る。守りは替える文と同じで、版だけが前の承認済みの版（v0.6.3）です。
 
 ## 何をするか
-- 最初に、このホストが今の研究のホストかを確かめる（v0.6.0・v0.6.3 の文と同じ 9 つの条件。文字のまま）。1 つでも当たらなければ、何も変えずに止まる。
+- 1 行目で、作業の場所 `W` と共有の写しの場所 `A` を決める（v0.6.0 の文の 1 行目と同じ値）。
+- 最初に、このホストが今の研究のホストかを確かめる（v0.6.0・v0.6.3 の文と同じ 9 つの条件。文字のまま。`W`・`A` を使う）。1 つでも当たらなければ、何も変えずに止まる。
 - 次に、研究のホストに既に在る道具 `arh_env.py update`（v0.6.3 に入っている）を、版 v0.7.0 を名指して 1 回流す。`update` がする事（v0.6.0 の文の本体を関数にした物。守りは同じ）：
   - `release_check.py` で、GitHub のリリース v0.7.0 → タグの commit → #1 の F の固定の形の承認を照らす（承認が無ければ止まる）。
   - この写し・pin を読んでいる物の一覧を出す。push の前の門と pin がそろっている事を読む（そろわなければ止まる）。
@@ -30,12 +31,14 @@
 
 ## 今の研究のホストの root の端末に、次の「替える文」を 1 回貼る
 ```
-if [ ! -e /var/tmp/arh-bootstrap.sh ] && [ ! -e /var/tmp/arh-role.py ] && [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -e "$W/CLAUDE.md" ] && [ ! -e /etc/arh-test-host ] && [ ! -e /etc/pve ] && ps -eo args | grep -qE '^([^ ]*/)?(claude|[0-9][0-9.]*) (rc|remote-control)( |$)' && [ "$(git -C "$A" remote get-url origin 2>/dev/null)" = https://github.com/t0m0h1r0/ai-research-harness.git ] && python3 -I /opt/arh-tool/tools/ops/arh_env.py --work "$HOME/work" update --tag v0.7.0; then echo "== 上の最後の行を B に"; else echo "=== 止めた：上の行を B に（このホストが今の研究のホストでないか、update が止まった。update は止まる時に何も替えないか、替える前に戻す） ==="; fi
+W="$HOME/work"; A=/opt/arh-tool
+if [ ! -e /var/tmp/arh-bootstrap.sh ] && [ ! -e /var/tmp/arh-role.py ] && [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -e "$W/CLAUDE.md" ] && [ ! -e /etc/arh-test-host ] && [ ! -e /etc/pve ] && ps -eo args | grep -qE '^([^ ]*/)?(claude|[0-9][0-9.]*) (rc|remote-control)( |$)' && [ "$(git -C "$A" remote get-url origin 2>/dev/null)" = https://github.com/t0m0h1r0/ai-research-harness.git ] && python3 -I "$A/tools/ops/arh_env.py" --work "$W" update --tag v0.7.0; then echo "== 上の最後の行を B に"; else echo "=== 止めた：上の行を B に（このホストが今の研究のホストでないか、update が止まった。update は止まる時に何も替えないか、替える前に戻す） ==="; fi
 ```
 
 ## 戻す時だけ：今の研究のホストの root の端末に、次の「戻す文」を 1 回貼る
 ```
-if [ ! -e /var/tmp/arh-bootstrap.sh ] && [ ! -e /var/tmp/arh-role.py ] && [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -e "$W/CLAUDE.md" ] && [ ! -e /etc/arh-test-host ] && [ ! -e /etc/pve ] && ps -eo args | grep -qE '^([^ ]*/)?(claude|[0-9][0-9.]*) (rc|remote-control)( |$)' && [ "$(git -C "$A" remote get-url origin 2>/dev/null)" = https://github.com/t0m0h1r0/ai-research-harness.git ] && python3 -I /opt/arh-tool/tools/ops/arh_env.py --work "$HOME/work" update --tag v0.6.3; then echo "== 上の最後の行を B に"; else echo "=== 止めた：上の行を B に（このホストが今の研究のホストでないか、update が止まった。update は止まる時に何も替えないか、替える前に戻す） ==="; fi
+W="$HOME/work"; A=/opt/arh-tool
+if [ ! -e /var/tmp/arh-bootstrap.sh ] && [ ! -e /var/tmp/arh-role.py ] && [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -e "$W/CLAUDE.md" ] && [ ! -e /etc/arh-test-host ] && [ ! -e /etc/pve ] && ps -eo args | grep -qE '^([^ ]*/)?(claude|[0-9][0-9.]*) (rc|remote-control)( |$)' && [ "$(git -C "$A" remote get-url origin 2>/dev/null)" = https://github.com/t0m0h1r0/ai-research-harness.git ] && python3 -I "$A/tools/ops/arh_env.py" --work "$W" update --tag v0.6.3; then echo "== 上の最後の行を B に"; else echo "=== 止めた：上の行を B に（このホストが今の研究のホストでないか、update が止まった。update は止まる時に何も替えないか、替える前に戻す） ==="; fi
 ```
 
 ## してはならないこと

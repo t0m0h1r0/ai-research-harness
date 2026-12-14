@@ -16,7 +16,7 @@ ROOT = os.path.dirname(HERE)
 DOC = os.path.join(ROOT, "docs", "shared-tool-v070-user-text.md")
 OLD = "cfc845229b1c0fce6995562acc689939587fc684"                     # v0.6.3
 NEW = "ec2a74b49c574e0edc1a0492c1d337136727dfa3"                     # v0.7.0
-AE = "/opt/arh-tool/tools/ops/arh_env.py"
+AE = '"$A/tools/ops/arh_env.py"'
 
 
 def blocks(path=DOC):
@@ -42,9 +42,20 @@ class V070TextTests(unittest.TestCase):
     def test_guard_is_the_v060_guard_letter_for_letter(self):
         g = guard_line()
         self.assertTrue(g.endswith("; then"))
-        line = blocks()[0].strip()
-        self.assertTrue(line.startswith(g[:-len("; then")] + " && python3 -I " + AE), line[:200])
-        self.assertEqual(len(blocks()[0].strip().splitlines()), 1)
+        lines = blocks()[0].strip().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], 'W="$HOME/work"; A=/opt/arh-tool')                    # v0.6.0 の文の 1 行目と同じ値
+        self.assertTrue(lines[1].startswith(g[:-len("; then")] + " && python3 -I " + AE), lines[1][:200])
+
+    def test_every_variable_is_defined_before_it_is_used(self):
+        """#262 の C の要修正：守りの行は W・A を使う。文の中で、使う前に決めていない変数が無い事（HOME だけは端末の物）。"""
+        for b in blocks():
+            defined = {"HOME"}
+            for line in b.strip().splitlines():
+                used = set(re.findall(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)", line))
+                self.assertEqual(used - defined - set(re.findall(r"\b([A-Za-z_][A-Za-z0-9_]*)=", line.split(";")[0])), set(),
+                                 line[:120])
+                defined |= set(re.findall(r"(?:^|;\s*)([A-Za-z_][A-Za-z0-9_]*)=", line))
 
     def run_text(self, which, guard_true):
         tmp = tempfile.mkdtemp(prefix="arh-v070-text-")
@@ -57,7 +68,7 @@ class V070TextTests(unittest.TestCase):
         g = guard_line()[len("if "):-len("; then")]
         self.assertIn(g, b)
         b = b.replace(g, "true" if guard_true else "false", 1).replace(AE, fake, 1)
-        self.assertNotIn("/opt/", b)
+        self.assertNotIn("/opt/", b.replace("A=/opt/arh-tool", ""))
         p = subprocess.run(["bash", "-c", b], capture_output=True, text=True, timeout=60, env={"PATH": os.environ["PATH"], "HOME": tmp})
         calls = open(log).read().splitlines() if os.path.exists(log) else []
         return p.stdout, calls
