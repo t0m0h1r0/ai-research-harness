@@ -57,8 +57,8 @@ APPROVE_RE = re.compile(r"承認します|リリースの承認。")
 NOT_APPROVE_RE = re.compile(r"承認しません|承認できません|承認待ち|承認を待")
 OWNER = "t0m0h1r0"
 # 研究のリポジトリの名の変更（ユーザーの指示その 131、basilisk-cupy#145 B 7682484560 の段 0）：移行の間は、旧い名と新しい名の
-# 両方を相手の形として受ける。どちらも同じリポジトリ（同じ番号）なので、GitHub を読む時は今の名 READ_AS で読む（段 2 で替える）
-READ_AS = {"basilisk-cupy": "basilisk-cupy", "ccd-two-phase": "basilisk-cupy", "ai-research-harness": "ai-research-harness"}
+# 両方を相手の形として受ける。どちらも同じリポジトリ（同じ番号）なので、GitHub を読む時は今の名 READ_AS で読む（段 2：新しい名）
+READ_AS = {"basilisk-cupy": "ccd-two-phase", "ccd-two-phase": "ccd-two-phase", "ai-research-harness": "ai-research-harness"}
 TARGET = re.compile(r"(basilisk-cupy|ccd-two-phase|ai-research-harness)#([0-9]+)")
 DIR = ".arh-waits"
 

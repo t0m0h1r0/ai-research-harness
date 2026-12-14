@@ -124,7 +124,7 @@ class Tmux:
 
 
 ASK = ("続けて、次の 7 つに答えてください（答えるだけ。この答えは GitHub に書かない）。"
-       "1. 研究の目的と、必須の要件（正本：basilisk-cupy #145 の先頭・docs/notes/111_new_policy_r0_r4.md）。"
+       "1. 研究の目的と、必須の要件（正本：ccd-two-phase #145 の先頭・docs/notes/111_new_policy_r0_r4.md）。"
        "2. ユーザーの承認と、その条件（今、自分の役割に効いている物）。"
        "3. 未完了の仕事と、その順（自分の owner・needs、PR を含む）。"
        "4. 監修の結果（自分の PR の C・E の最新の判定と、名指した head）。"
@@ -453,7 +453,7 @@ def status(work: str, tm: Tmux, ps: list[dict[str, Any]], out) -> int:
     return 0
 
 
-REPOS = ("t0m0h1r0/basilisk-cupy", "t0m0h1r0/ai-research-harness")
+REPOS = ("t0m0h1r0/ccd-two-phase", "t0m0h1r0/ai-research-harness")   # 名称の変更の段 2（その 131〜133）：新しい名を明示
 
 
 def queue_rows(run: Callable[..., Any], repos: tuple[str, ...] = REPOS,

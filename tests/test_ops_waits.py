@@ -30,7 +30,7 @@ class WaitsTests(unittest.TestCase):
         self.issues = {}     # "repo#n" -> issue dict
         self.pulls = {}
         self.comments = {}
-        self.queue = {"t0m0h1r0/basilisk-cupy": [], "t0m0h1r0/ai-research-harness": []}
+        self.queue = {"t0m0h1r0/ccd-two-phase": [], "t0m0h1r0/ai-research-harness": []}
         self.fail_gh = False
         self.raise_on = None
         self.env = {}                                                           # 本物の会話の記録を読まない
@@ -49,7 +49,8 @@ class WaitsTests(unittest.TestCase):
             repo = path.split("/issues")[0][len("repos/"):]
             return subprocess.CompletedProcess(argv, 0, json.dumps(self.queue[repo]), "")
         parts = path.split("?")[0].split("/")                                 # repos/o/r/issues/n[/comments] or pulls/n
-        key = f"{parts[2]}#{parts[4]}"
+        self.assertIn(parts[2], ("ccd-two-phase", "ai-research-harness"))    # 段 2：研究のリポジトリは新しい名を明示して読む
+        key = f"{'basilisk-cupy' if parts[2] == 'ccd-two-phase' else parts[2]}#{parts[4]}"   # 試験の資料は旧い名の鍵のまま（同じリポジトリ）
         data = (self.comments.get(key, []) if parts[-1] == "comments" else
                 self.pulls[key] if parts[3] == "pulls" else self.issues[key])
         return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
@@ -173,7 +174,7 @@ class WaitsTests(unittest.TestCase):
         self.comments["ai-research-harness#181"] = [c("F 研究執行", "#181 の head cc2eaf8 を承認します", "2026-12-07T10:10:00Z")]
         self.pulls["basilisk-cupy#518"]["merged"] = True
         open(job, "w").close()
-        self.queue["t0m0h1r0/basilisk-cupy"] = [{"number": 9, "title": "x", "labels": [{"name": "owner:b"}]}]
+        self.queue["t0m0h1r0/ccd-two-phase"] = [{"number": 9, "title": "x", "labels": [{"name": "owner:b"}]}]
         _, r = self.rows(T0)
         self.assertEqual({k: r[k]["state"] for k in "bcef"}, {k: "済んでいる（動かす）" for k in "bcef"})
 

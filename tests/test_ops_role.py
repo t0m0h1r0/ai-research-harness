@@ -351,7 +351,7 @@ class RoleTests(unittest.TestCase):
 
 
     # v0.2.0-3：キューの一覧と、#172 の軽微
-    ITEMS = {"t0m0h1r0/basilisk-cupy": [                                     # gh api repos/R/issues の実物の形（鍵の名）から
+    ITEMS = {"t0m0h1r0/ccd-two-phase": [                                     # gh api repos/R/issues の実物の形（鍵の名）から
         {"number": 575, "title": "案 A′ 段 1b の台本", "labels": [{"name": "owner:a"}, {"name": "status:review"},
                                                                    {"name": "needs:c"}, {"name": "needs:e"}],
          "pull_request": {"url": "x"}},
@@ -400,9 +400,9 @@ class RoleTests(unittest.TestCase):
         self.assertIn("| e | 0 | 1 |", out)
         self.assertIn("| g | 1 | 0 |", out)
         self.assertIn("| f | 0 | 0 |", out)
-        self.assertIn("  a owner：basilisk-cupy#575（PR） review 案 A′ 段 1b の台本", out)
-        self.assertIn("  c needs：basilisk-cupy#575（PR） review", out)
-        self.assertIn("  b owner：basilisk-cupy#442 blocked 判断待ち", out)
+        self.assertIn("  a owner：ccd-two-phase#575（PR） review 案 A′ 段 1b の台本", out)
+        self.assertIn("  c needs：ccd-two-phase#575（PR） review", out)
+        self.assertIn("  b owner：ccd-two-phase#442 blocked 判断待ち", out)
         self.assertIn("  g owner：ai-research-harness#20 doing M4", out)
         self.assertNotIn("キュー", self.qmain("status")[1])                     # --queue なしは読まない
 
@@ -678,7 +678,7 @@ while :; do echo "偽の最初の答え"; sleep 0.2; done
         self.assertEqual((mk["stopped"], mk["reason"], mk["signal"], mk["task"], mk["handover"]),
                          ("2026-12-06T16:00:00Z", "利用枠の枯渇の前に止めた", "SIGTERM", "t0m0h1r0/ai-research-harness#20",
                           rec["handover"]))
-        self.assertEqual(mk["queue"], ["owner：basilisk-cupy#575（PR） review 案 A′ 段 1b の台本"])
+        self.assertEqual(mk["queue"], ["owner：ccd-two-phase#575（PR） review 案 A′ 段 1b の台本"])
         self.assertEqual(os.stat(os.path.join(self.work, ".arh-roles", "a.stopped.json")).st_mode & 0o777, 0o600)
         os.remove(os.path.join(self.work, "session-a", "argv.txt"))
         code, out = self.main("start", "a")                                  # 1 つの命令で戻る（--task なし）

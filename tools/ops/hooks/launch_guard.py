@@ -22,7 +22,7 @@ import re
 import sys
 
 TOOL = os.path.expanduser("~/.claude/arh-launch.py")
-EXPECT_TOOL_SHA256 = "6c2f9e80dee9ce7d931d5cbd65a2b85d025c7004003dcdb37940efd82baebbea"   # 基盤の main の launch_approved.py
+EXPECT_TOOL_SHA256 = "a34591e090d51c35f7a7996bdc7611d3a5476eba4ee6ec8379e3761a31f3970d"   # 基盤の main の launch_approved.py
 WORD = "arh-launch"
 SHELL = re.compile(r"[;&|`$()<>{}\\'\"\n\r]")     # 起動の道具の引数には要らない記号
 

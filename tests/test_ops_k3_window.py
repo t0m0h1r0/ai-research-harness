@@ -24,8 +24,8 @@ class FakeGH:
 
     def __init__(self, research_issues, research_open, events, harness_issues=(), harness_open=(), fail=()):
         self.routes = {
-            "repos/t0m0h1r0/basilisk-cupy/issues?state=open": research_open,
-            "repos/t0m0h1r0/basilisk-cupy/issues?state=all": research_issues,
+            "repos/t0m0h1r0/ccd-two-phase/issues?state=open": research_open,
+            "repos/t0m0h1r0/ccd-two-phase/issues?state=all": research_issues,
             "repos/t0m0h1r0/ai-research-harness/issues?state=open": harness_open,
             "repos/t0m0h1r0/ai-research-harness/issues?state=all": harness_issues,
         }
@@ -127,7 +127,7 @@ class WindowTests(unittest.TestCase):
 
     def test_read_failure_stops_without_partial_output(self):
         fake = data_one_short_pr()
-        fake.fail = ("repos/t0m0h1r0/basilisk-cupy/issues/10/events",)
+        fake.fail = ("repos/t0m0h1r0/ccd-two-phase/issues/10/events",)
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             code = KW.main(["--profile", PROFILE, "2026-12-06T02:00:00Z..2026-12-06T03:00:00Z"], run=fake)
@@ -150,7 +150,7 @@ class SelfCheckTests(unittest.TestCase):
             self.assertEqual(KW.main(["--profile", PROFILE, "--self-check"], run=data_one_short_pr(), now=self.NOW), 0)
         self.assertEqual(json.loads(out.getvalue())["既知の答え"], "一致")
         bad = data_one_short_pr()
-        bad.routes["repos/t0m0h1r0/basilisk-cupy/issues?state=open"] = [issue(11, "2026-12-06T01:00:00Z", ["owner:c"])]
+        bad.routes["repos/t0m0h1r0/ccd-two-phase/issues?state=open"] = [issue(11, "2026-12-06T01:00:00Z", ["owner:c"])]
         out = io.StringIO()
         with redirect_stdout(out):
             self.assertEqual(KW.main(["--profile", PROFILE, "--self-check"], run=bad, now=self.NOW), 1)
