@@ -159,7 +159,7 @@ def jobs_inside(path: str, work: str, proc: str = "/proc") -> int:
 
 
 def judge_tree(run: Callable[..., Any], clone: str, tree: dict[str, str], work: str, proc: str = "/proc") -> tuple[bool, list[str]]:
-    """(消してよい候補か, 理由の語)。6 つの判定：PR の状態・commit していない変更・無視された物（__pycache__・*.pyc を除く）・push していない commit・中の処理・流れているジョブ。"""
+    """(消してよい候補か, 理由の語)。6 つの判定：PR の状態・commit していない変更・無視された物（__pycache__・.pytest_cache・*.pyc を除く）・push していない commit・中の処理・流れているジョブ。"""
     why, ok = [], True
     st, pr_ok = pr_state(run, clone, tree)
     why.append(st)
@@ -170,10 +170,10 @@ def judge_tree(run: Callable[..., Any], clone: str, tree: dict[str, str], work: 
     elif dirty.strip():
         why.append(f"commit していない変更 {len(dirty.strip().splitlines())}"); ok = False
     # #263 C 7689587690：.gitignore された物（npz・出力など）は status --porcelain に出ず、git worktree remove は強制なしでも
-    # 黙って消す。作り直せる物（__pycache__・*.pyc）だけを除き、無視された物が在れば残す
+    # 黙って消す。作り直せる物（__pycache__・.pytest_cache・*.pyc：#263 E 7689617274）だけを除き、無視された物が在れば残す
     code, ign = git_r(run, tree["path"], "status", "--porcelain", "--ignored")
     keep_ign = [l[3:] for l in ign.splitlines() if l.startswith("!! ")
-                and not (l[3:].rstrip("/").endswith(".pyc") or "__pycache__" in l[3:].rstrip("/").split("/"))] if code == 0 else None
+                and not (l[3:].rstrip("/").endswith(".pyc") or {"__pycache__", ".pytest_cache"} & set(l[3:].rstrip("/").split("/")))] if code == 0 else None
     if keep_ign is None:
         why.append("無視された物を読めない"); ok = False
     elif keep_ign:

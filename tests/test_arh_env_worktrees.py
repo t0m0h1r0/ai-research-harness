@@ -60,10 +60,11 @@ class WorktreeTests(unittest.TestCase):
             self.trees[name] = p
             self.PRS = dict(self.PRS, **{name: [{"number": 21, "state": "closed", "merged_at": "2026-12-13T00:00:00Z"}]})
         with open(os.path.join(self.clone, ".git", "info", "exclude"), "a") as f:    # 無視の決めは、全ての木に共通の場所
-            f.write("*.npz\nout/\n__pycache__/\n*.pyc\n")
+            f.write("*.npz\nout/\n__pycache__/\n*.pyc\n.pytest_cache/\n")
         os.makedirs(os.path.join(self.trees["w-ignored"], "out"))
         with open(os.path.join(self.trees["w-ignored"], "out", "r.npz"), "w") as f:
             f.write("結果\n")
+        os.makedirs(os.path.join(self.trees["w-pycache"], ".pytest_cache"))
         os.makedirs(os.path.join(self.trees["w-pycache"], "__pycache__"))
         with open(os.path.join(self.trees["w-pycache"], "__pycache__", "m.cpython-313.pyc"), "w") as f:
             f.write("x")
@@ -145,6 +146,33 @@ class WorktreeTests(unittest.TestCase):
         t = self.rows()
         self.assertEqual(self.kind(t, "w-merged"), "残す")
         self.assertIn("無視された物を読めない", t)
+
+    def test_process_and_job_below_the_tree_and_unreadable_proc(self):
+        """#263 E の Minor：処理・ジョブの作業の場所が木の下の場所でも残す。/proc が読めなければ残す。"""
+        sub = os.path.join(self.trees["w-merged"], "a", "b")
+        os.makedirs(sub)
+        os.makedirs(os.path.join(self.proc, "7777"))
+        os.symlink(sub, os.path.join(self.proc, "7777", "cwd"))
+        self.assertIn("中に作業の場所を持つ処理 1", next(l for l in self.rows().splitlines() if self.trees["w-merged"] + "（" in l))
+        os.remove(os.path.join(self.proc, "7777", "cwd"))
+        jd = os.path.join(self.work, "session-g", "jobs", "j2")
+        os.makedirs(jd)
+        with open(os.path.join(jd, "job.json"), "w") as f:
+            json.dump({"cwd": os.path.join(self.trees["w-closed"], "x"), "pid": 7777}, f)
+        self.assertIn("流れているジョブ 1", next(l for l in self.rows().splitlines() if self.trees["w-closed"] + "（" in l))
+        self.proc = os.path.join(self.tmp, "no-proc")
+        self.assertIn("中の処理を読めない", next(l for l in self.rows().splitlines() if self.trees["w-detached"] + "（" in l))
+
+    def test_latest_pr_decides_and_paths_are_compared_by_realpath(self):
+        self.PRS = dict(self.PRS, **{"w-merged": [{"number": 30, "state": "closed", "merged_at": "2026-12-13T00:00:00Z"},
+                                                  {"number": 31, "state": "open", "merged_at": None}]})
+        self.assertEqual(self.kind(self.rows(), "w-merged"), "残す")                        # 最新の PR（#31）が開いている
+        self.PRS = dict(self.PRS, **{"w-merged": [{"number": 30, "state": "closed", "merged_at": "2026-12-13T00:00:00Z"}]})
+        link = os.path.join(self.tmp, "link-to-trees")
+        os.symlink(os.path.join(self.work, "session-g", "trees"), link)
+        code, out = self.rm(os.path.join(link, "w-merged"))                                # リンクを通した道でも同じ木
+        self.assertEqual(code, 0, out)
+        self.assertFalse(os.path.exists(self.trees["w-merged"]))
 
     def test_rm_refuses_each_kept_tree_and_removes_a_candidate(self):
         for name in ("w-open", "w-nopr", "w-dirty", "w-unpushed", "w-proc", "w-job", "w-ignored"):
