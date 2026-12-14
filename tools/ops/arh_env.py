@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import json
 import os
 import re
 import stat
@@ -61,6 +62,144 @@ def resume_marks(work: str) -> str:
     return f"{len(done)}/{len(RESUME_STEPS)}（済み：{'・'.join(done) or '無い'}）"
 
 
+# v0.7.3（#1 F 7681519380）：作業の木の読むだけの一覧と、守りつきの消し。5 つの判定のどれかが当たる木は「残す」で、消しは断る
+# （--force は作らない）。ほかの役割の木は読むだけ（git は --no-optional-locks）。消すのは、持ち主が自分の木だけ。
+def git_r(run: Callable[..., Any], repo: str, *args: str, timeout: int = 60) -> tuple[int | None, str]:
+    return call(run, ["git", "--no-optional-locks", "-C", repo, *args], timeout=timeout)
+
+
+def worktrees_of(run: Callable[..., Any], clone: str) -> list[dict[str, str]]:
+    """クローンの作業の木（主の木を除く）：[{path, branch, head}]。"""
+    code, text = git_r(run, clone, "worktree", "list", "--porcelain")
+    if code != 0:
+        return []
+    trees, cur = [], {}
+    for line in text.splitlines() + [""]:
+        if not line.strip():
+            if cur:
+                trees.append(cur)
+            cur = {}
+            continue
+        k, _, v = line.partition(" ")
+        cur[k] = v
+    out = []
+    for t in trees[1:]:                                           # 1 つ目は主の木
+        out.append({"path": t.get("worktree", ""), "head": t.get("HEAD", ""),
+                    "branch": t.get("branch", "").replace("refs/heads/", "")})
+    return out
+
+
+def repo_slug(run: Callable[..., Any], clone: str) -> str | None:
+    code, url = git_r(run, clone, "remote", "get-url", "origin")
+    m = re.search(r"github\.com[:/]([^/\s]+/[^/\s]+?)(?:\.git)?\s*$", url or "") if code == 0 else None
+    return m.group(1) if m else None
+
+
+def pr_state(run: Callable[..., Any], clone: str, tree: dict[str, str]) -> tuple[str, bool]:
+    """(PR の状態の語, 消してよい側か)。切り離した head は、main の祖先なら消してよい側。読めなければ「読めない」で残す側。"""
+    if not tree["branch"]:
+        code, _ = git_r(run, clone, "merge-base", "--is-ancestor", tree["head"], "origin/main")
+        return ("切り離した head・main に在る", True) if code == 0 else ("切り離した head・main に無い", False)
+    slug = repo_slug(run, clone)
+    if not slug:
+        return "読めない（remote の形）", False
+    owner = slug.split("/")[0]
+    code, text = call(run, ["gh", "api", f"repos/{slug}/pulls?state=all&head={owner}:{tree['branch']}&per_page=100"])
+    try:
+        prs = json.loads(text) if code == 0 else None
+    except ValueError:
+        prs = None
+    if not isinstance(prs, list):
+        return "読めない（GitHub）", False
+    if not prs:
+        return "PR 無し", False
+    p = max(prs, key=lambda x: x.get("number", 0))
+    if p.get("merged_at"):
+        return f"#{p.get('number')} マージ済み", True
+    if p.get("state") == "closed":
+        return f"#{p.get('number')} 閉じた", True
+    return f"#{p.get('number')} 開いている", False
+
+
+def procs_inside(path: str, proc: str = "/proc") -> int:
+    """作業の場所（cwd）がその木の中に在る処理の数。"""
+    root, n = os.path.realpath(path), 0
+    try:
+        pids = [d for d in os.listdir(proc) if d.isdigit()]
+    except OSError:
+        return -1
+    for d in pids:
+        try:
+            cwd = os.path.realpath(os.readlink(os.path.join(proc, d, "cwd")))
+        except OSError:
+            continue
+        if cwd == root or cwd.startswith(root + os.sep):
+            n += 1
+    return n
+
+
+def jobs_inside(path: str, work: str, proc: str = "/proc") -> int:
+    """流れているジョブ（研究のリポジトリの job_state.py の印：job.json の cwd がその木の中・exit の印が無い・処理が生きている）の数。"""
+    root, n = os.path.realpath(path), 0
+    for jf in glob.glob(os.path.join(work, "session-*", "**", "job.json"), recursive=True):
+        d = os.path.dirname(jf)
+        try:
+            with open(jf, encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            continue
+        cwd = os.path.realpath(str(meta.get("cwd") or ""))
+        if not (cwd == root or cwd.startswith(root + os.sep)) or os.path.exists(os.path.join(d, "exit")):
+            continue
+        if os.path.exists(os.path.join(proc, str(meta.get("pid")))):
+            n += 1
+    return n
+
+
+def judge_tree(run: Callable[..., Any], clone: str, tree: dict[str, str], work: str, proc: str = "/proc") -> tuple[bool, list[str]]:
+    """(消してよい候補か, 理由の語)。5 つの判定：PR の状態・commit していない変更・push していない commit・中の処理・流れているジョブ。"""
+    why, ok = [], True
+    st, pr_ok = pr_state(run, clone, tree)
+    why.append(st)
+    ok &= pr_ok
+    code, dirty = git_r(run, tree["path"], "status", "--porcelain")
+    if code != 0:
+        why.append("変更を読めない"); ok = False
+    elif dirty.strip():
+        why.append(f"commit していない変更 {len(dirty.strip().splitlines())}"); ok = False
+    code, un = git_r(run, tree["path"], "rev-list", "--count", "HEAD", "--not", "--remotes")
+    if code != 0 or not un.strip().isdigit():
+        why.append("push していない commit を読めない"); ok = False
+    elif int(un) > 0:
+        why.append(f"push していない commit {int(un)}"); ok = False
+    n = procs_inside(tree["path"], proc)
+    if n != 0:
+        why.append("中の処理を読めない" if n < 0 else f"中に作業の場所を持つ処理 {n}"); ok = False
+    j = jobs_inside(tree["path"], work, proc)
+    if j:
+        why.append(f"流れているジョブ {j}"); ok = False
+    return ok, why
+
+
+def role_clones(work: str, role: str) -> list[str]:
+    base = os.path.join(work, f"session-{role}")
+    return sorted(d for d in glob.glob(os.path.join(base, "*")) if os.path.isdir(os.path.join(d, ".git")))
+
+
+def tree_rows(a: argparse.Namespace, run: Callable[..., Any], out, proc: str = "/proc") -> int:
+    print(f"== 作業の木（役割 {a.role}。読むだけ。消すのは持ち主が `arh_env.py --work <作業> worktree-rm --role {a.role} <木>`）",
+          file=out)
+    cand = keep = 0
+    for clone in role_clones(a.work, a.role):
+        for t in worktrees_of(run, clone):
+            ok, why = judge_tree(run, clone, t, a.work, proc)
+            cand += ok
+            keep += not ok
+            print(f"   - [{'消してよい候補' if ok else '残す'}] {t['path']}（{t['branch'] or t['head'][:7]}）：{'・'.join(why)}", file=out)
+    print(f"== 作業の木：消してよい候補 {cand}・残す {keep}", file=out)
+    return 0
+
+
 def status(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> int:
     w = ["--work", a.work]
     rows = [("環境の印", tool("envmark.py", *w, "status"), {0, 2, 3, 4}),
@@ -77,6 +216,8 @@ def status(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
             print("   " + line, file=out)
     print(f"== 最後の保全の書庫のファイル：{last_archive(home)}", file=out)
     print(f"== 再開の段の印：{resume_marks(a.work)}", file=out)
+    if getattr(a, "role", None):
+        tree_rows(a, run, out)
     return 1 if unread else 0
 
 
@@ -384,13 +525,39 @@ def resume(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     return 0
 
 
+def worktree_rm(a: argparse.Namespace, run: Callable[..., Any], out, home: str, proc: str = "/proc") -> int:
+    """守りつきの消し：持ち主が自分の木だけ。5 つの判定のどれかが当たれば断る（強制の引数は作らない）。"""
+    target = os.path.realpath(a.path)
+    for clone in role_clones(a.work, a.role):
+        for t in worktrees_of(run, clone):
+            if os.path.realpath(t["path"]) != target:
+                continue
+            ok, why = judge_tree(run, clone, t, a.work, proc)
+            if not ok:
+                print(f"=== 断った：{t['path']} は残す（{'・'.join(why)}）。何も消していない ===", file=out)
+                return 1
+            code, text = git_r(run, clone, "worktree", "remove", t["path"])
+            if code != 0:
+                print(f"=== 断った：git が消さなかった（終了 {code}）。{text.strip()[-200:]} ===", file=out)
+                return 1
+            print(f"== 消した：{t['path']}（{'・'.join(why)}）", file=out)
+            return 0
+    print(f"=== 断った：{a.path} は役割 {a.role} のクローンの作業の木でない（ほかの役割の木・主の木は消さない）。何も消していない ===",
+          file=out)
+    return 1
+
+
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout,
          home: str | None = None) -> int:
     ap = argparse.ArgumentParser(prog="arh_env.py")
     ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
     ap.add_argument("--opt", default="/opt")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("status", help="環境の状態を段ごとに並べる（読むだけ）")
+    stp = sub.add_parser("status", help="環境の状態を段ごとに並べる（読むだけ）")
+    stp.add_argument("--role", choices=tuple("abcdefg"), help="その役割の作業の木の一覧も出す（v0.7.3）")
+    wr = sub.add_parser("worktree-rm", help="守りつきの作業の木の消し（自分の木だけ。5 つの判定のどれかが当たれば断る）")
+    wr.add_argument("--role", required=True, choices=tuple("abcdefg"))
+    wr.add_argument("path")
     sub.add_parser("doctor", help="前提の確かめと、外れた所の次の命令（読むだけ）")
     bk = sub.add_parser("backup", help="手で保全を取る（preserve.py を呼ぶだけ）")
     bk.add_argument("--triggers", help="定期の起動の一覧（list_triggers の結果のファイル）")
