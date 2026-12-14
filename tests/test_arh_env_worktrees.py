@@ -53,6 +53,20 @@ class WorktreeTests(unittest.TestCase):
         with open(os.path.join(self.trees["w-dirty"], "x.txt"), "w") as f:
             f.write("手の変更\n")
         git("commit", "-q", "--allow-empty", "-m", "local only", cwd=self.trees["w-unpushed"])
+        for name in ("w-ignored", "w-pycache"):                                      # #263 C：.gitignore された物
+            p = os.path.join(self.work, "session-g", "trees", name)
+            git("worktree", "add", "-q", "-b", name, p, "main", cwd=self.clone)
+            git("update-ref", f"refs/remotes/origin/{name}", "HEAD", cwd=p)
+            self.trees[name] = p
+            self.PRS = dict(self.PRS, **{name: [{"number": 21, "state": "closed", "merged_at": "2026-12-13T00:00:00Z"}]})
+        with open(os.path.join(self.clone, ".git", "info", "exclude"), "a") as f:    # 無視の決めは、全ての木に共通の場所
+            f.write("*.npz\nout/\n__pycache__/\n*.pyc\n")
+        os.makedirs(os.path.join(self.trees["w-ignored"], "out"))
+        with open(os.path.join(self.trees["w-ignored"], "out", "r.npz"), "w") as f:
+            f.write("結果\n")
+        os.makedirs(os.path.join(self.trees["w-pycache"], "__pycache__"))
+        with open(os.path.join(self.trees["w-pycache"], "__pycache__", "m.cpython-313.pyc"), "w") as f:
+            f.write("x")
         p = os.path.join(self.work, "session-g", "trees", "w-detached")
         git("worktree", "add", "-q", "--detach", p, "main", cwd=self.clone)
         self.trees["w-detached"] = p
@@ -96,7 +110,7 @@ class WorktreeTests(unittest.TestCase):
     def test_known_answer_rows(self):
         t = self.rows()
         want = {"w-merged": "候補", "w-closed": "候補", "w-detached": "候補", "w-open": "残す", "w-nopr": "残す",
-                "w-dirty": "残す", "w-unpushed": "残す", "w-proc": "残す", "w-job": "残す", "w-detached-off": "残す"}
+                "w-dirty": "残す", "w-unpushed": "残す", "w-proc": "残す", "w-job": "残す", "w-detached-off": "残す", "w-ignored": "残す", "w-pycache": "候補"}
         self.assertEqual({n: self.kind(t, n) for n in want}, want, t)
         self.assertIn("commit していない変更 1", t)
         self.assertIn("push していない commit 1", t)
@@ -105,7 +119,10 @@ class WorktreeTests(unittest.TestCase):
         self.assertIn("#13 開いている", t)
         self.assertIn("PR 無し", t)
         self.assertIn("切り離した head・main に在る", t)
-        self.assertIn("消してよい候補 3・残す 7", t)
+        self.assertIn("消してよい候補 4・残す 8", t)
+        self.assertIn("無視された物（.gitignore。出力など）1", t)
+        line = next(l for l in t.splitlines() if self.trees["w-ignored"] + "（" in l)
+        self.assertNotIn("commit していない変更", line)                                  # 無視された物の判定で残す（別の理由でない）
         self.assertIn("切り離した head・main に無い", t)
         self.assertNotIn(self.clone + "（", t)                                            # 主の木は並べない
 
@@ -122,12 +139,13 @@ class WorktreeTests(unittest.TestCase):
         self.assertIn("読めない（GitHub）", t)
 
     def test_rm_refuses_each_kept_tree_and_removes_a_candidate(self):
-        for name in ("w-open", "w-nopr", "w-dirty", "w-unpushed", "w-proc", "w-job"):
+        for name in ("w-open", "w-nopr", "w-dirty", "w-unpushed", "w-proc", "w-job", "w-ignored"):
             with self.subTest(name=name):
                 code, out = self.rm(self.trees[name])
                 self.assertEqual(code, 1, out)
                 self.assertIn("=== 断った", out)
                 self.assertTrue(os.path.isdir(self.trees[name]))
+        self.assertTrue(os.path.exists(os.path.join(self.trees["w-ignored"], "out", "r.npz")))   # 無視された結果が残る
         code, out = self.rm(self.trees["w-merged"])
         self.assertEqual(code, 0, out)
         self.assertFalse(os.path.exists(self.trees["w-merged"]))

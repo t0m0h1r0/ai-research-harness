@@ -64,7 +64,7 @@ def resume_marks(work: str) -> str:
     return f"{len(done)}/{len(RESUME_STEPS)}（済み：{'・'.join(done) or '無い'}）"
 
 
-# v0.7.3（#1 F 7681519380）：作業の木の読むだけの一覧と、守りつきの消し。5 つの判定のどれかが当たる木は「残す」で、消しは断る
+# v0.7.3（#1 F 7681519380）：作業の木の読むだけの一覧と、守りつきの消し。6 つの判定（#263 C で無視された物を足した）のどれかが当たる木は「残す」で、消しは断る
 # （--force は作らない）。ほかの役割の木は読むだけ（git は --no-optional-locks）。消すのは、持ち主が自分の木だけ。
 def git_r(run: Callable[..., Any], repo: str, *args: str, timeout: int = 60) -> tuple[int | None, str]:
     return call(run, ["git", "--no-optional-locks", "-C", repo, *args], timeout=timeout)
@@ -159,7 +159,7 @@ def jobs_inside(path: str, work: str, proc: str = "/proc") -> int:
 
 
 def judge_tree(run: Callable[..., Any], clone: str, tree: dict[str, str], work: str, proc: str = "/proc") -> tuple[bool, list[str]]:
-    """(消してよい候補か, 理由の語)。5 つの判定：PR の状態・commit していない変更・push していない commit・中の処理・流れているジョブ。"""
+    """(消してよい候補か, 理由の語)。6 つの判定：PR の状態・commit していない変更・無視された物（__pycache__・*.pyc を除く）・push していない commit・中の処理・流れているジョブ。"""
     why, ok = [], True
     st, pr_ok = pr_state(run, clone, tree)
     why.append(st)
@@ -169,6 +169,15 @@ def judge_tree(run: Callable[..., Any], clone: str, tree: dict[str, str], work: 
         why.append("変更を読めない"); ok = False
     elif dirty.strip():
         why.append(f"commit していない変更 {len(dirty.strip().splitlines())}"); ok = False
+    # #263 C 7689587690：.gitignore された物（npz・出力など）は status --porcelain に出ず、git worktree remove は強制なしでも
+    # 黙って消す。作り直せる物（__pycache__・*.pyc）だけを除き、無視された物が在れば残す
+    code, ign = git_r(run, tree["path"], "status", "--porcelain", "--ignored")
+    keep_ign = [l[3:] for l in ign.splitlines() if l.startswith("!! ")
+                and not (l[3:].rstrip("/").endswith(".pyc") or "__pycache__" in l[3:].rstrip("/").split("/"))] if code == 0 else None
+    if keep_ign is None:
+        why.append("無視された物を読めない"); ok = False
+    elif keep_ign:
+        why.append(f"無視された物（.gitignore。出力など）{len(keep_ign)}"); ok = False
     code, un = git_r(run, tree["path"], "rev-list", "--count", "HEAD", "--not", "--remotes")
     if code != 0 or not un.strip().isdigit():
         why.append("push していない commit を読めない"); ok = False
@@ -528,7 +537,7 @@ def resume(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
 
 
 def worktree_rm(a: argparse.Namespace, run: Callable[..., Any], out, home: str, proc: str = "/proc") -> int:
-    """守りつきの消し：持ち主が自分の木だけ。5 つの判定のどれかが当たれば断る（強制の引数は作らない）。"""
+    """守りつきの消し：持ち主が自分の木だけ。6 つの判定のどれかが当たれば断る（強制の引数は作らない）。"""
     target = os.path.realpath(a.path)
     for clone in role_clones(a.work, a.role):
         for t in worktrees_of(run, clone):
