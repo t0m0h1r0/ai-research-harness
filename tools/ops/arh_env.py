@@ -10,6 +10,7 @@
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] mark <段>
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] status --role <a〜g>            （v0.7.3：作業の木の一覧も）
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] worktree-rm --role <a〜g> <木>   （v0.7.3：守りつきの消し）
+    （status --role g は、G の研究のクローンの push の前のフックが版の物と同じかも出す：#266）
 
 status：環境の印（envmark.py status）・役割の状態（role.py status）・push の前の門と pin（restore.py --check-gates）・
   待ちの記録（waits.py check）・最後の保全の書庫のファイルの時刻・再開の段の印（<作業>/.arh-resume/）を、段ごとに並べる。
@@ -27,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import glob
+import hashlib
 import json
 import os
 import re
@@ -197,6 +199,53 @@ def role_clones(work: str, role: str) -> list[str]:
     return sorted(d for d in glob.glob(os.path.join(base, "*")) if os.path.isdir(os.path.join(d, ".git")))
 
 
+G_HOOK = os.path.join(HERE, "research_hooks", "g_pre_push.sh")     # #266：G の研究のクローンのフックの版（中身は #427 の物のまま）
+RESEARCH_REPO = re.compile(r"[/:]t0m0h1r0/(ccd-two-phase|basilisk-cupy)(\.git)?$")
+
+
+def _sha_file(path: str) -> str | None:
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def g_hook_rows(a: argparse.Namespace, run: Callable[..., Any], out) -> int:
+    """#266：G の研究のリポジトリのクローンごとに、.git/hooks/pre-push が版の物（research_hooks/g_pre_push.sh）と同じか。
+    読むだけ（直さない・置かない）。返す：外れの数。クローンが無い時も外れ（技術の層が無い）。"""
+    want = _sha_file(G_HOOK)
+    print("== G の研究のクローンの push の前のフック（読むだけ。#266・研究 #427：枝ごとの場所・main・削除・巻き戻しを止める層）", file=out)
+    bad = n = 0
+    for clone in role_clones(a.work, "g"):
+        code, url = call(run, ["git", "--no-optional-locks", "-C", clone, "config", "--get", "remote.origin.url"])
+        if code != 0 or not RESEARCH_REPO.search(url.strip()):
+            continue
+        n += 1
+        code, hooks = call(run, ["git", "--no-optional-locks", "-C", clone, "rev-parse", "--git-path", "hooks"])
+        hp = os.path.join(clone, hooks.strip(), "pre-push") if code == 0 and hooks.strip() else None
+        got = _sha_file(hp) if hp and not os.path.islink(hp) else None
+        exe = bool(hp) and os.path.isfile(hp) and os.access(hp, os.X_OK)
+        if want is None:
+            word = "止まる：版のフックが読めない"
+        elif got is None:
+            word = "止まる：フックが無い（リンクも無いと数える）"
+        elif got != want:
+            word = "止まる：フックが版の物と違う"
+        elif not exe:
+            word = "止まる：フックに実行の権限が無い"
+        else:
+            word = "版と同じ"
+        bad += word != "版と同じ"
+        print(f"   - {clone}：{word}", file=out)
+    if n == 0:
+        bad += 1
+        print("   - 止まる：G の研究のリポジトリのクローンが見つからない", file=out)
+    print(f"== G のフック：外れ {bad}（外れの時は、版の {os.path.relpath(G_HOOK, os.path.dirname(os.path.dirname(HERE)))} を"
+          " G のクローンに置き直す。push はしない）", file=out)
+    return bad
+
+
 def tree_rows(a: argparse.Namespace, run: Callable[..., Any], out, proc: str = "/proc") -> int:
     print(f"== 作業の木（役割 {a.role}。読むだけ。消すのは持ち主が `arh_env.py --work <作業> worktree-rm --role {a.role} <木>`）",
           file=out)
@@ -229,6 +278,8 @@ def status(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     print(f"== 再開の段の印：{resume_marks(a.work)}", file=out)
     if getattr(a, "role", None):
         tree_rows(a, run, out)
+        if a.role == "g":
+            g_hook_rows(a, run, out)
     return 1 if unread else 0
 
 
