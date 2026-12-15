@@ -19,6 +19,7 @@ sys.path.insert(0, os.path.join(ROOT, "tools", "ops"))
 import arh_env as AE  # noqa: E402
 
 HOOK = os.path.join(ROOT, "tools", "ops", "research_hooks", "g_pre_push.sh")
+LEAK_LINE = "LEAK=/opt/arh-tool/arh/hooks/pre-push\n"          # 版のフックの、門の決まった場所の行
 GENV = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
 GENV.update({"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t-test", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t-test",
              "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0"})
@@ -49,17 +50,25 @@ class _HookBase(unittest.TestCase):
         git("push", "-q", "origin", "main", cwd=seed)
         self.c = os.path.join(self.tmp, "clone")
         git("clone", "-q", self.bare, self.c, cwd=self.tmp)
-        hp = os.path.join(self.c, ".git", "hooks", "pre-push")
-        shutil.copyfile(HOOK, hp)
-        os.chmod(hp, 0o755)
         self.leak = os.path.join(self.tmp, "leak-fake")
         with open(self.leak, "w") as f:
             f.write("#!/bin/sh\ncat >/dev/null\nexit 0\n")
         os.chmod(self.leak, 0o755)
+        self.install_hook(self.leak)
+
+    def install_hook(self, leak):
+        """版のフックを試験のクローンに置く。門（漏えいの検査）の決まった場所の 1 行だけを、試験の偽の場所に書き換える
+        （#266 E の ③：版のフックは環境の変数の入口を持たないので、試験は写しの中の既定の場所を書き換える）。"""
+        with open(HOOK, encoding="utf-8") as f:
+            src = f.read()
+        self.assertEqual(src.count(LEAK_LINE), 1)
+        hp = os.path.join(self.c, ".git", "hooks", "pre-push")
+        with open(hp, "w", encoding="utf-8") as f:
+            f.write(src.replace(LEAK_LINE, "LEAK=%s\n" % leak, 1))
+        os.chmod(hp, 0o755)
 
     def push(self, *refspec):
-        env = dict(GENV, ARH_LEAK_HOOK=self.leak)
-        return subprocess.run(["git", "push", "-q", "origin", *refspec], cwd=self.c, env=env, capture_output=True, text=True)
+        return subprocess.run(["git", "push", "-q", "origin", *refspec], cwd=self.c, env=GENV, capture_output=True, text=True)
 
     def branch_with(self, name, path, base="origin/main"):
         git("switch", "-q", "-C", name, base, cwd=self.c)
@@ -115,11 +124,34 @@ class HookTests(_HookBase):
 
     def test_missing_leak_hook_stops(self):
         self.branch_with("g/l", "docs/notes/172_external_survey_part4.md")
-        env = dict(GENV, ARH_LEAK_HOOK=os.path.join(self.tmp, "nowhere"))
-        p = subprocess.run(["git", "push", "-q", "origin", "refs/heads/g/l:refs/heads/g/l"], cwd=self.c, env=env,
-                           capture_output=True, text=True)
+        self.install_hook(os.path.join(self.tmp, "nowhere"))
+        p = self.push("refs/heads/g/l:refs/heads/g/l")
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("漏えいの検査のフックが無い", p.stderr)
+
+    def test_environment_cannot_replace_the_gate(self):
+        """#266 E の ③ の反例：環境の変数 ARH_LEAK_HOOK に「通す偽」を置いても、版のフックは決まった場所の門を流す。
+        ここでは決まった場所の門を「止めて、呼ばれた事を書く偽」にして、push が止まり、その門が呼ばれた事を見る。"""
+        gate = os.path.join(self.tmp, "gate-refuses")
+        mark = os.path.join(self.tmp, "gate-called")
+        with open(gate, "w") as f:
+            f.write("#!/bin/sh\ncat >/dev/null\necho x > %s\nexit 1\n" % mark)
+        os.chmod(gate, 0o755)
+        self.install_hook(gate)
+        self.branch_with("g/e", "docs/notes/172_external_survey_part4.md")
+        env = dict(GENV, ARH_LEAK_HOOK=self.leak)                  # 通す偽（入口が在れば、門が外れる）
+        p = subprocess.run(["git", "push", "-q", "origin", "refs/heads/g/e:refs/heads/g/e"], cwd=self.c, env=env,
+                           capture_output=True, text=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertTrue(os.path.exists(mark), "決まった場所の門が呼ばれていない")
+        self.assertEqual(git("ls-remote", "--heads", self.bare, "g/e", cwd=self.tmp).stdout, "")
+
+    def test_versioned_hook_has_no_environment_entry_for_the_gate(self):
+        with open(HOOK, encoding="utf-8") as f:
+            src = f.read()
+        self.assertNotIn("ARH_LEAK_HOOK", src)
+        self.assertEqual(src.count(LEAK_LINE), 1)
+        self.assertEqual(src.count('"$LEAK"'), 2)                   # 在るかの確かめと、呼び出し
 
 
 class HookGuardTests(_HookBase):
@@ -198,7 +230,7 @@ class HookGuardTests(_HookBase):
         os.chmod(os.path.join(fake_dir, "git"), 0o755)
         sha = git("rev-parse", branch, cwd=self.c).stdout.strip()
         line = "refs/heads/%s %s refs/heads/%s %s\n" % (branch, sha, branch, "0" * 40)
-        env = dict(GENV, PATH=fake_dir + os.pathsep + os.environ["PATH"], FAKE_MODE=mode, ARH_LEAK_HOOK=self.leak)
+        env = dict(GENV, PATH=fake_dir + os.pathsep + os.environ["PATH"], FAKE_MODE=mode)
         hp = os.path.join(self.c, ".git", "hooks", "pre-push")
         return subprocess.run([hp, "origin", self.bare], cwd=self.c, env=env, input=line, capture_output=True, text=True)
 
@@ -333,6 +365,108 @@ class StatusTests(unittest.TestCase):
 
     def test_versioned_hook_is_executable_in_repo(self):
         self.assertTrue(os.stat(HOOK).st_mode & stat.S_IXUSR)
+
+
+import restore as RS  # noqa: E402
+
+
+class CheckGatesTests(unittest.TestCase):
+    """#266 E 7739042945 の ②：restore.py --check-gates が、G の研究のクローンだけ版の G のフックとも比べ、
+    同じなら「G のフック（版と同じ…）」と出す（読むだけ）。ほかの役割・基盤のクローン・リンク・違う中身は、今までどおり。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="arh-ghook-gates-")
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.work = os.path.join(self.tmp, "work")
+        self.opt = os.path.join(self.tmp, "opt")
+        for rel in ("arh/hooks/pre-push", "tools/ops/research_hooks/g_pre_push.sh"):
+            dst = os.path.join(self.opt, "arh-tool", rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(os.path.join(ROOT, rel), dst)
+        os.makedirs(os.path.join(self.opt, "arh-tool-local"))
+        self.gate = RS.gate_text(os.path.join(self.opt, "arh-tool", "arh", "hooks", "pre-push"), self.opt)
+        with open(HOOK, encoding="utf-8") as f:
+            self.ghook = f.read().replace("/opt/arh-tool/", os.path.join(os.path.abspath(self.opt), "arh-tool") + "/")
+
+    def clone(self, role, name, origin, hook=None, link=False):
+        c = os.path.join(self.work, "session-" + role, name)
+        os.makedirs(c)
+        git("init", "-q", cwd=c)
+        git("remote", "add", "origin", origin, cwd=c)
+        if hook is not None:
+            hp = os.path.join(c, ".git", "hooks", "pre-push")
+            if link:
+                src = os.path.join(self.tmp, "linked-hook")
+                with open(src, "w") as f:
+                    f.write(hook)
+                os.symlink(src, hp)
+            else:
+                with open(hp, "w") as f:
+                    f.write(hook)
+                os.chmod(hp, 0o755)
+        return os.path.relpath(c, self.work)
+
+    def rows(self):
+        out = io.StringIO()
+        RS.check_gates(lambda argv, **kw: subprocess.run(argv, env=GENV, **{k: v for k, v in kw.items() if k != "env"}),
+                       self.work, self.opt, out)
+        cells = [[c.strip() for c in r.strip().strip("|").split("|")] for r in out.getvalue().splitlines()
+                 if r.startswith("| ") and "session-" in r]
+        return {c[1]: c[2] for c in cells}
+
+    def test_g_research_clone_with_the_versioned_hook(self):
+        rel = self.clone("g", "research", "https://github.com/t0m0h1r0/ccd-two-phase.git", self.ghook)
+        self.assertTrue(self.rows()[rel].startswith("G のフック（版と同じ"))
+
+    def test_old_research_name_is_also_recognised(self):
+        rel = self.clone("g", "research", "https://github.com/t0m0h1r0/basilisk-cupy.git", self.ghook)
+        self.assertTrue(self.rows()[rel].startswith("G のフック（版と同じ"))
+
+    def test_changed_hook_is_still_different(self):
+        rel = self.clone("g", "research", "https://github.com/t0m0h1r0/ccd-two-phase.git", self.ghook + "\n# x\n")
+        self.assertEqual(self.rows()[rel], "中身が違う（読む人が確かめる）")
+
+    def test_link_to_the_same_text_is_not_the_g_hook(self):
+        rel = self.clone("g", "research", "https://github.com/t0m0h1r0/ccd-two-phase.git", self.ghook, link=True)
+        self.assertEqual(self.rows()[rel], "中身が違う（読む人が確かめる）")
+
+    def test_other_role_or_other_repository_is_not_the_g_hook(self):
+        a = self.clone("a", "research", "https://github.com/t0m0h1r0/ccd-two-phase.git", self.ghook)
+        h = self.clone("g", "harness", "https://github.com/t0m0h1r0/ai-research-harness.git", self.ghook)
+        r = self.rows()
+        self.assertEqual(r[a], "中身が違う（読む人が確かめる）")
+        self.assertEqual(r[h], "中身が違う（読む人が確かめる）")
+
+    def test_gate_template_and_missing_are_unchanged(self):
+        t = self.clone("g", "research", "https://github.com/t0m0h1r0/ccd-two-phase.git", self.gate)
+        m = self.clone("g", "research2", "https://github.com/t0m0h1r0/ccd-two-phase.git")
+        r = self.rows()
+        self.assertEqual(r[t], "ひな形と同じ")
+        self.assertEqual(r[m], "無い")
+
+
+class RebuildDocTests(unittest.TestCase):
+    """#266 E の ④：docs/g-research-clone-hook.md の「置き直す」の行を、一時のクローンで流し、置いた物が版のフックと
+    バイトで同じ・実行の権限つき・リンクでない事（/opt/arh-tool は手元の版に、クローンは一時の物に置き換える）。"""
+
+    def test_install_line_puts_the_versioned_hook(self):
+        with open(os.path.join(ROOT, "docs", "g-research-clone-hook.md"), encoding="utf-8") as f:
+            doc = f.read()
+        lines = [l for l in doc.splitlines() if l.startswith("install ")]
+        self.assertEqual(len(lines), 1)
+        tmp = tempfile.mkdtemp(prefix="arh-ghook-doc-")
+        self.addCleanup(shutil.rmtree, tmp, True)
+        c = os.path.join(tmp, "research")
+        os.makedirs(c)
+        git("init", "-q", cwd=c)
+        cmd = lines[0].replace("/opt/arh-tool", ROOT).replace("<G の研究のクローン>", c)
+        self.assertNotIn("<", cmd)
+        subprocess.run(["bash", "-c", cmd], check=True, env=GENV)
+        hp = os.path.join(c, ".git", "hooks", "pre-push")
+        self.assertFalse(os.path.islink(hp))
+        self.assertTrue(os.stat(hp).st_mode & stat.S_IXUSR)
+        with open(hp, "rb") as a, open(HOOK, "rb") as b:
+            self.assertEqual(a.read(), b.read())
 
 
 if __name__ == "__main__":

@@ -373,12 +373,27 @@ def workplaces(run, work: str, roles: str, clone: bool, venv: bool, dry: bool, o
     return done
 
 
+RESEARCH_ORIGIN = re.compile(r"[/:]t0m0h1r0/(ccd-two-phase|basilisk-cupy)(\.git)?$")
+
+
+def origin_url(run, clone: str) -> str:
+    p = run(["git", "-C", clone, "config", "--get", "remote.origin.url"], capture_output=True, text=True, timeout=60)
+    return (p.stdout or "").strip() if p.returncode == 0 else ""
+
+
 def check_gates(run, work: str, opt: str, out) -> int:
     """読むだけ：クローンごとの門の状態と持ち主（#1 B 7523610885 の (a)）。"""
     try:
         tmpl = gate_text(os.path.join(opt, "arh-tool", "arh", "hooks", "pre-push"), opt)
     except (OSError, Stop):
         tmpl = None
+    try:                                                       # #266 E 7739042945 の ②：G の研究のクローンは、版の G のフックとも比べる
+        with open(os.path.join(opt, "arh-tool", "tools", "ops", "research_hooks", "g_pre_push.sh"), encoding="utf-8") as f:
+            g_tmpl = f.read()
+        if os.path.abspath(opt) != "/opt":
+            g_tmpl = g_tmpl.replace("/opt/arh-tool/", os.path.join(os.path.abspath(opt), "arh-tool") + "/")
+    except OSError:
+        g_tmpl = None
     rows, bad = [], 0
     places = [("共通", work)] + [(n[len("session-"):].upper(), os.path.join(work, n))
                                   for n in sorted(os.listdir(work)) if re.fullmatch(r"session-[a-g]", n)]
@@ -395,7 +410,11 @@ def check_gates(run, work: str, opt: str, out) -> int:
                 state = "無い"
             else:
                 with open(h, encoding="utf-8", errors="replace") as f:
-                    state = "ひな形と同じ" if tmpl is not None and f.read() == tmpl else "中身が違う（読む人が確かめる）"
+                    body = f.read()
+                state = "ひな形と同じ" if tmpl is not None and body == tmpl else "中身が違う（読む人が確かめる）"
+                if state != "ひな形と同じ" and owner == "G" and g_tmpl is not None and body == g_tmpl \
+                        and not os.path.islink(h) and RESEARCH_ORIGIN.search(origin_url(run, c)):
+                    state = "G のフック（版と同じ。最後に門を呼ぶ）"
             bad += state in ("無い", "core.hooksPath で使われない")
             rows.append((owner, os.path.relpath(c, work), state))
     pin = os.path.join(opt, "arh-tool-local", "pin")
