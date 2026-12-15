@@ -168,7 +168,7 @@ class PrivateCloneTests(trepos.Base):
         for r, (_, argv, tp, env) in got.items():
             self.assertEqual(tp, toks[r])                                    # 自分のファイルだけ
             self.assertIn("credential.useHttpPath=true", argv)
-            self.assertEqual(env, {"ARH_GIT_CRED_PATHS": "t0m0h1r0/basilisk-cupy"})
+            self.assertEqual(env, {"ARH_GIT_CRED_PATHS": "t0m0h1r0/ccd-two-phase"})
             self.assertNotIn(MARK, " ".join(argv))
         self.assertNotIn(MARK, repr(rep))
 

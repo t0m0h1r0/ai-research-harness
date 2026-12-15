@@ -43,7 +43,7 @@ import re
 import subprocess
 import sys
 
-REPO = "t0m0h1r0/basilisk-cupy"
+REPO = "t0m0h1r0/ccd-two-phase"   # 名称の変更の段 2：新しい名を明示（転送に頼らない）
 ENV_NAMES = ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "WORKERS")
 ROOTS = [os.path.expanduser("~/work/session-a")]
 PYTHONS = (os.path.expanduser("~/work/basilisk-cupy/.venv/bin/python"), "/usr/bin/python3")

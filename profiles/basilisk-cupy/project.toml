@@ -12,7 +12,7 @@ rules_path = "docs/operations.md"
 dashboard_issue = 145
 
 [repositories.research]
-url = "https://github.com/t0m0h1r0/basilisk-cupy.git"
+url = "https://github.com/t0m0h1r0/ccd-two-phase.git"   # 名称の変更の段 2（プロファイルの名・道は段 3 まで替えない）
 default_branch = "main"
 clone = true
 

@@ -66,7 +66,7 @@ from typing import Any, Callable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import preserve as _pv  # noqa: E402  DEST・slug・GIT_AUTH を同じ物に
 
-RESEARCH = "https://github.com/t0m0h1r0/basilisk-cupy.git"
+RESEARCH = "https://github.com/t0m0h1r0/ccd-two-phase.git"   # 名称の変更の段 2。ローカルのディレクトリ名は段 3 まで basilisk-cupy
 HARNESS = "https://github.com/t0m0h1r0/ai-research-harness.git"
 HARNESS_ROLES = set("cefg")
 HOOKS = ("session_start.py", "no_wait.py")
