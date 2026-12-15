@@ -155,16 +155,6 @@ class HookGuardTests(_HookBase):
         self.assertIn(why, p.stderr)
         self.assertEqual(git("ls-remote", "--heads", self.bare, branch, cwd=self.tmp).stdout, "")
 
-    def test_rename_there_and_back_is_seen_by_no_renames(self):
-        """禁止の場所のファイルを許す名に改名し、次の commit で戻す：差し引きの差分は空。改名を検出する log では許す名しか出ない。"""
-        self.main_with("design/x.md", "base\n")
-        git("switch", "-q", "-C", "g/r", "origin/main", cwd=self.c)
-        git("mv", "design/x.md", "docs/notes/172_external_survey_part4.md", cwd=self.c)
-        self.commit("rename")
-        git("mv", "docs/notes/172_external_survey_part4.md", "design/x.md", cwd=self.c)
-        self.commit("rename back")
-        self.refused("g/r", "design/x.md")
-
     def test_add_then_delete_is_seen_per_commit(self):
         """禁止のファイルを足して、次の commit で消す：差し引きの差分は空。commit ごとの一覧だけが見る。"""
         git("switch", "-q", "-C", "g/a", "origin/main", cwd=self.c)
@@ -196,13 +186,13 @@ class HookGuardTests(_HookBase):
 
     # 以下は git の一部を偽にし、フックを直接流す（git の push はフックの PATH の先頭に git の置き場を足すので、偽を置けない）
     def run_hook_with_fake(self, branch, mode):
-        """mode：log-empty（log が成功して空を返す）・log-fail・merge-base-fail・diff-fail。ほかの git は本物に渡す。"""
+        """mode：log-empty・diff-empty（成功して空を返す）・log-fail・merge-base-fail・diff-fail。ほかの git は本物に渡す。"""
         real = shutil.which("git")
         fake_dir = os.path.join(self.tmp, "fakebin")
         os.makedirs(fake_dir, exist_ok=True)
         with open(os.path.join(fake_dir, "git"), "w") as f:
             f.write('#!/bin/sh\ncase "$FAKE_MODE:$1" in\n'
-                    '  log-empty:log) exit 0;;\n  log-fail:log) exit 1;;\n'
+                    '  log-empty:log) exit 0;;\n  diff-empty:diff) exit 0;;\n  log-fail:log) exit 1;;\n'
                     '  merge-base-fail:merge-base) exit 1;;\n  diff-fail:diff) exit 1;;\nesac\n'
                     'exec %s "$@"\n' % real)
         os.chmod(os.path.join(fake_dir, "git"), 0o755)
@@ -211,6 +201,19 @@ class HookGuardTests(_HookBase):
         env = dict(GENV, PATH=fake_dir + os.pathsep + os.environ["PATH"], FAKE_MODE=mode, ARH_LEAK_HOOK=self.leak)
         hp = os.path.join(self.c, ".git", "hooks", "pre-push")
         return subprocess.run([hp, "origin", self.bare], cwd=self.c, env=env, input=line, capture_output=True, text=True)
+
+    def test_rename_is_seen_by_log_without_rename_detection(self):
+        """禁止の場所のファイルを許す名に改名した commit：差分の一覧が空でも（diff だけ偽）、commit ごとの一覧が
+        改名の元の名（design/x.md）を出して止める。改名を検出する一覧では、許す名しか出ない。"""
+        self.main_with("design/x.md", "base\n")
+        git("switch", "-q", "-C", "g/r", "origin/main", cwd=self.c)
+        git("mv", "design/x.md", "docs/notes/172_external_survey_part4.md", cwd=self.c)
+        self.commit("rename")
+        self.assertEqual(git("log", "--format=", "--name-only", "origin/main..g/r", cwd=self.c).stdout.split(),
+                         ["docs/notes/172_external_survey_part4.md"])   # 前提：改名の検出の一覧では、元の名が出ない
+        p = self.run_hook_with_fake("g/r", "diff-empty")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("design/x.md", p.stderr)
 
     def test_net_diff_is_seen_even_if_log_lists_nothing(self):
         """log が何も出さない（成功して空）時も、差し引きの差分が禁止のファイルを止める。"""
