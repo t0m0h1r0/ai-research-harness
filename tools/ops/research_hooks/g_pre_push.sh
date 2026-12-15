@@ -32,5 +32,7 @@ $n"
     ok_path "$f" "$rref" || { echo "pre-push(G): この枝で承認された場所の外の変更（$f、$rref）" >&2; exit 1; }
   done
 done || exit 1
-[ -x "${ARH_LEAK_HOOK:-/opt/arh-tool/arh/hooks/pre-push}" ] || { echo "pre-push(G): 漏えいの検査のフックが無い" >&2; exit 1; }
-printf '%s\n' "$input" | "${ARH_LEAK_HOOK:-/opt/arh-tool/arh/hooks/pre-push}" "$@"
+# 漏えいの検査（門）は、共有の写しの決まった場所の物だけを呼ぶ。環境の変数で替えられる入口は持たない（#266 E 7739042945 の ③）
+LEAK=/opt/arh-tool/arh/hooks/pre-push
+[ -x "$LEAK" ] || { echo "pre-push(G): 漏えいの検査のフックが無い" >&2; exit 1; }
+printf '%s\n' "$input" | "$LEAK" "$@"
