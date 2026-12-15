@@ -31,8 +31,8 @@ def git(*a, cwd, check=True):
     return p
 
 
-class HookTests(unittest.TestCase):
-    """版のフックを本物の git の push で流す（先は一時の bare のリポジトリ）。"""
+class _HookBase(unittest.TestCase):
+    """版のフックを本物の git の push で流す（先は一時の bare のリポジトリ）。準備だけ（試験は下の 2 つの組）。"""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix="arh-ghook-test-")
@@ -69,6 +69,11 @@ class HookTests(unittest.TestCase):
             f.write("y\n")
         git("add", "-A", cwd=self.c)
         git("commit", "-q", "-m", path, cwd=self.c)
+
+
+
+class HookTests(_HookBase):
+    """既知の答え：調査の文書は通り、design/・main・削除・巻き戻し・枝の場所の外・漏えいの検査の無い時は止まる。"""
 
     def test_survey_doc_passes(self):
         self.branch_with("g/s", "docs/notes/172_external_survey_part4.md")
@@ -115,6 +120,134 @@ class HookTests(unittest.TestCase):
                            capture_output=True, text=True)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("漏えいの検査のフックが無い", p.stderr)
+
+
+class HookGuardTests(_HookBase):
+    """#267 の E の要修正（7736633597）：フックの 6 つの守り（改名・足して消す・merge の手の変更・差し引きの差分・
+    merge-base の失敗・git log の失敗）を、**その守りだけが止める**反例で 1 つずつ押さえる。"""
+
+    def commit(self, msg):
+        git("add", "-A", cwd=self.c)
+        git("commit", "-q", "-m", msg, cwd=self.c)
+
+    def write(self, path, text="y\n"):
+        full = os.path.join(self.c, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+
+    def main_with(self, path, text):
+        """main（bare の側）に、path を text で入れた commit を足し、手元の origin/main を進める。"""
+        seed = os.path.join(self.tmp, "seed")
+        git("pull", "-q", "--no-rebase", "origin", "main", cwd=seed)
+        full = os.path.join(seed, path)
+        os.makedirs(os.path.dirname(full), exist_ok=True)
+        with open(full, "w") as f:
+            f.write(text)
+        git("add", "-A", cwd=seed)
+        git("commit", "-q", "-m", "main " + path, cwd=seed)
+        git("push", "-q", "origin", "main", cwd=seed)
+        git("fetch", "-q", "origin", cwd=self.c)
+
+    def refused(self, branch, why):
+        p = self.push("refs/heads/%s:refs/heads/%s" % (branch, branch))
+        self.assertNotEqual(p.returncode, 0, "通ってしまった")
+        self.assertIn(why, p.stderr)
+        self.assertEqual(git("ls-remote", "--heads", self.bare, branch, cwd=self.tmp).stdout, "")
+
+    def test_rename_there_and_back_is_seen_by_no_renames(self):
+        """禁止の場所のファイルを許す名に改名し、次の commit で戻す：差し引きの差分は空。改名を検出する log では許す名しか出ない。"""
+        self.main_with("design/x.md", "base\n")
+        git("switch", "-q", "-C", "g/r", "origin/main", cwd=self.c)
+        git("mv", "design/x.md", "docs/notes/172_external_survey_part4.md", cwd=self.c)
+        self.commit("rename")
+        git("mv", "docs/notes/172_external_survey_part4.md", "design/x.md", cwd=self.c)
+        self.commit("rename back")
+        self.refused("g/r", "design/x.md")
+
+    def test_add_then_delete_is_seen_per_commit(self):
+        """禁止のファイルを足して、次の commit で消す：差し引きの差分は空。commit ごとの一覧だけが見る。"""
+        git("switch", "-q", "-C", "g/a", "origin/main", cwd=self.c)
+        self.write("design/y.md")
+        self.commit("add")
+        os.remove(os.path.join(self.c, "design", "y.md"))
+        self.write("docs/notes/172_external_survey_part4.md")
+        self.commit("delete")
+        self.refused("g/a", "design/y.md")
+
+    def test_hand_change_inside_merges_is_seen_by_remerge(self):
+        """merge の中の手の変更で禁止のファイルを替え、次の merge の中の手の変更で戻す：commit ごとの通常の一覧にも、
+        差し引きの差分にも出ない。remerge の差分だけが見る。"""
+        self.main_with("design/z.md", "base\n")
+        git("switch", "-q", "-C", "g/m", "origin/main", cwd=self.c)
+        self.write("docs/notes/172_external_survey_part4.md")
+        self.commit("doc")
+        self.main_with("docs/notes/README.md", "main 2\n")
+        git("merge", "-q", "--no-ff", "--no-commit", "origin/main", cwd=self.c)
+        self.write("design/z.md", "evil\n")
+        self.commit("merge 1 (evil)")
+        self.main_with("docs/notes/README.md", "main 3\n")
+        git("merge", "-q", "--no-ff", "--no-commit", "origin/main", cwd=self.c)
+        self.write("design/z.md", "base\n")
+        self.commit("merge 2 (restore)")
+        self.assertEqual(git("diff", "--name-only", "origin/main", "g/m", cwd=self.c).stdout.strip(),
+                         "docs/notes/172_external_survey_part4.md")      # 差し引きの差分は調査の文書だけ（前提の確かめ）
+        self.refused("g/m", "design/z.md")
+
+    # 以下は git の一部を偽にし、フックを直接流す（git の push はフックの PATH の先頭に git の置き場を足すので、偽を置けない）
+    def run_hook_with_fake(self, branch, mode):
+        """mode：log-empty（log が成功して空を返す）・log-fail・merge-base-fail・diff-fail。ほかの git は本物に渡す。"""
+        real = shutil.which("git")
+        fake_dir = os.path.join(self.tmp, "fakebin")
+        os.makedirs(fake_dir, exist_ok=True)
+        with open(os.path.join(fake_dir, "git"), "w") as f:
+            f.write('#!/bin/sh\ncase "$FAKE_MODE:$1" in\n'
+                    '  log-empty:log) exit 0;;\n  log-fail:log) exit 1;;\n'
+                    '  merge-base-fail:merge-base) exit 1;;\n  diff-fail:diff) exit 1;;\nesac\n'
+                    'exec %s "$@"\n' % real)
+        os.chmod(os.path.join(fake_dir, "git"), 0o755)
+        sha = git("rev-parse", branch, cwd=self.c).stdout.strip()
+        line = "refs/heads/%s %s refs/heads/%s %s\n" % (branch, sha, branch, "0" * 40)
+        env = dict(GENV, PATH=fake_dir + os.pathsep + os.environ["PATH"], FAKE_MODE=mode, ARH_LEAK_HOOK=self.leak)
+        hp = os.path.join(self.c, ".git", "hooks", "pre-push")
+        return subprocess.run([hp, "origin", self.bare], cwd=self.c, env=env, input=line, capture_output=True, text=True)
+
+    def test_net_diff_is_seen_even_if_log_lists_nothing(self):
+        """log が何も出さない（成功して空）時も、差し引きの差分が禁止のファイルを止める。"""
+        self.branch_with("g/n", "design/n.md")
+        p = self.run_hook_with_fake("g/n", "log-empty")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("design/n.md", p.stderr)
+
+    def test_real_hook_run_directly_passes_a_survey_doc(self):
+        """直接に流す形そのものの対照：偽の git（何も偽にしない mode）で、調査の文書は通る。"""
+        self.branch_with("g/ok", "docs/notes/172_external_survey_part4.md")
+        p = self.run_hook_with_fake("g/ok", "none")
+        self.assertEqual(p.returncode, 0, p.stderr)
+
+    def test_merge_base_failure_stops(self):
+        self.branch_with("g/b", "docs/notes/172_external_survey_part4.md")
+        p = self.run_hook_with_fake("g/b", "merge-base-fail")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("分岐点が分からない", p.stderr)
+
+    def test_missing_origin_main_stops(self):
+        """origin/main が無い（取得していない）クローン：分岐点が分からないので止まる（本物の git）。"""
+        self.branch_with("g/o", "docs/notes/172_external_survey_part4.md")
+        git("update-ref", "-d", "refs/remotes/origin/main", cwd=self.c)
+        self.refused("g/o", "分岐点が分からない")
+
+    def test_log_failure_stops(self):
+        self.branch_with("g/l2", "docs/notes/172_external_survey_part4.md")
+        p = self.run_hook_with_fake("g/l2", "log-fail")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("変更の一覧を読めない", p.stderr)
+
+    def test_diff_failure_stops(self):
+        self.branch_with("g/d2", "docs/notes/172_external_survey_part4.md")
+        p = self.run_hook_with_fake("g/d2", "diff-fail")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("差分を読めない", p.stderr)
 
 
 class StatusTests(unittest.TestCase):
