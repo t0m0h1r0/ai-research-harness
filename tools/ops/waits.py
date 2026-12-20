@@ -64,6 +64,7 @@ from verdict import HEX, REVIEWERS, TRUSTED, first_line, word  # noqa: E402
 KINDS = {"verdict": "C・E の判定", "approval": "F の承認", "merge": "マージ", "job": "計算の終わり", "user": "ユーザー",
          "empty": "キューが空", "ask": "ほかの役割への頼み", "assign": "割り当て"}
 SHA256 = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])")
+INTERIM_RE = re.compile(r"流す前の線")                    # 頼みの答えに数えない中間の投稿（#273 E の所見 2、B の指示）
 APPROVE_RE = re.compile(r"承認します|リリースの承認。")
 NOT_APPROVE_RE = re.compile(r"承認しません|承認できません|承認待ち|承認を待")
 OWNER = "t0m0h1r0"
@@ -285,7 +286,8 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
 
         def first_answer(w: str) -> str | None:
             hits = sorted(c.get("created_at", "") for c in cs if (c.get("body") or "").lstrip().startswith("【" + w)
-                          and (req is None or req.search(first_line(c.get("body") or ""))))
+                          and (req is None or req.search(first_line(c.get("body") or "")))
+                          and not INTERIM_RE.search(first_line(c.get("body") or "")))
             return hits[0] if hits else None
         firsts_a = {w: first_answer(w) for w in who}
         got = [w for w in who if firsts_a[w]]

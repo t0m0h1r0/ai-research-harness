@@ -74,17 +74,24 @@ class P0Tests(Base):
         """#273 E の所見 2（実の #482 の型）：流す前の線・別の頼みへの投稿では済みにしない。済んだ時刻は最初の答え。"""
         self.issues[K] = {"state": "open"}
         self.comments[K] = [ci(100, "B 総監督", "E への頼み", "2026-12-20T03:00:00Z"),
-                            ci(101, "E 品質保証", "流す前の線（まだ流していない）", "2026-12-20T03:48:22Z"),
+                            ci(101, "E 品質保証", "#482 B 100（測り直し）：**「流す前の線」**", "2026-12-20T03:48:22Z"),
                             ci(102, "E 品質保証", "B 1000 の別の頼みへの線", "2026-12-20T03:50:00Z")]
         self.main("set", "b", "ask", R, "--by", "e", "--after", "100", at=T1220)
         _, r = self.rows_at(T1220 + dt.timedelta(hours=1))
-        self.assertEqual(r["b"]["state"], "待っている")                    # 1 行目が 100 を名指さない（1000 は別の数）
+        self.assertEqual(r["b"]["state"], "待っている")                    # 線は数えない・1000 は別の数
         self.comments[K] += [ci(103, "E 品質保証", "B 100 への結果", "2026-12-20T04:10:42Z"),
                              ci(104, "E 品質保証", "別の頼みへの線", "2026-12-20T04:18:17Z"),
                              ci(105, "E 品質保証", "B 100 の足し", "2026-12-20T04:30:00Z")]
         _, r = self.rows_at(T1220 + dt.timedelta(hours=2))
         self.assertEqual(r["b"]["state"], "済んでいる（動かす）")
         self.assertEqual(r["b"]["done_at"], "2026-12-20T04:10:42Z")        # 最初の答えの時刻
+
+    def test_interim_line_is_not_an_answer_without_after(self):
+        self.issues[K] = {"state": "open"}
+        self.main("set", "b", "ask", R, "--by", "e", at=T1220)
+        self.comments[K] = [ci(101, "E 品質保証", "頼みの「流す前の線」", "2026-12-20T03:30:00Z")]
+        _, r = self.rows_at(T1220 + dt.timedelta(hours=1))
+        self.assertEqual(r["b"]["state"], "待っている")
 
     def test_ask_without_after_done_time_is_the_first_answer(self):
         self.issues[K] = {"state": "open"}
