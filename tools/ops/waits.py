@@ -278,14 +278,22 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
     if kind == "ask":
         # 頼んだ相手の役割（by）の書き手の、待ち始めの後のコメント。書き手は 1 行目の役割の頭（【X）で読む：全ての役割が
         # 同じ GitHub の利用者で書くので、頭の文字だけが見分け（限り：その 96 の F の足し）。
+        # #273 E の所見 2：--after の時は、1 行目が依頼の ID を名指す答えだけを数える（中間の投稿・別の頼みへの投稿で済みにしない）。
+        # 済んだ時刻は、各役割の最初の答えの遅い方（最後の投稿の時刻でない）。
         who = [w.upper() for w in by]
-        got = [w for w in who if any((c.get("body") or "").lstrip().startswith("【" + w) for c in cs)]
+        req = re.compile(rf"(?<![0-9]){after}(?![0-9])") if after is not None else None
+
+        def first_answer(w: str) -> str | None:
+            hits = sorted(c.get("created_at", "") for c in cs if (c.get("body") or "").lstrip().startswith("【" + w)
+                          and (req is None or req.search(first_line(c.get("body") or ""))))
+            return hits[0] if hits else None
+        firsts_a = {w: first_answer(w) for w in who}
+        got = [w for w in who if firsts_a[w]]
         if pend is not None and len(got) < len(who):
             pend.append("".join(w.lower() for w in who if w not in got))
         if len(got) == len(who):
-            return done(f"{'・'.join(who)} の答えが来た（1 行目の役割の頭で読む）",
-                        max(c.get("created_at", "") for c in cs if any((c.get("body") or "").lstrip().startswith("【" + w)
-                                                                        for w in who)))
+            return done(f"{'・'.join(who)} の答えが来た（1 行目の役割の頭で読む" + ("・1 行目が依頼の ID を名指す物だけ）" if req else "）"),
+                        max(firsts_a.values()))
         return False, f"答えの来た役割：{'・'.join(got) or 'なし'}／待つ役割：{'・'.join(who)}"
     if kind == "assign":
         # F のコメントの 1 行目が、待つ役割（その役割の 1 文字）と「割り当て・割り振」を名指せば済み。限りは ask と同じ。
@@ -754,14 +762,19 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                         continue
                     on = "・".join(w.get("on") or []) or "自分のキュー"
                     rr, dec = w["role"], w.get("decider") or w["role"]
+                    if dec == "user":                            # #273 E の所見 4：行の頭は役割の 1 文字。ユーザーの判断は B が上げる
+                        dec = "b"
+                        user_note = "判断者はユーザー（B が上げる）"
+                    else:
+                        user_note = ""
                     # #273 E の V9：役割に待ちが 2 つ以上在る時は、済んだ待ちの相手だけを外す命令にする（ほかの待ちを消させない）
                     several = bool(r.get("more"))
                     clear = ("・".join(f"waits.py clear {rr} --on {t}" for t in w["on"]) if several and w.get("on")
                              else f"waits.py clear {rr}")
                     text = (f"{dec}\tGitHub のキューを確認：{on}（待っていた{KINDS[w['kind']]}が済んだ。{clear} の後に続きを）"
                             if dec == rr else
-                            f"{dec}\tGitHub のキューを確認：{on}（{rr} の待っていた{KINDS[w['kind']]}が済んだ。判断者は {dec}。"
-                            f"{rr} は判断の後に {clear}）")
+                            f"{dec}\tGitHub のキューを確認：{on}（{rr} の待っていた{KINDS[w['kind']]}が済んだ。"
+                            f"{user_note or '判断者は ' + dec}。{rr} は判断の後に {clear}）")
                     emit.append((f"{rr}|{w.get('since', '')}|{on}|{w['state']}", text))
                 if r["state"] == "記録なし・キューが空":
                     emit.append((f"{r['role']}|empty-queue",
