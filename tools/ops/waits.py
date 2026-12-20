@@ -835,10 +835,12 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 print(line, file=out)
             return 0
         if a.cmd == "next":
-            ws = ([] if (r0 := read(work, a.role)) is None or r0.get("broken") else [r0]) + [
-                w for w in read_more(work, a.role) if not w.get("broken")]
+            ws = ([] if (r0 := read(work, a.role)) is None else [r0]) + read_more(work, a.role)
             extra = list(a.from_) + [t for w in ws for t in w.get("on", []) if TARGET.fullmatch(t)]
             try:
+                if any(w.get("broken") for w in ws):
+                    # E 7881540066 の所見 3：壊れた記録の相手を黙って飛ばすと、件数が偽になる
+                    raise workmod.Unreadable(f"役割 {a.role} の待ちの記録が壊れている（読む所が定まらない）")
                 p_ = workmod.plan(run, a.role, extra)
             except workmod.Unreadable as e:
                 print("読めない" if a.count else f"=== 作業を読めない（{e}）：件数は出さない（作業が無い、とは読まない） ===", file=out)

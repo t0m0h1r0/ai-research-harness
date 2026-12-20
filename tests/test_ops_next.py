@@ -32,6 +32,7 @@ class NextTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.work, True)
         self.open = {R: [], "ai-research-harness": []}
         self.comments = {}
+        self.single = {}                                                  # (リポジトリ, コメントの ID) → コメント（承認の読み）
         self.fail_on = None
 
     def run_(self, argv, **kw):
@@ -40,6 +41,12 @@ class NextTests(unittest.TestCase):
         path = argv[-1]
         if self.fail_on and self.fail_on in path:
             return subprocess.CompletedProcess(argv, 1, "", "HTTP 502")
+        if "/issues/comments/" in path:                                   # 1 つのコメント：無ければ実の gh の 404 の形
+            parts = path.split("/")
+            c = self.single.get((parts[2], int(parts[5])))
+            if c is None:
+                return subprocess.CompletedProcess(argv, 1, '{"message":"Not Found","status":"404"}', "gh: Not Found (HTTP 404)\n")
+            return subprocess.CompletedProcess(argv, 0, json.dumps(c), "")
         if "/issues?state=open" in path:
             repo = path.split("/")[2]
             return subprocess.CompletedProcess(argv, 0, json.dumps(self.open[repo]), "")
@@ -95,9 +102,32 @@ class NextTests(unittest.TestCase):
         self.assertEqual([x["id"] for x in p["ready"]], [f"{R}#482/2.1"])
         self.assertEqual(p["counts"]["FROZEN"], 1)
         self.assertEqual(len(p["bad"]), 4)
+        self.single[(R, 7881999999)] = {"id": 7881999999, "body": "凍結を解いてよい。", "created_at": "2026-12-20T04:00:00Z",
+                                        "author_association": "OWNER"}
         self.comments[f"{R}#482"].append(cm(6, "B 総監督", f"[作業] id={R}#482/2.2 READY requires=7881999999",
                                             at="2026-12-20T05:04:00Z"))
         self.assertEqual(self.count("d"), (0, "2"))
+        code, out = self.main("next", "d", "--json")
+        self.assertEqual(json.loads(out)["ready"][1]["unfrozen_by"], "7881999999")
+
+    def test_unfreeze_needs_an_earlier_human_comment(self):
+        """E 7881540066 の所見 1：数字の形だけでは解けない。在る・前・書き手の限りの中・役割の頭が無い、の全て。"""
+        self.issue(482, "owner:d")
+        H = "ai-research-harness"
+        self.single[(H, 50)] = {"id": 50, "body": "凍結を解いてよい", "created_at": "2026-12-20T04:00:00Z", "author_association": "OWNER"}
+        self.single[(R, 51)] = {"id": 51, "body": "解いてよい", "created_at": "2026-12-20T06:00:00Z", "author_association": "OWNER"}
+        self.single[(R, 52)] = {"id": 52, "body": "【F 研究執行】承認します", "created_at": "2026-12-20T04:00:00Z",
+                                "author_association": "OWNER"}
+        self.single[(R, 53)] = {"id": 53, "body": "解いてよい", "created_at": "2026-12-20T04:00:00Z", "author_association": "NONE"}
+        cases = {"0": "0", "1": "0", "99": "0", "51": "0", "52": "0", "53": "0", "5": "0", "50": "1"}
+        self.comments[f"{R}#482"] = [cm(5, "B 総監督", "[作業] d 主 FROZEN G4", at="2026-12-20T03:00:00Z")]
+        for rid, want in cases.items():
+            with self.subTest(requires=rid):
+                self.comments[f"{R}#482"][1:] = [cm(6, "F 研究執行", f"[作業] id={R}#482/5.1 READY requires={rid}",
+                                                    at="2026-12-20T05:00:00Z")]
+                self.assertEqual(self.count("d"), (0, want))
+        self.fail_on = "issues/comments/50"                               # 承認が読めない：件数を出さない
+        self.assertEqual(self.count("d"), (1, "読めない"))
 
     def test_others_cannot_change_an_item_and_owner_can(self):
         self.issue(482, "owner:d")
@@ -145,6 +175,63 @@ class NextTests(unittest.TestCase):
         code, out = self.main("next", "d", "--json")
         p = json.loads(out)
         self.assertEqual((p["ready"], len(p["bad"])), ([], 3))
+
+    def test_indented_lines_and_tilde_fences_are_examples(self):
+        """E 7881540066 の所見 2：字下げの行（1 字・4 字・タブ）と ~~~ の囲みは例。"""
+        self.issue(482, "owner:d")
+        for body in (" [作業] d 主 READY G4", "    [作業] d 主 READY G4", "\t[作業] d 主 READY G4",
+                     "~~~\n[作業] d 主 READY G4\n~~~", "~~~\n```\n~~~\n~~~\n[作業] d 主 READY G4\n~~~"):
+            with self.subTest(body=body):
+                self.comments[f"{R}#482"] = [cm(1, "B 総監督", body)]
+                self.assertEqual(self.count("d"), (0, "0"))
+        self.comments[f"{R}#482"] = [cm(1, "B 総監督", "~~~\n例\n~~~\n[作業] d 主 READY G4")]
+        self.assertEqual(self.count("d"), (0, "1"))
+
+    def test_role_header_needs_space_or_bracket_after_letter(self):
+        """E 7881540066 の所見 6：【Frozen】・【Data】は役割の頭でない。"""
+        self.issue(482, "owner:d")
+        for head, want in (("Frozen", "0"), ("Final", "0"), ("Bad news", "0"), ("Data", "0"), ("D", "1"), ("B 総監督", "1")):
+            with self.subTest(head=head):
+                self.comments[f"{R}#482"] = [cm(1, head, "[作業] d 主 READY G4")]
+                self.assertEqual(self.count("d"), (0, want))
+        self.comments[f"{R}#482"] = [cm(1, "Frozen", "[作業] d 主 FROZEN G4")]
+        code, out = self.main("next", "d", "--json")
+        self.assertEqual((json.loads(out)["counts"]["FROZEN"], len(json.loads(out)["bad"])), (0, 1))
+
+    def test_broken_wait_record_is_unreadable(self):
+        """E 7881540066 の所見 3：待ちの記録が壊れていたら、件数を出さない（その相手を黙って飛ばさない）。"""
+        self.issue(9, "owner:b", repo="ai-research-harness")
+        self.comments["ai-research-harness#9"] = [cm(1, "F 研究執行", "[作業] d 主 READY K3")]
+        WT.main(["--work", self.work, "set", "d", "ask", "ai-research-harness#9", "--by", "b"], run=self.run_, out=io.StringIO(),
+                env={}, home=self.work)
+        self.assertEqual(self.count("d"), (0, "1"))
+        for name in ("d.json", "d.more.json"):
+            with self.subTest(name=name):
+                path = os.path.join(self.work, WT.DIR, name)
+                keep = None
+                if os.path.exists(path):
+                    with open(path) as f:
+                        keep = f.read()
+                with open(path, "w") as f:
+                    f.write("{壊れ")
+                self.assertEqual(self.count("d"), (1, "読めない"))
+                code, out = self.main("next", "d")
+                self.assertIn("待ちの記録が壊れている", out)
+                if keep is None:
+                    os.remove(path)
+                else:
+                    with open(path, "w") as f:
+                        f.write(keep)
+        self.assertEqual(self.count("d"), (0, "1"))
+
+    def test_pipe_in_goal_is_escaped_in_table(self):
+        """E 7881540066 の所見 4：目当ての | で表の列がずれない。"""
+        self.issue(482, "owner:d")
+        self.comments[f"{R}#482"] = [cm(1, "B 総監督", "[作業] d 主 READY G1|x|y 完了=a|b")]
+        code, out = self.main("next", "d")
+        row = [x for x in out.splitlines() if x.startswith("| 1 |")][0]
+        self.assertEqual(row, f"| 1 | {R}#482/1.1 | 主 | G1\\|x\\|y | a\\|b |")
+        self.assertEqual(row.replace("\\|", "").count("|"), 6)
 
     def test_places_queue_from_and_wait_records(self):
         self.issue(482, "owner:d")
