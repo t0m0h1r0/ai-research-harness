@@ -204,6 +204,10 @@ class NextWorkInHookTests(unittest.TestCase):
             self.assertIn("確かめられなかった", t)
             self.assertIn("作業が無い、とは読まない", t)
             self.assertNotIn("READY は無い", t)
+        _, run = self.fake(code=1, out=plan_out([{"id": "x", "priority": "主", "goal": "G", "done_when": ""}]))
+        t = SS.work_section("/w/session-d", run=run)                      # 終了 1 なら、出力が読めても使わない
+        self.assertIn("確かめられなかった（終了 1）", t)
+        self.assertNotIn("- 主：x", t)
 
     def test_fields_are_capped(self):
         ready = [{"id": "i" * 500, "priority": "主", "goal": "g" * 500, "done_when": "あ" * 50000}]

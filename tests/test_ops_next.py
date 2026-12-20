@@ -298,6 +298,10 @@ class ParallelReadTests(unittest.TestCase):
         self.assertGreater(peak[0], 1)                                   # 並んで読んだ
         self.assertLessEqual(peak[0], WK.MAX_PARALLEL)
         self.assertLess(took, 6 * 0.3 * 0.6)
+        peak[0] = 0
+        with mock.patch.object(WK, "MAX_PARALLEL", 2):                   # 上限を守る
+            WK.plan(run, "d", extra)
+        self.assertEqual(peak[0], 2)
         with mock.patch.object(WK, "MAX_PARALLEL", 1):                   # 1 つずつでも同じ結果
             q = WK.plan(run, "d", extra)
         self.assertEqual(([x["id"] for x in q["ready"]], q["counts"]), ([x["id"] for x in p["ready"]], p["counts"]))
