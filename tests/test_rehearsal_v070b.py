@@ -82,7 +82,9 @@ class FaultRehearsalTests(unittest.TestCase):
         self.assertEqual(p.returncode, 0, out)
         for step in ("s0", "s1", "f1", "f2", "f3", "f4", "f5", "f6", "f8", "f7"):
             self.assertRegex(out, rf"(?m)^== {step} ", step)
-        self.assertTrue(out.rstrip().endswith("=== FAULT REHEARSAL END ==="), out[-300:])
+        # 終わりの行は標準出力の最後で照らす（#273 の V1：試す側が detached HEAD の時、git init の案内が標準エラーの最後に出て、
+        # 標準出力と標準エラーを繋いだ物の終わりが外れていた。稽古の結果ではなく、照らし方の脆さ）
+        self.assertTrue(p.stdout.rstrip().endswith("=== FAULT REHEARSAL END ==="), out[-300:])
         self.assertFalse(os.path.exists(src))                              # 後片付け
         self.assertIn("偽の gh への書き 0 回", out)
 

@@ -9,6 +9,9 @@ F の harness #65）。規約・研究の目的・いまのタスク・未解決
 - **異常の時も立ち上がりを止めない**：決めた時間（TIMEOUT 秒。Claude の設定の hook の上限 SETTINGS_TIMEOUT より 2 秒以上短い：v0.6.3）で打ち切り、GitHub に繋がらない・回数の上限・認証・命令の
   異常な終わりでは「確かめられなかった」と出す。確かめられない待ちは「分からない」で、済みにしない（table の作り）。
 - 入力が読めない時も、文を出す（足すのは文脈だけで、止める物ではない）。10,000 字の上限より十分に短く切る。
+- #272 の順 4（G 7881423538 の 5 節、B 7881428376 の受け）：役割の次の作業（`waits.py next <役割> --json`）から、主・次・予備の
+  それぞれの先頭の READY を足す。table と並んで流し（2 つの糸。それぞれ TIMEOUT 秒）、合わせても設定の上限の内に収める。
+  読めない時は「確かめられなかった」で、「作業が無い」とは書かない。各欄は MAX_FIELD 字で切る（コメントの文をそのまま流し込まない）。
 """
 
 from __future__ import annotations
@@ -18,10 +21,14 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 
 SETTINGS_TIMEOUT = 10                              # 秒。Claude の設定の SessionStart の hook の上限（研究のホストの実物、#1 7535839345）
 TIMEOUT = 7                                        # 秒。設定の上限より 2 秒以上短く：超えると Claude が hook ごと打ち切り、決まった文も入らない
 MAX_TABLE = 3000                                   # 表の文字の上限（文脈を大きくしない）
+MAX_FIELD = 120                                    # 次の作業の 1 つの欄の字数の上限
+PRIOS = ("主", "次", "予備")
+SHOW = ("READY", "依存待ち", "RUNNING", "COMPUTING", "WAITING", "REVIEW", "BLOCKED", "FROZEN")
 
 TEXT = """【正本から立ち上がる（基盤の hook。会話の始め・/clear・圧縮の後に毎回出す）】
 この会話は、始まったか、空になったか、要約で置き換わった。会話の中だけで言われた指示・約束は残っていない前提で、仕事の前に次の正本を読む。
@@ -69,6 +76,63 @@ def waits_table(cwd: str, run=subprocess.run) -> str:
     return head + table + "\n" + NOTE
 
 
+def _cut(x: object) -> str:
+    s = "" if x is None else str(x)
+    return s if len(s) <= MAX_FIELD else s[:MAX_FIELD] + "…（切った）"
+
+
+def work_section(cwd: str, run=subprocess.run) -> str:
+    """役割の主・次・予備の先頭の READY（#272 の順 4）。読めなければ「確かめられなかった」。"""
+    who = role_of(cwd)
+    if who is None:
+        return ""
+    role, work = who
+    tool = os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "tools", "ops", "waits.py")
+    head = f"\n\n【役割 {role.upper()} の次の作業（基盤の hook：waits.py next。#272）】\n"
+    bad = f"。作業が無い、とは読まない：手で `waits.py next {role}` を流す。"
+    try:
+        p = run([sys.executable, "-I", tool, "--work", work, "next", role, "--json"], capture_output=True, text=True,
+                timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return head + f"確かめられなかった（{TIMEOUT} 秒で打ち切った）" + bad
+    except OSError as e:
+        return head + f"確かめられなかった（{type(e).__name__}）" + bad
+    if p.returncode != 0:
+        return head + f"確かめられなかった（終了 {p.returncode}）" + bad
+    try:
+        plan = json.loads(p.stdout or "")
+        ready, counts = plan["ready"], plan["counts"]
+        if not isinstance(ready, list) or not isinstance(counts, dict) or not all(isinstance(x, dict) for x in ready):
+            raise TypeError("形")
+    except (ValueError, KeyError, TypeError) as e:
+        return head + f"確かめられなかった（{type(e).__name__}）" + bad
+    out = []
+    for pr in PRIOS:
+        its = [x for x in ready if x.get("priority") == pr]
+        if its:
+            t = its[0]
+            out.append(f"- {pr}：{_cut(t.get('id'))}（{_cut(t.get('goal'))}・完了＝{_cut(t.get('done_when')) or '―'}）"
+                       + (f"。ほかに {len(its) - 1}" if len(its) > 1 else ""))
+        else:
+            out.append(f"- {pr}：READY は無い")
+    out.append("- 内訳：" + "・".join(f"{k} {_cut(counts.get(k, '?'))}" for k in SHOW) + "（読んだ時の物。始める前に next で確かめる）")
+    return head + "\n".join(out)
+
+
+def sections(cwd: str) -> str:
+    """待ちの表と次の作業を並んで読む（それぞれの異常は、それぞれの節に閉じる）。"""
+    def safe(fn, label):
+        try:
+            return fn(cwd)
+        except Exception as e:                   # noqa: BLE001
+            return f"\n\n【{label}】確かめられなかった（{type(e).__name__}）。" + ("待ちは全て「分からない」として扱う。\n" + NOTE
+                                                                                 if label == "待ちの今の状態" else "作業が無い、とは読まない。")
+    with ThreadPoolExecutor(max_workers=2) as ex:
+        a = ex.submit(safe, waits_table, "待ちの今の状態")
+        b = ex.submit(safe, work_section, "次の作業")
+        return a.result() + b.result()
+
+
 def output(extra: str = "") -> dict:
     return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": TEXT + extra}}
 
@@ -80,7 +144,7 @@ def main() -> int:
     except (ValueError, OSError):
         cwd = os.getcwd()
     try:
-        extra = waits_table(cwd)
+        extra = sections(cwd)
     except Exception as e:                       # noqa: BLE001  どんな異常でも、立ち上がりを止めない
         extra = f"\n\n【待ちの今の状態】確かめられなかった（{type(e).__name__}）。待ちは全て「分からない」として扱う。\n" + NOTE
     print(json.dumps(output(extra), ensure_ascii=False))

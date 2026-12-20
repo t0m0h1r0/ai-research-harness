@@ -66,6 +66,7 @@ from typing import Any, Callable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from role import ROLES, queue_rows  # noqa: E402
 from verdict import HEX, REVIEWERS, TRUSTED, first_line, word  # noqa: E402
+import work as workmod  # noqa: E402  （#272：作業の単位の行の読み。main の変数 work〔作業の場所〕と分ける）
 
 KINDS = {"verdict": "C・E の判定", "approval": "F の承認", "merge": "マージ", "job": "計算の終わり", "user": "ユーザー",
          "empty": "キューが空", "ask": "ほかの役割への頼み", "assign": "割り当て"}
@@ -711,12 +712,25 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     g3.add_argument("--lines", action="store_true", help="F が送る 1 行（済んでいる・キューが空）")
     s3.add_argument("--deadline-hours", default="2", help="済んだ待ちの判断・記録の消しの期限（時間。既定 2＝F の (−1b)(iv)）")
     s3.add_argument("--record", action="store_true", help="済んでいるを初めて見た時刻を履歴に足す（v0.4 の実測）")
+    s7 = sub.add_parser("next", help="役割の次の作業（GitHub の [作業] の行から。#272）")
+    s7.add_argument("role")
+    s7.add_argument("--from", dest="from_", action="append", default=[], help="足して読む Issue（<repo>#番号。何度でも）")
+    g7 = s7.add_mutually_exclusive_group()
+    g7.add_argument("--count", action="store_true", help="READY の数だけ（読めなければ「読めない」と終了の値 1）")
+    g7.add_argument("--json", action="store_true")
+    for name, hlp in (("take", "役割の READY の作業を取る（RUNNING を書いて読み直す。#272 の順 2）"),
+                      ("done", "役割の作業を済みにする（DONE を書いて読み直す。#272 の順 2）")):
+        s8 = sub.add_parser(name, help=hlp)
+        s8.add_argument("role")
+        s8.add_argument("id", nargs=None if name == "done" else "?", help="作業の id（take は省けば先頭の READY）")
+        s8.add_argument("--from", dest="from_", action="append", default=[], help="足して読む Issue（<repo>#番号）")
+        s8.add_argument("--leak-local", help="漏えいの検査のローカルの禁止の値の設定（既定は leakcheck の既定の場所）")
     s5 = sub.add_parser("stats")
     s5.add_argument("--hours", type=float, default=72.0)
     a = ap.parse_args(argv)
     work = os.path.abspath(a.work)
     try:
-        if a.cmd in ("set", "clear", "notified", "table") and (len(a.role) != 1 or a.role not in ROLES):
+        if a.cmd in ("set", "clear", "notified", "table", "next", "take", "done") and (len(a.role) != 1 or a.role not in ROLES):
             raise Stop("役割は a〜g の 1 文字")
         stamp = now().strftime("%Y-%m-%dT%H:%M:%SZ")
         if a.cmd == "set":
@@ -826,6 +840,45 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         if a.cmd == "table":
             for line in table(work, run, now(), a.role):
                 print(line, file=out)
+            return 0
+        if a.cmd == "next":
+            ws = ([] if (r0 := read(work, a.role)) is None else [r0]) + read_more(work, a.role)
+            extra = list(a.from_) + [t for w in ws for t in w.get("on", []) if TARGET.fullmatch(t)]
+            try:
+                if any(w.get("broken") for w in ws):
+                    # E 7881540066 の所見 3：壊れた記録の相手を黙って飛ばすと、件数が偽になる
+                    raise workmod.Unreadable(f"役割 {a.role} の待ちの記録が壊れている（読む所が定まらない）")
+                p_ = workmod.plan(run, a.role, extra)
+            except workmod.Unreadable as e:
+                print("読めない" if a.count else f"=== 作業を読めない（{e}）：件数は出さない（作業が無い、とは読まない） ===", file=out)
+                return 1
+            if a.count:
+                print(len(p_["ready"]), file=out)
+            elif a.json:
+                print(json.dumps({k: v for k, v in p_.items() if k != "mine"}, ensure_ascii=False, indent=1), file=out)
+            else:
+                for line in workmod.text(p_):
+                    print(line, file=out)
+            return 0
+        if a.cmd in ("take", "done"):
+            try:
+                fn = workmod.take if a.cmd == "take" else workmod.done
+                r = fn(run, a.role, a.id, list(a.from_), a.leak_local)
+            except workmod.Unreadable as e:
+                print(f"=== 読めない・書けない（{e}）：取ったとも済んだとも読まない（next で読み直す） ===", file=out)
+                return 1
+            except workmod.Refused as e:
+                print(f"=== 書かない：{e} ===", file=out)
+                return 2
+            if a.cmd == "take" and not r["held"]:
+                print(f"=== 先に取られた：{r['id']}（先の取得 {r['holder']}。自分の行 {r['comment']} は無効の行）。"
+                      f"次の READY：{r['next'] or 'なし'} ===", file=out)
+                return 2
+            if a.cmd == "done" and not r["done"]:
+                print(f"=== DONE を書いた（{r['comment']}）が、読み直して DONE と読めない：next で確かめる ===", file=out)
+                return 2
+            print(f"== {'取った' if a.cmd == 'take' else '済み'}：{r['id']}（コメント {r['comment']}）"
+                  + (f"。次の READY：{r['next']}" if a.cmd == "done" else ""), file=out)
             return 0
         if a.cmd == "stats":
             for line in stats(work, now(), a.hours):

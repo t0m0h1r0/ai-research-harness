@@ -36,12 +36,14 @@ class SessionStartHookTests(unittest.TestCase):
         self.assertIn("additionalContext", json.loads(p.stdout)["hookSpecificOutput"])
 
     def test_reads_and_writes_nothing_itself(self):
-        """その 97：hook が呼ぶのは waits.py table の 1 つだけ。hook 自身はファイル・網を開かない。"""
-        src = open(HOOK).read()
-        for bad in ("open(", "os.system", "urllib", "socket", "Popen", "shell=True"):
+        """その 97＋#272 の順 4：hook が呼ぶのは waits.py の table と next（読むだけ）の 2 つだけ。hook 自身はファイル・網を開かない。"""
+        with open(HOOK) as f:
+            src = f.read()
+        for bad in ("open(", "os.system", "urllib", "socket", "Popen", "shell=True", '"take"', '"done"', '"set"', '"clear"'):
             self.assertNotIn(bad, src)
-        self.assertEqual(src.count("run(["), 1)
+        self.assertEqual(src.count("run(["), 2)
         self.assertIn('"table", role]', src)
+        self.assertIn('"next", role, "--json"]', src)
 
 
 import importlib.util  # noqa: E402
@@ -106,10 +108,6 @@ class WaitsTableInHookTests(unittest.TestCase):
         self.assertIn("確かめられなかった（終了 2）", self.run_hook(os.path.join(self.work, "session-g")))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class HookGapTests(unittest.TestCase):
     """#249 E の Minor：時間切れの値と渡し方・外側の例外・役割の読み・出力が None の時。"""
     def capture(self):
@@ -156,3 +154,105 @@ class HookGapTests(unittest.TestCase):
         t = json.loads(out)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("確かめられなかった（RuntimeError）", t)
         self.assertIn("docs/operations.md", t)
+
+
+R = "ccd-two-phase"
+
+
+def plan_out(ready, counts=None):
+    return json.dumps({"role": "g", "places": [], "bad": [], "ready": ready,
+                       "counts": counts if counts is not None else {"READY": len(ready or []), "依存待ち": 1, "WAITING": 2}})
+
+
+class NextWorkInHookTests(unittest.TestCase):
+    """#272 の順 4：始めの hook に、主・次・予備の先頭の READY を足す。読めない時は「作業が無い」と書かない。"""
+    def fake(self, code=0, out="", exc=None):
+        seen = []
+
+        def run(argv, **kw):
+            seen.append((argv, kw))
+            if exc:
+                raise exc
+            return subprocess.CompletedProcess(argv, code, out, "")
+        return seen, run
+
+    def test_top_of_each_priority_and_counts(self):
+        ready = [{"id": f"{R}#482/1.{i}", "priority": p, "goal": "G4", "done_when": "表" if i == 1 else ""}
+                 for i, p in ((1, "主"), (2, "主"), (3, "予備"))]
+        seen, run = self.fake(out=plan_out(ready))
+        t = SS.work_section(os.path.join(os.sep, "w", "session-g", "x"), run=run)
+        self.assertIn("【役割 G の次の作業（基盤の hook：waits.py next。#272）】", t)
+        self.assertIn(f"- 主：{R}#482/1.1（G4・完了＝表）。ほかに 1", t)
+        self.assertIn("- 次：READY は無い", t)
+        self.assertIn(f"- 予備：{R}#482/1.3（G4・完了＝―）", t)
+        self.assertIn("- 内訳：READY 3・依存待ち 1・RUNNING ?・COMPUTING ?・WAITING 2", t)
+        argv, kw = seen[0]
+        self.assertEqual((argv[1], argv[-5:]), ("-I", ["--work", os.path.join(os.sep, "w"), "next", "g", "--json"]))
+        self.assertEqual((kw["timeout"], kw["stdin"]), (SS.TIMEOUT, subprocess.DEVNULL))
+        seen, run = self.fake(out=plan_out([]))
+        t = SS.work_section("/w/session-g", run=run)
+        self.assertEqual([x for x in t.splitlines() if "READY は無い" in x], ["- 主：READY は無い", "- 次：READY は無い",
+                                                                             "- 予備：READY は無い"])
+        self.assertEqual(SS.work_section("/w/elsewhere", run=run), "")
+
+    def test_unreadable_never_says_no_work(self):
+        for seen_run in (self.fake(code=1, out="読めない"), self.fake(out="壊れ"), self.fake(out=plan_out(None)),
+                         self.fake(out=json.dumps({"ready": []})), self.fake(out=plan_out(["x"])),
+                         self.fake(out=plan_out([], counts=[])),
+                         self.fake(exc=subprocess.TimeoutExpired("x", 7)), self.fake(exc=OSError("x"))):
+            t = SS.work_section("/w/session-d", run=seen_run[1])
+            self.assertIn("確かめられなかった", t)
+            self.assertIn("作業が無い、とは読まない", t)
+            self.assertNotIn("READY は無い", t)
+        _, run = self.fake(code=1, out=plan_out([{"id": "x", "priority": "主", "goal": "G", "done_when": ""}]))
+        t = SS.work_section("/w/session-d", run=run)                      # 終了 1 なら、出力が読めても使わない
+        self.assertIn("確かめられなかった（終了 1）", t)
+        self.assertNotIn("- 主：x", t)
+
+    def test_fields_are_capped(self):
+        ready = [{"id": "i" * 500, "priority": "主", "goal": "g" * 500, "done_when": "あ" * 50000}]
+        _, run = self.fake(out=plan_out(ready, counts={"READY": "9" * 500}))
+        t = SS.work_section("/w/session-d", run=run)
+        self.assertLess(len(t), 1200)
+        self.assertIn("あ" * 120 + "…（切った）", t)
+        self.assertNotIn("あ" * 121, t)
+
+    def test_sections_are_isolated(self):
+        orig = SS.waits_table, SS.work_section
+        self.addCleanup(lambda: (setattr(SS, "waits_table", orig[0]), setattr(SS, "work_section", orig[1])))
+
+        def boom(cwd):
+            raise RuntimeError("x")
+        SS.waits_table, SS.work_section = boom, (lambda cwd: "\n\n【次の作業の節】")
+        t = SS.sections("/w/session-g")
+        self.assertIn("【待ちの今の状態】確かめられなかった（RuntimeError）", t)
+        self.assertIn("【次の作業の節】", t)
+        SS.waits_table, SS.work_section = (lambda cwd: "\n\n【表の節】"), boom
+        t = SS.sections("/w/session-g")
+        self.assertIn("【表の節】", t)
+        self.assertIn("【次の作業】確かめられなかった（RuntimeError）。作業が無い、とは読まない。", t)
+
+    def test_launch_form_runs_both_in_parallel_within_the_limit(self):
+        """配る形：table と next がそれぞれ 4 秒かかっても、合わせて設定の上限（10 秒）より十分に短い（並んで流す）。"""
+        import time
+        root = tempfile.mkdtemp(prefix="arh-hook-par-")
+        self.addCleanup(shutil.rmtree, root, True)
+        os.makedirs(os.path.join(root, "tool", "tools", "ops"))
+        os.makedirs(os.path.join(root, "work", "session-d"))
+        with open(os.path.join(root, "tool", "tools", "ops", "waits.py"), "w") as f:
+            f.write("import sys, time, json\ntime.sleep(4)\n"
+                    "print(json.dumps({'ready': [{'id': 'x', 'priority': '次', 'goal': 'K3', 'done_when': ''}], 'counts': {}})"
+                    " if 'next' in sys.argv else '== 表（偽）')\n")
+        env = dict(os.environ, ARH_TOOL=os.path.join(root, "tool"))
+        t0 = time.monotonic()
+        p = subprocess.run([sys.executable, "-I", HOOK], input=json.dumps({"cwd": os.path.join(root, "work", "session-d")}),
+                           capture_output=True, text=True, timeout=60, env=env)
+        took = time.monotonic() - t0
+        t = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("== 表（偽）", t)
+        self.assertIn("- 次：x（K3・完了＝―）", t)
+        self.assertLess(took, 7.5, f"{took:.1f} 秒")
+
+
+if __name__ == "__main__":
+    unittest.main()
