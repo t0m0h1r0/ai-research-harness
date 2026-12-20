@@ -31,7 +31,7 @@ class P04Tests(P.Base):
     def b_waits_d(self):
         self.issues[K] = {"state": "open"}
         self.comments[K] = [ci(100, "B 総監督", "D への頼み", "2026-12-20T02:00:00Z"),
-                            ci(101, "D 設計", "結果", "2026-12-20T03:18:12Z")]
+                            ci(101, "D 設計", "B 100 への結果", "2026-12-20T03:18:12Z")]
         self.main("set", "b", "ask", R, "--by", "d", "--after", "100", at=T1220)
 
     def test_1220_undecided_result_is_raised_once_after_the_deadline(self):
@@ -69,7 +69,7 @@ class P04Tests(P.Base):
         """d は結果を出し、b の判断を待つ（判断者 b）。b の答えが判断。期限の超えは判断者 b に。"""
         self.issues[K] = {"state": "open"}
         self.comments[K] = [ci(101, "D 設計", "結果。B の判断を頼む", "2026-12-20T03:18:12Z"),
-                            ci(105, "F 研究執行", "受けた", "2026-12-20T03:30:00Z")]
+                            ci(105, "F 研究執行", "D 101 を受けた", "2026-12-20T03:30:00Z")]
         self.main("set", "d", "ask", R, "--by", "f", "--after", "101", "--decider", "b", at=T1220)
         _, ls = self.lines(at_=at(0, 5))
         self.assertEqual(len(ls), 1)
@@ -82,7 +82,7 @@ class P04Tests(P.Base):
         """正常なユーザーの判断待ち・正常な長い計算は、期限で知らせない（誤検出の対照）。"""
         self.issues[K] = {"state": "open"}
         self.comments[K] = [ci(100, "B 総監督", "ユーザーに上げた", "2026-12-20T02:00:00Z"),
-                            ci(101, "F 研究執行", "答え", "2026-12-20T03:00:00Z")]
+                            ci(101, "F 研究執行", "B 100 への答え", "2026-12-20T03:00:00Z")]
         self.main("set", "b", "ask", R, "--by", "f", "--after", "100", "--decider", "user", at=T1220)
         mark = os.path.join(self.work, "run.done")
         self.main("set", "a", "job", "file:" + mark, at=T1220)

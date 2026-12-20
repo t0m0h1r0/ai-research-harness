@@ -47,7 +47,7 @@ class P0Tests(Base):
         """12-20 の再生：B の頼み（id 100）→ D の結果（id 101、03:18:12Z）→ B の待ちの記録（03:18:50Z）。"""
         self.issues[K] = {"state": "open"}
         self.comments[K] = [ci(100, "B 総監督", "D への頼み：定理の確かめ", "2026-12-20T02:00:00Z"),
-                            ci(101, "D 設計", "結果：成る", "2026-12-20T03:18:12Z")]
+                            ci(101, "D 設計", "B 100 への結果：成る", "2026-12-20T03:18:12Z")]
         # 今までの読み（待ちの始まりの時刻の後だけ）：見落とす。既知の失敗の型の再現（対照）
         self.main("set", "b", "ask", R, "--by", "d", at=T1220)
         _, r = self.rows_at()
@@ -66,9 +66,51 @@ class P0Tests(Base):
         self.main("set", "b", "ask", R, "--by", "d", "--after", "100", at=T1220)
         _, r = self.rows_at()
         self.assertEqual(r["b"]["state"], "待っている")                    # 頼みの前の D の物は答えでない
-        self.comments[K].append(ci(130, "D 設計", "答え", "2026-12-20T03:30:00Z"))
+        self.comments[K].append(ci(130, "D 設計", "B 100 への答え", "2026-12-20T03:30:00Z"))
         _, r = self.rows_at(T1220 + dt.timedelta(hours=1))
         self.assertEqual(r["b"]["state"], "済んでいる（動かす）")
+
+    def test_ask_with_after_counts_only_answers_naming_the_request(self):
+        """#273 E の所見 2（実の #482 の型）：流す前の線・別の頼みへの投稿では済みにしない。済んだ時刻は最初の答え。"""
+        self.issues[K] = {"state": "open"}
+        self.comments[K] = [ci(100, "B 総監督", "E への頼み", "2026-12-20T03:00:00Z"),
+                            ci(101, "E 品質保証", "#482 B 100（測り直し）：**「流す前の線」**", "2026-12-20T03:48:22Z"),
+                            ci(102, "E 品質保証", "B 1000 の別の頼みへの線", "2026-12-20T03:50:00Z")]
+        self.main("set", "b", "ask", R, "--by", "e", "--after", "100", at=T1220)
+        _, r = self.rows_at(T1220 + dt.timedelta(hours=1))
+        self.assertEqual(r["b"]["state"], "待っている")                    # 線は数えない・1000 は別の数
+        self.comments[K] += [ci(103, "E 品質保証", "B 100 への結果", "2026-12-20T04:10:42Z"),
+                             ci(104, "E 品質保証", "別の頼みへの線", "2026-12-20T04:18:17Z"),
+                             ci(105, "E 品質保証", "B 100 の足し", "2026-12-20T04:30:00Z")]
+        _, r = self.rows_at(T1220 + dt.timedelta(hours=2))
+        self.assertEqual(r["b"]["state"], "済んでいる（動かす）")
+        self.assertEqual(r["b"]["done_at"], "2026-12-20T04:10:42Z")        # 最初の答えの時刻
+
+    def test_interim_line_is_not_an_answer_without_after(self):
+        self.issues[K] = {"state": "open"}
+        self.main("set", "b", "ask", R, "--by", "e", at=T1220)
+        self.comments[K] = [ci(101, "E 品質保証", "頼みの「流す前の線」", "2026-12-20T03:30:00Z")]
+        _, r = self.rows_at(T1220 + dt.timedelta(hours=1))
+        self.assertEqual(r["b"]["state"], "待っている")
+
+    def test_ask_without_after_done_time_is_the_first_answer(self):
+        self.issues[K] = {"state": "open"}
+        self.main("set", "b", "ask", R, "--by", "e", at=T1220)
+        self.comments[K] = [ci(101, "E 品質保証", "答え", "2026-12-20T03:30:00Z"),
+                            ci(102, "E 品質保証", "後の投稿", "2026-12-20T04:30:00Z")]
+        _, r = self.rows_at(T1220 + dt.timedelta(hours=2))
+        self.assertEqual(r["b"]["done_at"], "2026-12-20T03:30:00Z")
+
+    def test_user_decider_line_starts_with_b(self):
+        """#273 E の所見 4：行の頭は役割の 1 文字。ユーザーの判断は B が上げる。"""
+        self.issues[K] = {"state": "open"}
+        self.comments[K] = [ci(100, "C 監修", "頼み", "2026-12-20T02:00:00Z"),
+                            ci(101, "F 研究執行", "C 100 への答え", "2026-12-20T02:30:00Z")]
+        self.main("set", "c", "ask", R, "--by", "f", "--after", "100", "--decider", "user", at=T1220)
+        _, ls = self.lines()
+        self.assertIn("b\tGitHub のキューを確認：ccd-two-phase#482（c の待っていたほかの役割への頼みが済んだ。判断者はユーザー（B が上げる）。"
+                      "c は判断の後に waits.py clear c）", ls)
+        self.assertFalse([x for x in ls if x.startswith("user")])
 
     def test_after_must_exist_and_name_one_target(self):
         self.issues[K] = {"state": "open"}
@@ -104,7 +146,7 @@ class P0Tests(Base):
     def test_decider_default_is_the_role_and_explicit_decider_gets_the_line(self):
         self.issues[K] = {"state": "open"}
         self.comments[K] = [ci(100, "D 設計", "結果を出した。B の判断を頼む", "2026-12-20T02:00:00Z"),
-                            ci(101, "F 研究執行", "受けた", "2026-12-20T02:30:00Z")]
+                            ci(101, "F 研究執行", "D 100 を受けた", "2026-12-20T02:30:00Z")]
         self.main("set", "d", "ask", R, "--by", "f", "--after", "100", "--decider", "b", at=T1220)
         with open(os.path.join(self.work, ".arh-waits", "d.json")) as f:
             rec = json.load(f)
@@ -157,7 +199,7 @@ class P0Tests(Base):
         """依頼の ID で置けば、b の待ちは済み（b が動く番）で、相互待ちではない。"""
         self.issues[K] = {"state": "open"}
         self.comments[K] = [ci(100, "B 総監督", "頼み", "2026-12-20T02:00:00Z"),
-                            ci(101, "D 設計", "結果", "2026-12-20T03:18:12Z")]
+                            ci(101, "D 設計", "B 100 への結果", "2026-12-20T03:18:12Z")]
         self.main("set", "d", "ask", R, "--by", "b", "--after", "101", at=T1220 - dt.timedelta(seconds=30))
         self.main("set", "b", "ask", R, "--by", "d", "--after", "100", at=T1220)
         _, ls = self.lines()
