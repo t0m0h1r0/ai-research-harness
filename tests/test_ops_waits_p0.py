@@ -196,8 +196,21 @@ class P0Tests(Base):
         self.raise_on = "issues/482"
         code, ls = self.lines()
         self.assertEqual(code, 1)
-        self.assertFalse([x for x in ls if x.startswith("*\t相互待ち（")])        # 読めない時に「在る」とも「無い」とも言わない
-        self.assertIn("*\t相互待ちの確かめは不完全（読めない待ち：b・d）", ls)
+        self.assertFalse([x for x in ls if x.startswith("*\t相互待ち（")])        # 読めた待ちが無ければ、閉路は無い
+        self.assertIn("*\t相互待ちの確かめは不完全（読めない待ち：b・d）", ls)    # 「無い」とは言わない
+
+    def test_readable_cycle_is_kept_when_another_wait_is_unreadable(self):
+        """読めた待ちだけの閉路は、ほかの役割の待ちが読めなくても出す。読めない分は不完全の行で残す。"""
+        self.issues[K] = {"state": "open"}
+        self.issues["ai-research-harness#9"] = {"state": "open"}
+        self.main("set", "d", "ask", R, "--by", "b", at=T1220)
+        self.main("set", "b", "ask", R, "--by", "d", at=T1220)
+        self.main("set", "e", "ask", "ai-research-harness#9", "--by", "g", at=T1220)
+        self.raise_on = "issues/9"
+        code, ls = self.lines()
+        self.assertEqual(code, 1)
+        self.assertIn("*\t相互待ち（同じ相手）：b→d→b（ccd-two-phase#482）。判断者 b・d に知らせる", ls)
+        self.assertIn("*\t相互待ちの確かめは不完全（読めない待ち：e）", ls)
 
     # 同じ行を二度出さない（F 7880018544 の 2・3）
     def test_record_does_not_repeat_the_same_line(self):

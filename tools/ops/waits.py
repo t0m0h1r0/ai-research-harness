@@ -566,7 +566,9 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime,
             if more:
                 row["more"] = more
         out.append(row)
-    cyc = [] if unreadable else cycles(every_wait)              # 読めない待ちが在れば、閉路が「在る」とも「無い」とも言わない
+    # 読めた「待っている」の待ちだけで見つけた閉路は、読めない待ちが何であっても閉路のまま（辺は消えない）。読めない待ちが在る時は
+    # 「閉路が無い」とは言えないので、不完全の行を足す（0 件として扱わない：#272 の P0）
+    cyc = cycles(every_wait)
     for c_, ons in cyc:
         kind_, text = cycle_text(c_, ons)
         for row in out:
