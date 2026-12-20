@@ -18,6 +18,10 @@
   解いた時の承認の ID は、作業の unfrozen_by に残す。
 - READY は、`requires` の全ての作業が DONE の時だけ。読めない依存（読んだ所に無い id）は DONE と見ない（「依存待ち」）。
 - 読めない所が 1 つでも在れば、件数を出さない（「作業が無い」と読まない：#272 の P0 と同じ）。
+- 取得（#272 の順 2、G 7881423538 の 3 節）：`waits.py take` が `[作業] id=… RUNNING by=<役割>` を書き、読み直す。RUNNING の作業への
+  RUNNING の替えは無効の行（先に書いた方が取る。GitHub の時刻とコメントの ID の順）。後から書いた側は、自分の行が無効と読めるので
+  取らず、次の READY を出す（行は消さない：規則で無効になる）。済みは `waits.py done` が `[作業] id=… DONE by=<役割>` を書く。
+  書く前に漏えいの検査を通し、ローカルの禁止の値の設定が無ければ書かない。
 """
 
 from __future__ import annotations
@@ -44,6 +48,10 @@ WID = re.compile(r"^(ccd-two-phase|ai-research-harness)#([0-9]+)/([0-9]+)\.([0-9
 
 class Unreadable(Exception):
     pass
+
+
+class Refused(Exception):
+    """書かない（READY でない・先に取られた・漏えいの検査）。"""
 
 
 def writer(c: dict) -> str | None:
@@ -160,7 +168,8 @@ def collect(run: Callable[..., Any], places: list[str]) -> tuple[dict[str, dict]
                     items[wid] = {"id": wid, "owner": owner_, "priority": prio, "state": st, "goal": goal, "requires": req,
                                   "done_when": _field(rest, "完了", ("requires", "止め")),
                                   "stop_when": _field(rest, "止め", ("requires", "完了")),
-                                  "at": (c.get("created_at", ""), c["id"], k), "by": w}
+                                  "at": (c.get("created_at", ""), c["id"], k), "by": w,
+                                  "since": (c.get("created_at", ""), c["id"])}
                     continue
                 m = CHG.match(ln)
                 if m:
@@ -188,6 +197,9 @@ def resolve(items: dict[str, dict], changes: list[dict], bad: list[str],
         if st in ONLY_BF and w not in ("b", "f"):
             bad.append(f"{ch['where']}：{st} は B・F の行だけ")
             continue
+        if st == "RUNNING" and it["state"] == "RUNNING":
+            bad.append(f"{ch['where']}：既に RUNNING（先の取得 {it['since'][1]} が在る）")
+            continue
         if it["state"] == "FROZEN" and st != "FROZEN":
             if w not in ("b", "f"):
                 bad.append(f"{ch['where']}：凍結の解除は B・F の行だけ")
@@ -198,6 +210,7 @@ def resolve(items: dict[str, dict], changes: list[dict], bad: list[str],
                 continue
             it["unfrozen_by"] = ch["requires"]
         it["state"] = st
+        it["since"] = ch["when"]
     return items
 
 
@@ -208,6 +221,8 @@ def plan(run: Callable[..., Any], role: str, extra: list[str]) -> dict[str, Any]
     resolve(items, changes, bad, run)
     mine = [it for it in items.values() if it["owner"] == role]
     for it in mine:
+        it["since"] = list(it["since"])
+    for it in mine:
         deps = [items.get(r) for r in it["requires"]]
         it["deps_open"] = [r for r, d in zip(it["requires"], deps) if d is None or d["state"] != "DONE"]
         it["ready"] = it["state"] == "READY" and not it["deps_open"]
@@ -215,7 +230,86 @@ def plan(run: Callable[..., Any], role: str, extra: list[str]) -> dict[str, Any]
     counts = {s: sum(1 for it in mine if it["state"] == s) for s in STATES}
     counts["依存待ち"] = sum(1 for it in mine if it["state"] == "READY" and it["deps_open"])
     counts["READY"] -= counts["依存待ち"]
-    return {"role": role, "places": places, "ready": ready, "counts": counts, "bad": bad}
+    return {"role": role, "places": places, "ready": ready, "counts": counts, "bad": bad,
+            "mine": {it["id"]: it for it in mine}}
+
+
+def place_of(wid: str) -> str:
+    m = WID.fullmatch(wid or "")
+    if not m:
+        raise Refused(f"id の形が読めない（{wid}）")
+    return f"{m.group(1)}#{m.group(2)}"
+
+
+def _leak_ok(body: str, leak_local: str | None) -> None:
+    import os
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from arh import leakcheck as LK
+    if not os.path.exists(os.path.expanduser(leak_local or LK.DEFAULT_LOCAL)):
+        raise Refused("漏えいの検査のローカルの設定が無い：書かない")
+    try:
+        rules = LK.load_rules() + [r for r in (LK.forbidden_rule(LK.load_forbidden(leak_local)), LK.hostname_rule()) if r]
+    except LK.CheckError as e:
+        raise Refused(f"漏えいの検査ができない（{e}）：書かない") from None
+    if LK.scan_text(body, rules, "body"):
+        raise Refused("漏えいの検査に当たった：書かない")
+
+
+def post(run: Callable[..., Any], role: str, wid: str, st: str, leak_local: str | None) -> int:
+    """作業の替えの 1 行をコメントに書き、そのコメントの ID を返す。"""
+    repo, n = place_of(wid).split("#")
+    verb = {"RUNNING": "取る（waits.py take）", "DONE": "済み（waits.py done）"}[st]
+    body = f"【{role.upper()}】作業を{verb}\n[作業] id={wid} {st} by={role}"
+    _leak_ok(body, leak_local)
+    path = f"repos/{OWNER}/{repo}/issues/{n}/comments"
+    try:
+        p = run(["gh", "api", "-X", "POST", path, "-f", f"body={body}"], capture_output=True, text=True, timeout=60)
+    except Exception as e:                                       # noqa: BLE001
+        raise Unreadable(f"{path} に書けない（{type(e).__name__}）") from None
+    if p.returncode != 0:
+        raise Unreadable(f"{path} に書けない（gh の終了 {p.returncode}）")
+    try:
+        return int(json.loads(p.stdout)["id"])
+    except (ValueError, KeyError, TypeError):
+        raise Unreadable(f"{path}：書いたコメントの ID が読めない") from None
+
+
+def take(run: Callable[..., Any], role: str, wid: str | None, extra: list[str], leak_local: str | None) -> dict[str, Any]:
+    """役割の READY の作業（既定は先頭）を取る。先に取られていれば held=False と次の READY。"""
+    extra = list(extra) + ([place_of(wid)] if wid else [])
+    p = plan(run, role, extra)
+    if wid is None:
+        if not p["ready"]:
+            raise Refused("READY の作業が無い")
+        wid = p["ready"][0]["id"]
+    elif wid not in {it["id"] for it in p["ready"]}:
+        it = p["mine"].get(wid)
+        raise Refused(f"{wid} は役割 {role.upper()} の READY の作業でない（{'無い' if it is None else it['state']}"
+                      f"{'・依存待ち' if it and it.get('deps_open') else ''}）")
+    cid = post(run, role, wid, "RUNNING", leak_local)
+    p2 = plan(run, role, extra)
+    it = p2["mine"].get(wid)
+    held = bool(it) and it["state"] == "RUNNING" and it["since"][1] == cid
+    return {"id": wid, "comment": cid, "held": held, "holder": it["since"][1] if it else None,
+            "next": p2["ready"][0]["id"] if p2["ready"] else None}
+
+
+def done(run: Callable[..., Any], role: str, wid: str, extra: list[str], leak_local: str | None) -> dict[str, Any]:
+    """役割の作業を DONE にする（DONE・FROZEN・REJECTED の作業には書かない）。"""
+    extra = list(extra) + [place_of(wid)]
+    it = plan(run, role, extra)["mine"].get(wid)
+    if it is None:
+        raise Refused(f"{wid} は役割 {role.upper()} の作業でない（読んだ所に無い）")
+    if it["state"] in ("DONE", "FROZEN", "REJECTED"):
+        raise Refused(f"{wid} は {it['state']}：DONE を書かない")
+    cid = post(run, role, wid, "DONE", leak_local)
+    p2 = plan(run, role, extra)
+    it2 = p2["mine"].get(wid)
+    return {"id": wid, "comment": cid, "done": bool(it2) and it2["state"] == "DONE",
+            "next": p2["ready"][0]["id"] if p2["ready"] else None}
 
 
 def _cell(s: str) -> str:
