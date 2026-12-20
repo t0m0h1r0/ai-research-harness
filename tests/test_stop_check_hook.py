@@ -50,7 +50,7 @@ class Unit(unittest.TestCase):
         r = SC.decide(inp("/w/session-d/basilisk-cupy"), run)
         self.assertEqual(r["decision"], "block")
         self.assertIn(f"READY の作業が 2 つ在る。先頭：{R}#482/1.1（主・G4・完了＝表）", r["reason"])
-        self.assertIn(SC.QUOTA, r["reason"])                                          # 条件 3
+        self.assertIn("利用枠で続けられない時は、待ちを記録して（waits.py set）終えてよい。", r["reason"])                                          # 条件 3
         self.assertEqual(calls[0][-5:], ["--work", "/w", "next", "d", "--json"])
         run, _ = self.fake(out=plan())
         self.assertIsNone(SC.decide(inp("/w/session-d"), run))                       # READY 0：通す
@@ -74,7 +74,7 @@ class Unit(unittest.TestCase):
             self.assertEqual(r["decision"], "block")
             self.assertIn("作業の確かめが読めない", r["reason"])
             self.assertIn("作業が無い、とは読まない", r["reason"])
-            self.assertIn(SC.QUOTA, r["reason"])
+            self.assertIn("利用枠で続けられない時は、待ちを記録して（waits.py set）終えてよい。", r["reason"])
         run, calls = self.fake(code=1)
         self.assertIsNone(SC.decide(inp("/w/session-c", active=True), run))         # 2 回目は通す（最多 1 回）
 
@@ -138,6 +138,7 @@ class LaunchForm(unittest.TestCase):
             r = self.hook(role)
             self.assertEqual(r["decision"], "block", role)
             self.assertIn(f"先頭：{R}#482/7881377908.{n}", r["reason"])
+            self.assertIn("利用枠で続けられない時は", r["reason"])
         self.assertTrue(self.calls())                                                  # 偽の gh が呼ばれた（本物でない）
         self.assertIsNone(self.hook("d", active=True))                                # 続けの 2 回目は通す
         b2 = dict(b, body="【B 総監督】\n[作業] d 主 WAITING G4\n[作業] c 次 FROZEN G4")       # 対照：全てが WAITING・FROZEN
