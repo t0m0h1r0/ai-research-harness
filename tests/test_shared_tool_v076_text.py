@@ -8,6 +8,7 @@
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import shutil
 import unittest
@@ -16,7 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DOC = os.path.join(ROOT, "docs", "shared-tool-v076-user-text.md")
 OLD = "e571b54275e515f830913d65d1b875c39848f728"                     # v0.7.4
-NEW = "0dd5b6b0000000000000000000000000000000000"                     # v0.7.6（の候補：タグの commit に替える）
+NEW = "8ff41e131b3e6f04cd74ec5025127f285a38af5c"                                         # v0.7.6（タグの commit）
 AE = '"$A/tools/ops/arh_env.py"'
 
 
@@ -71,7 +72,10 @@ class V076TextTests(unittest.TestCase):
         b = b.replace(g, "true" if guard_true else "false", 1).replace(AE, fake, 1)
         self.assertNotIn("/opt/", b.replace("A=/opt/arh-tool", ""))
         p = subprocess.run(["bash", "-c", b], capture_output=True, text=True, timeout=60, env={"PATH": os.environ["PATH"], "HOME": tmp})
-        calls = open(log).read().splitlines() if os.path.exists(log) else []
+        calls = []
+        if os.path.exists(log):
+            with open(log) as f:
+                calls = f.read().splitlines()
         return p.stdout, calls
 
     def test_update_is_called_once_with_the_tag_only_when_the_guard_passes(self):
@@ -87,9 +91,16 @@ class V076TextTests(unittest.TestCase):
 
     @unittest.skipUnless(have(OLD) and have(NEW), "版が手元の履歴に無い（浅い取得）")
     def test_gate_and_hooks_do_not_change_between_the_versions(self):
-        d = subprocess.run(["git", "-C", ROOT, "diff", "--stat", OLD, NEW, "--", "arh", "tools/ops/hooks/session_start.py", "tools/ops/hooks/no_wait.py"],
+        """門は変わらない。hook は session_start.py の替えと stop_check.py の足しだけで、どちらもこの文では /opt/arh-hooks に置かない。"""
+        d = subprocess.run(["git", "-C", ROOT, "diff", "--stat", OLD, NEW, "--", "arh", "tools/ops/hooks/no_wait.py"],
                            capture_output=True, text=True).stdout
         self.assertEqual(d.strip(), "")
+        names = subprocess.run(["git", "-C", ROOT, "diff", "--name-status", OLD, NEW, "--", "tools/ops/hooks"],
+                               capture_output=True, text=True).stdout.split("\n")
+        self.assertEqual(sorted(x for x in names if x), ["A\ttools/ops/hooks/stop_check.py", "M\ttools/ops/hooks/session_start.py"])
+        for b in blocks():
+            self.assertNotIn("arh-hooks", b)                                   # 貼る文は hook の写しに触れない
+            self.assertNotIn("settings", b)
 
 
 class MixedPeriodTests(unittest.TestCase):
@@ -109,20 +120,24 @@ class MixedPeriodTests(unittest.TestCase):
         for tag, src in (("old", None), ("new", os.path.join(ROOT, "tools", "ops"))):
             d = os.path.join(self.tmp, tag)
             os.makedirs(d)
-            for name in ("waits.py", "role.py", "verdict.py"):
-                body = (subprocess.run(["git", "-C", ROOT, "show", f"{OLD}:tools/ops/{name}"], capture_output=True, text=True,
-                                       check=True).stdout if src is None else open(os.path.join(src, name), encoding="utf-8").read())
+            for name in ("waits.py", "role.py", "verdict.py") + (() if src is None else ("work.py",)):
+                if src is None:
+                    body = subprocess.run(["git", "-C", ROOT, "show", f"{OLD}:tools/ops/{name}"], capture_output=True, text=True,
+                                          check=True).stdout
+                else:
+                    with open(os.path.join(src, name), encoding="utf-8") as f:
+                        body = f.read()
                 with open(os.path.join(d, name), "w", encoding="utf-8") as f:
                     f.write(body)
             saved = list(_sys.path)
             _sys.path.insert(0, d)
-            for m in ("role", "verdict"):
+            for m in ("role", "verdict", "work"):
                 _sys.modules.pop(m, None)
             spec = importlib.util.spec_from_file_location(f"waits_{tag}", os.path.join(d, "waits.py"))
             mods[tag] = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mods[tag])
             _sys.path[:] = saved
-            for m in ("role", "verdict"):
+            for m in ("role", "verdict", "work"):
                 _sys.modules.pop(m, None)
         self.old, self.new = mods["old"], mods["new"]
         self.work = os.path.join(self.tmp, "work")
@@ -174,6 +189,23 @@ class MixedPeriodTests(unittest.TestCase):
             keep = ("role", "state", "kind", "on", "since", "targets", "queue")
             self.assertEqual({k: ro["b"].get(k) for k in keep}, {k: rn["b"].get(k) for k in keep}, at_set)
             self.assertEqual(rn["b"]["decider"], "b")                    # 欄の無い記録の判断者は、待ちを置いた役割
+
+
+    def test_old_start_hook_reads_the_new_table(self):
+        """替えた後も hook の写しは v0.7.4 の物：その始めの hook が、新しい写しの waits.py table を呼んで表を出す（GitHub を読まない形）。"""
+        hook = os.path.join(self.tmp, "old_session_start.py")
+        with open(hook, "w", encoding="utf-8") as f:
+            f.write(subprocess.run(["git", "-C", ROOT, "show", f"{OLD}:tools/ops/hooks/session_start.py"], capture_output=True,
+                                   text=True, check=True).stdout)
+        os.makedirs(os.path.join(self.work, "session-d"))
+        env = dict(os.environ, ARH_TOOL=ROOT)
+        p = subprocess.run([sys.executable, "-I", hook], input=self.json.dumps({"cwd": os.path.join(self.work, "session-d")}),
+                           capture_output=True, text=True, timeout=60, env=env)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        t = self.json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("【役割 D の待ちの今の状態", t)
+        self.assertIn("待ちの記録が無い", t)
+        self.assertNotIn("確かめられなかった", t)
 
 
 if __name__ == "__main__":
