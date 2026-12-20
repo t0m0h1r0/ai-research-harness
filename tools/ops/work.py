@@ -3,16 +3,19 @@
 
 正本は GitHub の Issue のコメントの行（手元の台帳は作らない）。命令は `waits.py next <役割>`（このモジュールは読みの本体）。
 
-行の形（コメントの中の 1 行。``` の囲みの中の行は例として読まない）：
-    定め：  [作業] <担当 a〜g> <主|次|予備> <状態> <G/K の行> requires=<id,…> 完了=<短い条件> 止め=<短い条件>
+行の形（コメントの中の 1 行。行の 1 字目から始まる行だけ。字下げの行・``` と ~~~ の囲みの中の行は例として読まない）：
+    定め：  [作業] <担当 a〜g> <主|次|予備> <状態> <G/K の行（空白を含まない）> requires=<id,…> 完了=<短い条件> 止め=<短い条件>
     替え：  [作業] id=<id> <状態> [by=<役割>] [requires=<承認のコメントの ID>]
 - id は `<repo>#<Issue>/<コメントの ID>.<そのコメントの中の定めの行の番号（1 から）>`。
 - 状態：READY・RUNNING・COMPUTING・WAITING・REVIEW・BLOCKED・FROZEN・DONE・REJECTED（B の 2 節）。最後の有効な行が今の状態。
-- 書き手は、コメントの 1 行目の役割の頭（【X）で読む（全ての役割が同じ GitHub の利用者：今の限りと同じ）。書き手の限りは
+- 書き手は、コメントの 1 行目の役割の頭（【X】・【X 何か】：A〜G の 1 字の直後が空白か】）で読む（全ての役割が同じ GitHub の
+  利用者：今の限りと同じ）。【Frozen】のような語は役割の頭と読まない。書き手の限りは
   author_association が OWNER・MEMBER・COLLABORATOR の物だけ。
 - 有効な書き手：定め・替えは B・F・その作業の担当。FROZEN・REJECTED（定めでも替えでも）は B・F だけ。凍結の解除（FROZEN から
-  ほかの状態）は B・F が、`requires=` にユーザーの承認のコメントの ID（数）を名指した時だけ（B 7881428376 の条件 1）。
-  承認のコメントが本当にユーザーの物かは読めない（同じ利用者）：限り。
+  ほかの状態）は B・F が、`requires=` にユーザーの承認のコメントの ID を名指した時だけ（B 7881428376 の条件 1）。その ID は、
+  二つのリポジトリのどちらかに在り、書き手の限りの中で、その替えより前に書かれ、役割の頭が無い（人の書いた）コメントで
+  なければならない（E 7881540066 の所見 1）。承認の文の中身と、本当にユーザーの物かは、機械では読めない（同じ利用者）：限り。
+  解いた時の承認の ID は、作業の unfrozen_by に残す。
 - READY は、`requires` の全ての作業が DONE の時だけ。読めない依存（読んだ所に無い id）は DONE と見ない（「依存待ち」）。
 - 読めない所が 1 つでも在れば、件数を出さない（「作業が無い」と読まない：#272 の P0 と同じ）。
 """
@@ -30,7 +33,9 @@ TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 OWNER = "t0m0h1r0"
 READ_AS = {"basilisk-cupy": "ccd-two-phase", "ccd-two-phase": "ccd-two-phase", "ai-research-harness": "ai-research-harness"}
 TARGET = re.compile(r"(basilisk-cupy|ccd-two-phase|ai-research-harness)#([0-9]+)")
-LINE = re.compile(r"^[ \t]*\[作業\][ \t]+(.+?)[ \t]*$")
+LINE = re.compile(r"^\[作業\][ \t]+(.+?)[ \t]*$")
+HEAD = re.compile(r"\s*【([A-G])(?=[\s】])")
+FENCE = re.compile(r"^ {0,3}(```|~~~)")
 _ST = "|".join(STATES)
 DEF = re.compile(rf"^([a-g])\s+(主|次|予備)\s+({_ST})\s+(\S+)(.*)$")
 CHG = re.compile(rf"^id=(\S+)\s+({_ST})(.*)$")
@@ -45,16 +50,17 @@ def writer(c: dict) -> str | None:
     """コメントの書き手の役割（1 行目の【X）。書き手の限りの外・頭が無い物は None。"""
     if c.get("author_association") not in TRUSTED:
         return None
-    m = re.match(r"\s*【([A-G])", c.get("body") or "")
+    m = HEAD.match(c.get("body") or "")
     return m.group(1).lower() if m else None
 
 
 def lines_of(body: str) -> list[str]:
-    """``` の囲みの外の、[作業] の行の中身。"""
-    out, fence = [], False
+    """``` と ~~~ の囲みの外の、行の 1 字目から始まる [作業] の行の中身（字下げの行は Markdown のコード＝例）。"""
+    out, fence = [], ""
     for ln in (body or "").splitlines():
-        if ln.lstrip().startswith("```"):
-            fence = not fence
+        f = FENCE.match(ln)
+        if f and (not fence or f.group(1) == fence):
+            fence = "" if fence else f.group(1)
             continue
         if fence:
             continue
@@ -80,6 +86,36 @@ def gh(run: Callable[..., Any], path: str) -> Any:
         return json.loads(p.stdout)
     except ValueError:
         raise Unreadable(f"{path}（JSON でない）") from None
+
+
+def approval(run: Callable[..., Any], cid: str, before: tuple) -> str:
+    """凍結の解除の承認のコメント（E 7881540066 の所見 1）。良ければ ""、だめなら理由。取得の失敗は Unreadable。"""
+    if not re.fullmatch(r"[1-9][0-9]*", cid or ""):
+        return "requires= に承認のコメントの ID が無い"
+    c = None
+    for repo in ("ccd-two-phase", "ai-research-harness"):
+        path = f"repos/{OWNER}/{repo}/issues/comments/{cid}"
+        try:
+            p = run(["gh", "api", path], capture_output=True, text=True, timeout=60)
+        except Exception as e:                                   # noqa: BLE001
+            raise Unreadable(f"{path}（{type(e).__name__}）") from None
+        if p.returncode == 0:
+            try:
+                c = json.loads(p.stdout)
+            except ValueError:
+                raise Unreadable(f"{path}（JSON でない）") from None
+            break
+        if "HTTP 404" not in (p.stderr or ""):
+            raise Unreadable(f"{path}（gh の終了 {p.returncode}）")
+    if not isinstance(c, dict):
+        return f"承認のコメント {cid} が無い"
+    if c.get("author_association") not in TRUSTED:
+        return f"承認のコメント {cid} が書き手の限りの外"
+    if (c.get("created_at", ""), c.get("id", 0)) >= before:
+        return f"承認のコメント {cid} が替えより前でない"
+    if HEAD.match(c.get("body") or ""):
+        return f"承認のコメント {cid} が役割の書いた物（人の書いた物でない）"
+    return ""
 
 
 def sources(run: Callable[..., Any], role: str, extra: list[str]) -> list[str]:
@@ -130,14 +166,16 @@ def collect(run: Callable[..., Any], places: list[str]) -> tuple[dict[str, dict]
                 if m:
                     wid, st, rest = m.groups()
                     changes.append({"id": wid, "state": st, "w": w, "at": (c.get("created_at", ""), c["id"], len(changes)),
+                                    "when": (c.get("created_at", ""), c["id"]),
                                     "requires": _field(rest, "requires", ("by",)), "where": f"{place}/{c['id']}"})
                     continue
                 bad.append(f"{place}/{c['id']}：形が読めない行")
     return items, changes, bad
 
 
-def resolve(items: dict[str, dict], changes: list[dict], bad: list[str]) -> dict[str, dict]:
-    """替えを時刻の順に当てる。無効な替えは理由を bad に足して飛ばす。"""
+def resolve(items: dict[str, dict], changes: list[dict], bad: list[str],
+            run: Callable[..., Any] | None = None) -> dict[str, dict]:
+    """替えを時刻の順に当てる。無効な替えは理由を bad に足して飛ばす。凍結の解除の承認は run で GitHub から読む。"""
     for ch in sorted(changes, key=lambda x: x["at"]):
         it = items.get(ch["id"])
         if it is None:
@@ -151,9 +189,14 @@ def resolve(items: dict[str, dict], changes: list[dict], bad: list[str]) -> dict
             bad.append(f"{ch['where']}：{st} は B・F の行だけ")
             continue
         if it["state"] == "FROZEN" and st != "FROZEN":
-            if w not in ("b", "f") or not re.fullmatch(r"[0-9]+", ch["requires"] or ""):
-                bad.append(f"{ch['where']}：凍結の解除は B・F が承認のコメントの ID を requires= に名指す時だけ")
+            if w not in ("b", "f"):
+                bad.append(f"{ch['where']}：凍結の解除は B・F の行だけ")
                 continue
+            why = approval(run, ch["requires"], ch["when"]) if run is not None else "承認を読めない"
+            if why:
+                bad.append(f"{ch['where']}：凍結の解除が無効（{why}）")
+                continue
+            it["unfrozen_by"] = ch["requires"]
         it["state"] = st
     return items
 
@@ -162,7 +205,7 @@ def plan(run: Callable[..., Any], role: str, extra: list[str]) -> dict[str, Any]
     """役割の作業の読み。読めなければ Unreadable（件数を出さない）。"""
     places = sources(run, role, extra)
     items, changes, bad = collect(run, places)
-    resolve(items, changes, bad)
+    resolve(items, changes, bad, run)
     mine = [it for it in items.values() if it["owner"] == role]
     for it in mine:
         deps = [items.get(r) for r in it["requires"]]
@@ -175,12 +218,17 @@ def plan(run: Callable[..., Any], role: str, extra: list[str]) -> dict[str, Any]
     return {"role": role, "places": places, "ready": ready, "counts": counts, "bad": bad}
 
 
+def _cell(s: str) -> str:
+    """表の欄の中の | を逃がす（E 7881540066 の所見 4）。"""
+    return (s or "").replace("\\", "\\\\").replace("|", "\\|")
+
+
 def text(p: dict[str, Any]) -> list[str]:
     out = [f"== 役割 {p['role'].upper()} の作業（読んだ所：{'・'.join(p['places']) or 'なし'}）"]
     if p["ready"]:
         out += ["| 順 | id | 優先 | 目当て | 完了の条件 |", "| --- | --- | --- | --- | --- |"]
         for i, it in enumerate(p["ready"], 1):
-            out.append(f"| {i} | {it['id']} | {it['priority']} | {it['goal']} | {it['done_when'] or '―'} |")
+            out.append(f"| {i} | {it['id']} | {it['priority']} | {_cell(it['goal'])} | {_cell(it['done_when']) or '―'} |")
     else:
         out.append("- READY の作業は無い")
     c = p["counts"]
