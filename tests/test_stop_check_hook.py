@@ -55,6 +55,20 @@ class Unit(unittest.TestCase):
         run, _ = self.fake(out=plan())
         self.assertIsNone(SC.decide(inp("/w/session-d"), run))                       # READY 0：通す
 
+    def test_reason_fields_are_capped(self):
+        """E 7881689667 の所見 1：完了の条件が 5 万字でも、理由は短い（各欄 120 字で切る）。"""
+        p = plan(f"{R}#482/1.1")
+        p["ready"][0]["done_when"] = "あ" * 50000
+        p["ready"][0]["goal"] = "G" * 121
+        run, _ = self.fake(out=p)
+        r = SC.decide(inp("/w/session-d"), run)["reason"]
+        self.assertIn("完了＝" + "あ" * 120 + "…（切った））", r)
+        self.assertIn("G" * 120 + "…（切った）・", r)
+        self.assertLess(len(r), 700)
+        p["ready"][0]["goal"] = "G" * 120
+        run, _ = self.fake(out=p)
+        self.assertIn("・" + "G" * 120 + "・完了", SC.decide(inp("/w/session-d"), run)["reason"])
+
     def test_passes_without_reading_when_active_running_or_no_role(self):
         run, calls = self.fake(out=plan("x"))
         self.assertIsNone(SC.decide(inp("/w/session-d", active=True), run))
@@ -69,7 +83,7 @@ class Unit(unittest.TestCase):
     def test_unreadable_blocks_once_and_never_says_no_work(self):
         for run, _ in (self.fake(code=1, out="=== 作業を読めない ==="), self.fake(out="壊れた"),
                        self.fake(exc=subprocess.TimeoutExpired("x", 50)), self.fake(exc=OSError("x")),
-                       self.fake(out={"ready": "形が違う"})):
+                       self.fake(out={"ready": "形が違う"}), self.fake(out={"ready": None}), self.fake(out={"plan": []})):
             r = SC.decide(inp("/w/session-c"), run)
             self.assertEqual(r["decision"], "block")
             self.assertIn("作業の確かめが読めない", r["reason"])

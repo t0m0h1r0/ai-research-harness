@@ -27,6 +27,12 @@ from session_start import role_of  # noqa: E402
 
 TIMEOUT = 50                         # 秒。設定の hook の上限（貼る文で 60 にする）より短く
 QUOTA = "利用枠で続けられない時は、待ちを記録して（waits.py set）終えてよい。"
+CAP = 120                            # 理由に入れる 1 つの欄の字数の上限（E 7881689667 の所見 1：コメントの文をそのまま流し込まない）
+
+
+def _cut(x: object) -> str:
+    s = "" if x is None else str(x)
+    return s if len(s) <= CAP else s[:CAP] + "…（切った）"
 
 
 def decide(d: dict, run=subprocess.run) -> dict | None:
@@ -47,12 +53,14 @@ def decide(d: dict, run=subprocess.run) -> dict | None:
         if p.returncode == 0:
             plan = json.loads(p.stdout)
             ready = plan["ready"]
+            if not isinstance(ready, list):                      # 形の違い（null を含む）は READY 0 と読まない
+                raise TypeError("ready")
             if not ready:
                 return None
             top = ready[0]
             return {"decision": "block", "reason": (
                 f"【回の終わりの前の確かめ（基盤の hook）】役割 {role.upper()} に READY の作業が {len(ready)} つ在る。"
-                f"先頭：{top['id']}（{top['priority']}・{top['goal']}・完了＝{top.get('done_when') or '―'}）。"
+                f"先頭：{_cut(top['id'])}（{_cut(top['priority'])}・{_cut(top['goal'])}・完了＝{_cut(top.get('done_when')) or '―'}）。"
                 f"`waits.py next {role}` で確かめて始める。{QUOTA}")}
         why = f"終了の値 {p.returncode}"
     except subprocess.TimeoutExpired:
