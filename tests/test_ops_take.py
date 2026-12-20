@@ -151,6 +151,15 @@ class TakeDoneTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(len(self.posts), 2)
 
+    def test_done_not_read_back_when_frozen_in_between(self):
+        """書く間に B が凍結した：D の DONE は無効の行（凍結の解除の決まり）で、DONE と読めない（終了 2）。"""
+        self.main("take", "d")
+        self.on_post = lambda: self.comments[f"{R}#482"].append(
+            cm(250, "B 総監督", f"[作業] id={ID1} FROZEN", at="2026-12-20T06:01:30Z"))
+        code, out = self.main("done", "d", ID1)
+        self.assertEqual(code, 2, out)
+        self.assertIn("読み直して DONE と読めない", out)
+
     def test_leak_check_gates_the_write(self):
         with mock.patch.object(LK, "DEFAULT_LOCAL", os.path.join(self.work, "no-such-default.toml")):
             code, out = self.main("take", "d", local=False)                       # 既定の場所に無い・指定も無い
