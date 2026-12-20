@@ -182,7 +182,8 @@ def gh(run: Callable[..., Any], path: str) -> Any:
 
 
 def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str = "ce",
-                ats: list | None = None, sha: str = "", role: str = "", after: int | None = None) -> tuple[bool | None, str]:
+                ats: list | None = None, sha: str = "", role: str = "", after: int | None = None,
+                pend: list | None = None) -> tuple[bool | None, str]:
     """1 つの相手が済んだか（True・False・None＝機械では読めない）と、その理由。済んでいれば、実際に済んだ時刻（マージ・閉じた・
     判定・承認のコメント・終わりの印の更新の時刻。読めなければ None）を ats に足す（E の #195 の Major 2：F が見た時刻でなく）。"""
     def done(why: str, at: Any) -> tuple[bool, str]:
@@ -238,6 +239,8 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
         else:
             firsts = {w: first_at(w, cs) for w in want}
         got = [w for w in want if firsts[w]]
+        if pend is not None and len(got) < len(want):           # #273 E の V4：まだ答えていない担当だけが、相互待ちの辺の先
+            pend.append("".join(w.lower() for w in want if w not in got))
         if len(got) == len(want):
             return done(f"{'・'.join(want)} の今の head（{head[:7]}）への判定が来た" if head else f"{'・'.join(want)} の判定が来た",
                         max(firsts.values()))
@@ -277,6 +280,8 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
         # 同じ GitHub の利用者で書くので、頭の文字だけが見分け（限り：その 96 の F の足し）。
         who = [w.upper() for w in by]
         got = [w for w in who if any((c.get("body") or "").lstrip().startswith("【" + w) for c in cs)]
+        if pend is not None and len(got) < len(who):
+            pend.append("".join(w.lower() for w in who if w not in got))
         if len(got) == len(who):
             return done(f"{'・'.join(who)} の答えが来た（1 行目の役割の頭で読む）",
                         max(c.get("created_at", "") for c in cs if any((c.get("body") or "").lstrip().startswith("【" + w)
@@ -447,8 +452,11 @@ def stats(work: str, now: _dt.datetime, hours: float) -> list[str]:
     return lines
 
 
-def judge(run: Callable[..., Any], rec: dict[str, Any], q: int | None, role: str) -> tuple[str, list[str], str | None, bool]:
-    """1 つの待ちの状態（check の語）・相手ごとの理由・実際に済んだ時刻・読めない物が在ったか。"""
+def judge(run: Callable[..., Any], rec: dict[str, Any], q: int | None,
+          role: str) -> tuple[str, list[str], str | None, bool, list[tuple[str, str]]]:
+    """1 つの待ちの状態（check の語）・相手ごとの理由・実際に済んだ時刻・読めない物が在ったか・相互待ちの辺
+    （まだ済まない相手ごとの〔相手, まだ答えていない役割〕。#273 E の V4：答え済みの担当へは辺を作らない）。"""
+    edges: list[tuple[str, str]] = []
     since = rec.get("since", "")
     if rec["kind"] == "empty":
         done = [(q not in (None, 0), "キューに物が来た" if q else "キューは空のまま")]
@@ -456,11 +464,15 @@ def judge(run: Callable[..., Any], rec: dict[str, Any], q: int | None, role: str
     else:
         done, ats = [], []
         for t in rec.get("on", []):
+            pend: list[str] = []
             try:
                 done.append(target_done(run, rec["kind"], t, since, rec.get("by", "ce"), ats, rec.get("sha", ""), role,
-                                        rec.get("after")))
+                                        rec.get("after"), pend))
             except Exception as e:                              # noqa: BLE001
                 done.append(("err", f"読めない（{type(e).__name__}）"))
+                continue
+            if done[-1][0] is False:
+                edges.append((t, pend[-1] if pend else answerers(rec)))
     targets = [f"{t}：{why}" for t, (_, why) in zip(rec.get("on", []) or ["キュー"], done)]
     done_at = None
     if rec["kind"] != "empty" and done and all(d is True for d, _ in done) and len(ats) == len(done) and all(ats):
@@ -476,7 +488,7 @@ def judge(run: Callable[..., Any], rec: dict[str, Any], q: int | None, role: str
         state = "機械では読めない" if not any(d is False for d, _ in done) else "待っている"
     else:
         state = "待っている"
-    return state, targets, done_at, err
+    return state, targets, done_at, err, edges
 
 
 def answerers(rec: dict[str, Any]) -> str:
@@ -487,16 +499,17 @@ def answerers(rec: dict[str, Any]) -> str:
     return ANSWERS.get(k, "")
 
 
-def cycles(waits: list[tuple[str, dict[str, Any], str]]) -> list[tuple[list[str], list[str]]]:
+def cycles(waits: list[tuple[str, list[tuple[str, str]], str]]) -> list[tuple[list[str], list[str]]]:
     """まだ済まない待ちの辺（待つ役割 → 答える役割）の閉路。返すのは（役割の順、辺ごとの相手）の並び。役割の名だけでなく、
     辺は済んでいない待ち（仕事）ごとに作る：片方が済んでいれば（その役割が動く番）閉路にしない。"""
     edges: dict[str, dict[str, list[str]]] = {}
-    for role, rec, state in waits:
+    for role, eg, state in waits:
         if state != "待っている":
             continue
-        for s in answerers(rec):
-            if s != role:
-                edges.setdefault(role, {}).setdefault(s, []).extend(rec.get("on", []))
+        for t, who in eg:                                       # まだ済まない相手ごとの、まだ答えていない役割
+            for s in who:
+                if s != role:
+                    edges.setdefault(role, {}).setdefault(s, []).append(t)
     found: list[tuple[list[str], list[str]]] = []
 
     def walk(path: list[str]) -> None:
@@ -525,7 +538,7 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime,
     except Exception as e:                                      # noqa: BLE001
         rows, bad = None, [f"キュー（{type(e).__name__}）"]
     out, unread = [], bool(bad)
-    every_wait: list[tuple[str, dict[str, Any], str]] = []      # 全ての役割の全ての待ち（#272 の P0-2・P0-3）
+    every_wait: list[tuple[str, list[tuple[str, str]], str]] = []      # 全ての役割の全ての待ち（#272 の P0-2・P0-3）
     unreadable: set[str] = set()
     for r in ROLES:
         rec = read(work, r)
@@ -550,13 +563,13 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime,
                         rec["notified"].replace("Z", "+00:00"))).total_seconds() / 3600, 1)
                 except ValueError:
                     pass
-            row["state"], row["targets"], done_at, err = judge(run, rec, q, r)
+            row["state"], row["targets"], done_at, err, eg = judge(run, rec, q, r)
             if done_at:
                 row["done_at"] = done_at
             if err:
                 unread = True
                 unreadable.add(r)
-            every_wait.append((r, rec, row["state"]))
+            every_wait.append((r, eg, row["state"]))
             more = []
             for w in read_more(work, r):                        # #272 の P0-2：足した待ちも読む（最初の待ちの行は今まで通り）
                 if w.get("broken"):
@@ -564,7 +577,7 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime,
                     unread = True
                     unreadable.add(r)
                     continue
-                st, tg, dat, err = judge(run, w, q, r)
+                st, tg, dat, err, eg = judge(run, w, q, r)
                 m = {"kind": w["kind"], "on": w.get("on", []), "since": w.get("since", ""), "state": st, "targets": tg,
                      "decider": w.get("decider") or r}
                 if dat:
@@ -573,7 +586,7 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime,
                     unread = True
                     unreadable.add(r)
                 more.append(m)
-                every_wait.append((r, w, st))
+                every_wait.append((r, eg, st))
             if more:
                 row["more"] = more
         out.append(row)
@@ -743,7 +756,10 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                         continue
                     on = "・".join(w.get("on") or []) or "自分のキュー"
                     rr, dec = w["role"], w.get("decider") or w["role"]
-                    clear = f"waits.py clear {rr}" + (f" --on {w['on'][0]}" if w.get("extra") and w.get("on") else "")
+                    # #273 E の V9：役割に待ちが 2 つ以上在る時は、済んだ待ちの相手だけを外す命令にする（ほかの待ちを消させない）
+                    several = bool(r.get("more"))
+                    clear = ("・".join(f"waits.py clear {rr} --on {t}" for t in w["on"]) if several and w.get("on")
+                             else f"waits.py clear {rr}")
                     text = (f"{dec}\tGitHub のキューを確認：{on}（待っていた{KINDS[w['kind']]}が済んだ。{clear} の後に続きを）"
                             if dec == rr else
                             f"{dec}\tGitHub のキューを確認：{on}（{rr} の待っていた{KINDS[w['kind']]}が済んだ。判断者は {dec}。"

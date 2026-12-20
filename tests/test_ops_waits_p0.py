@@ -212,6 +212,42 @@ class P0Tests(Base):
         self.assertIn("*\t相互待ち（同じ相手）：b→d→b（ccd-two-phase#482）。判断者 b・d に知らせる", ls)
         self.assertIn("*\t相互待ちの確かめは不完全（読めない待ち：e）", ls)
 
+    def test_answered_reviewer_is_not_an_edge(self):
+        """#273 E の V4：C が今の head に判定を出し、E がまだ。C が b に頼み中でも、b→c→b の閉路にしない（辺は E だけ）。"""
+        head = "551a9f8" + "0" * 33
+        self.pr("ai-research-harness#300", head=head)
+        self.issues[K] = {"state": "open"}
+        self.comments["ai-research-harness#300"] = [ci(5, "C 監修", "判定：OK 551a9f8", "2026-12-20T03:00:00Z")]
+        self.main("set", "b", "verdict", "ai-research-harness#300", at=T1220)
+        self.main("set", "c", "ask", R, "--by", "b", at=T1220)
+        _, ls = self.lines()
+        self.assertFalse([x for x in ls if "相互待ち（" in x])
+        self.main("set", "e", "ask", R, "--by", "b", at=T1220)                   # まだ答えていない E への辺は残る
+        _, ls = self.lines()
+        self.assertIn("*\t相互待ち（別の相手：疑い）：b→e→b（ai-research-harness#300・ccd-two-phase#482）。判断者 b・e に知らせる", ls)
+        self.issues["ai-research-harness#9"] = {"state": "open"}                  # ask の --by の複数も、答えた役割は外す
+        self.comments["ai-research-harness#9"] = [ci(7, "D 設計", "答え", "2026-12-20T03:30:00Z")]
+        self.main("set", "a", "ask", "ai-research-harness#9", "--by", "d,f", at=T1220)
+        self.main("set", "d", "ask", R, "--by", "a", at=T1220)
+        _, ls = self.lines()
+        self.assertFalse([x for x in ls if "a→d" in x])
+
+    def test_first_wait_line_does_not_clear_added_waits(self):
+        """#273 E の V9：最初の待ちが済んだ行の命令は、足した（まだの）待ちを消さない形。待ちが 1 つの時は今まで通り。"""
+        self.pr("ai-research-harness#245", merged=True)
+        self.pr("ai-research-harness#246")
+        self.pr("ai-research-harness#247", merged=True)
+        self.main("set", "g", "merge", "ai-research-harness#245", "ai-research-harness#247", at=T1220)
+        self.main("set", "g", "merge", "ai-research-harness#246", "--add", at=T1220)
+        _, ls = self.lines()
+        g = [x for x in ls if x.startswith("g\t")]
+        self.assertEqual(g, ["g\tGitHub のキューを確認：ai-research-harness#245・ai-research-harness#247（待っていたマージが済んだ。"
+                             "waits.py clear g --on ai-research-harness#245・waits.py clear g --on ai-research-harness#247 の後に続きを）"])
+        self.main("clear", "g", "--on", "ai-research-harness#246")
+        _, ls = self.lines()
+        self.assertIn("g\tGitHub のキューを確認：ai-research-harness#245・ai-research-harness#247（待っていたマージが済んだ。"
+                      "waits.py clear g の後に続きを）", ls)
+
     # 同じ行を二度出さない（F 7880018544 の 2・3）
     def test_record_does_not_repeat_the_same_line(self):
         self.pr("ai-research-harness#245", merged=True)
