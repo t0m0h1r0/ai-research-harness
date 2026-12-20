@@ -35,11 +35,25 @@ def have(sha):
 
 
 class V076TextTests(unittest.TestCase):
-    def test_two_blocks_differ_only_in_the_tag(self):
+    def test_one_block_with_the_tag_and_no_rollback_block(self):
+        """#280 E の要修正：update は下がる向きに替えないので、戻す文は渡さない（文書もそう書く）。"""
         b = blocks()
-        self.assertEqual(len(b), 2)
+        self.assertEqual(len(b), 1)
         self.assertEqual(b[0].count("update --tag v0.7.6"), 1)
-        self.assertEqual(b[1], b[0].replace("update --tag v0.7.6", "update --tag v0.7.4"))
+        with open(DOC, encoding="utf-8") as f:
+            doc = f.read()
+        self.assertIn("**戻す文はありません。**", doc)
+        self.assertNotIn("v0.7.4 に戻す", doc)
+        self.assertNotIn("戻す時だけ", doc)
+
+    @unittest.skipUnless(have(OLD) and have(NEW), "版が手元の履歴に無い（浅い取得）")
+    def test_update_refuses_to_go_down_in_both_versions(self):
+        """戻す文が無い理由の照らし：貼る時の写し（v0.7.4）と替えた後の写し（v0.7.6）の update が、どちらも下がる向きで止まる。"""
+        for rev in (OLD, NEW):
+            src = subprocess.run(["git", "-C", ROOT, "show", f"{rev}:tools/ops/arh_env.py"], capture_output=True, text=True,
+                                 check=True).stdout
+            self.assertIn('if g("merge-base", "--is-ancestor", H, T)[0] != 0:', src, rev)
+            self.assertIn("下がる向きの更新はしない", src, rev)
 
     def test_guard_is_the_v060_guard_letter_for_letter(self):
         g = guard_line()
@@ -83,8 +97,6 @@ class V076TextTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertTrue(calls[0].endswith("update --tag v0.7.6"), calls)
         self.assertIn("--work", calls[0])
-        out, calls = self.run_text(1, True)
-        self.assertTrue(calls[0].endswith("update --tag v0.7.4"), calls)
         out, calls = self.run_text(0, False)
         self.assertEqual(calls, [])
         self.assertIn("=== 止めた", out)
