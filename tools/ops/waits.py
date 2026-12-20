@@ -503,10 +503,8 @@ def cycles(waits: list[tuple[str, list[tuple[str, str]], str]]) -> list[tuple[li
     """まだ済まない待ちの辺（待つ役割 → 答える役割）の閉路。返すのは（役割の順、辺ごとの相手）の並び。役割の名だけでなく、
     辺は済んでいない待ち（仕事）ごとに作る：片方が済んでいれば（その役割が動く番）閉路にしない。"""
     edges: dict[str, dict[str, list[str]]] = {}
-    for role, eg, state in waits:
-        if state != "待っている":
-            continue
-        for t, who in eg:                                       # まだ済まない相手ごとの、まだ答えていない役割
+    for role, eg, _state in waits:
+        for t, who in eg:                                       # 辺は judge が、まだ済まない相手（False）からだけ作る                                       # まだ済まない相手ごとの、まだ答えていない役割
             for s in who:
                 if s != role:
                     edges.setdefault(role, {}).setdefault(s, []).append(t)
