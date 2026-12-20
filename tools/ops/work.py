@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 STATES = ("READY", "RUNNING", "COMPUTING", "WAITING", "REVIEW", "BLOCKED", "FROZEN", "DONE", "REJECTED")
@@ -39,6 +40,7 @@ FENCE = re.compile(r"^ {0,3}(```|~~~)")
 _ST = "|".join(STATES)
 DEF = re.compile(rf"^([a-g])\s+(主|次|予備)\s+({_ST})\s+(\S+)(.*)$")
 CHG = re.compile(rf"^id=(\S+)\s+({_ST})(.*)$")
+MAX_PARALLEL = 8                     # 読む所のコメントを並んで読む数の上限（GitHub の二次の上限に当てない）
 WID = re.compile(r"^(ccd-two-phase|ai-research-harness)#([0-9]+)/([0-9]+)\.([0-9]+)$")
 
 
@@ -121,8 +123,11 @@ def approval(run: Callable[..., Any], cid: str, before: tuple) -> str:
 def sources(run: Callable[..., Any], role: str, extra: list[str]) -> list[str]:
     """読む所：その役割の owner・needs のラベルの開いている Issue・PR と、足した所（--from・待ちの記録の相手）。固定の一覧は持たない。"""
     out = []
-    for repo in ("ccd-two-phase", "ai-research-harness"):
-        for it in gh(run, f"repos/{OWNER}/{repo}/issues?state=open&per_page=100"):
+    repos = ("ccd-two-phase", "ai-research-harness")
+    with ThreadPoolExecutor(max_workers=2) as ex:            # 並んで読む（始めの hook の時間の内に収める。#272 の順 4）
+        lists = list(ex.map(lambda r: gh(run, f"repos/{OWNER}/{r}/issues?state=open&per_page=100"), repos))
+    for repo, got in zip(repos, lists):
+        for it in got:
             names = [x.get("name", "") for x in it.get("labels", [])]
             if f"owner:{role}" in names or f"needs:{role}" in names:
                 out.append(f"{repo}#{it['number']}")
@@ -139,9 +144,14 @@ def collect(run: Callable[..., Any], places: list[str]) -> tuple[dict[str, dict]
     items: dict[str, dict] = {}
     changes: list[dict] = []
     bad: list[str] = []
-    for place in places:
+
+    def comments(place: str) -> Any:
         repo, n = place.split("#")
-        for c in gh(run, f"repos/{OWNER}/{repo}/issues/{n}/comments?per_page=100"):
+        return gh(run, f"repos/{OWNER}/{repo}/issues/{n}/comments?per_page=100")
+    with ThreadPoolExecutor(max_workers=max(1, min(MAX_PARALLEL, len(places)))) as ex:   # 並んで読み、読む所の順で当てる
+        got = list(ex.map(comments, places))
+    for place, cs in zip(places, got):
+        for c in cs:
             ls = lines_of(c.get("body") or "")
             if not ls:
                 continue

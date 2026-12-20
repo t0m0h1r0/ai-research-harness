@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -259,3 +260,48 @@ class NextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ParallelReadTests(unittest.TestCase):
+    """#272 の順 4：読む所のコメントを並んで読む。結果は 1 つずつ読んだ時と同じで、時間は最も遅い所に近い。"""
+
+    def test_parallel_read_same_result_and_faster(self):
+        import threading
+        import time
+        sys.path.insert(0, os.path.join(ROOT, "tools", "ops"))
+        import work as WK
+        H = "ai-research-harness"
+        comments = {n: [cm(n * 10 + 1, "B 総監督", f"[作業] d 主 READY G{n}\n[作業] d 次 READY G{n} requires={H}#{n}/{n * 10 + 1}.1"),
+                        cm(n * 10 + 2, "D 設計", f"[作業] id={H}#{n}/{n * 10 + 1}.1 DONE", at="2026-12-20T05:30:00Z")]
+                    for n in range(1, 7)}
+        live, peak = [0], [0]
+        lock = threading.Lock()
+
+        def run(argv, **kw):
+            path = argv[-1]
+            if "/issues?state=open" in path:
+                return subprocess.CompletedProcess(argv, 0, "[]", "")
+            with lock:
+                live[0] += 1
+                peak[0] = max(peak[0], live[0])
+            time.sleep(0.3)
+            with lock:
+                live[0] -= 1
+            n = int(path.split("/")[4])
+            return subprocess.CompletedProcess(argv, 0, json.dumps(comments[n]), "")
+        extra = [f"{H}#{n}" for n in range(1, 7)]
+        t0 = time.monotonic()
+        p = WK.plan(run, "d", extra)
+        took = time.monotonic() - t0
+        self.assertEqual([x["id"] for x in p["ready"]], [f"{H}#{n}/{n * 10 + 1}.2" for n in range(1, 7)])
+        self.assertEqual((p["counts"]["DONE"], p["bad"]), (6, []))
+        self.assertGreater(peak[0], 1)                                   # 並んで読んだ
+        self.assertLessEqual(peak[0], WK.MAX_PARALLEL)
+        self.assertLess(took, 6 * 0.3 * 0.6)
+        peak[0] = 0
+        with mock.patch.object(WK, "MAX_PARALLEL", 2):                   # 上限を守る
+            WK.plan(run, "d", extra)
+        self.assertEqual(peak[0], 2)
+        with mock.patch.object(WK, "MAX_PARALLEL", 1):                   # 1 つずつでも同じ結果
+            q = WK.plan(run, "d", extra)
+        self.assertEqual(([x["id"] for x in q["ready"]], q["counts"]), ([x["id"] for x in p["ready"]], p["counts"]))
