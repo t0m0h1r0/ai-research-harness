@@ -61,6 +61,10 @@ OWNER = "t0m0h1r0"
 READ_AS = {"basilisk-cupy": "ccd-two-phase", "ccd-two-phase": "ccd-two-phase", "ai-research-harness": "ai-research-harness"}
 TARGET = re.compile(r"(basilisk-cupy|ccd-two-phase|ai-research-harness)#([0-9]+)")
 DIR = ".arh-waits"
+DECIDERS = set(ROLES) | {"user"}                                # 判断者（#272 B 7880017471）：役割の 1 文字か、ユーザー
+AFTER_KINDS = ("verdict", "approval", "ask", "assign")         # 依頼のコメントの後を読む種類（#272 の P0-1）
+# 待つ役割 → 答える役割（#272 の P0-3：相互待ちの辺）。user・job・empty は役割を待たない
+ANSWERS = {"approval": "f", "assign": "f", "merge": "f"}
 
 
 class Stop(Exception):
@@ -138,7 +142,8 @@ def table(work: str, run: Callable[..., Any], now: _dt.datetime, role: str) -> l
                 st, why = "分からない", "キューの読みは check で（表は相手の在る待ちだけ）"
             else:
                 try:
-                    d, why = target_done(run, w["kind"], t, w.get("since", ""), w.get("by", "ce"), None, w.get("sha", ""), role)
+                    d, why = target_done(run, w["kind"], t, w.get("since", ""), w.get("by", "ce"), None, w.get("sha", ""), role,
+                                         w.get("after"))
                     st = "済み" if d is True else "まだ" if d is False else "分からない"
                 except Exception as e:                           # noqa: BLE001
                     st, why = "分からない", f"読めない（{type(e).__name__}）"
@@ -152,7 +157,9 @@ def well_formed(d: dict[str, Any]) -> bool:
             and all(isinstance(t, str) for t in d.get("on", [])) and isinstance(d.get("note", ""), str)
             and isinstance(d.get("by", "ce"), str) and bool(d.get("by", "ce")) and not set(d.get("by", "ce")) - set(ROLES)
             and (d.get("by", "ce") in ("c", "e", "ce") or d.get("kind") == "ask")
-            and isinstance(d.get("sha", ""), str))
+            and isinstance(d.get("sha", ""), str)
+            and (d.get("after") is None or (type(d.get("after")) is int and d["after"] > 0 and len(d.get("on", [])) == 1))
+            and (d.get("decider") is None or d.get("decider") in DECIDERS))
 
 
 def gh(run: Callable[..., Any], path: str) -> Any:
@@ -164,7 +171,7 @@ def gh(run: Callable[..., Any], path: str) -> Any:
 
 
 def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str = "ce",
-                ats: list | None = None, sha: str = "", role: str = "") -> tuple[bool | None, str]:
+                ats: list | None = None, sha: str = "", role: str = "", after: int | None = None) -> tuple[bool | None, str]:
     """1 つの相手が済んだか（True・False・None＝機械では読めない）と、その理由。済んでいれば、実際に済んだ時刻（マージ・閉じた・
     判定・承認のコメント・終わりの印の更新の時刻。読めなければ None）を ats に足す（E の #195 の Major 2：F が見た時刻でなく）。"""
     def done(why: str, at: Any) -> tuple[bool, str]:
@@ -195,8 +202,16 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
         return False, "まだ開いている"
     if kind == "user":
         return None, "人の答え（機械では読めない）"
-    every = [c for c in gh(run, f"repos/{repo}/issues/{n}/comments?per_page=100") if c.get("author_association") in TRUSTED]
-    cs = [c for c in every if c.get("created_at", "") >= since]
+    raw = gh(run, f"repos/{repo}/issues/{n}/comments?per_page=100")
+    every = [c for c in raw if c.get("author_association") in TRUSTED]
+    if after is not None:
+        # #272 の P0-1：依頼のコメント（after）の後の答えを読む（待ちの始まりの時刻でなく）。結果が待ちの記録より前に出ても
+        # 見落とさない。依頼のコメントが相手に無ければ、済みにも「まだ」にもせず読めない（打ち間違いを黙って通さない）
+        if not any(c.get("id") == after for c in raw):
+            raise Stop(f"依頼のコメント {after} が {t} に無い")
+        cs = [c for c in every if type(c.get("id")) is int and c["id"] > after]
+    else:
+        cs = [c for c in every if c.get("created_at", "") >= since]
 
     def first_at(w: str, pool: list[dict], extra=lambda c: True) -> str | None:
         hits = sorted(c.get("created_at", "") for c in pool if (c.get("body") or "").lstrip().startswith(REVIEWERS[w])
@@ -421,7 +436,77 @@ def stats(work: str, now: _dt.datetime, hours: float) -> list[str]:
     return lines
 
 
-def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[dict[str, Any]], bool]:
+def judge(run: Callable[..., Any], rec: dict[str, Any], q: int | None, role: str) -> tuple[str, list[str], str | None, bool]:
+    """1 つの待ちの状態（check の語）・相手ごとの理由・実際に済んだ時刻・読めない物が在ったか。"""
+    since = rec.get("since", "")
+    if rec["kind"] == "empty":
+        done = [(q not in (None, 0), "キューに物が来た" if q else "キューは空のまま")]
+        ats: list = []
+    else:
+        done, ats = [], []
+        for t in rec.get("on", []):
+            try:
+                done.append(target_done(run, rec["kind"], t, since, rec.get("by", "ce"), ats, rec.get("sha", ""), role,
+                                        rec.get("after")))
+            except Exception as e:                              # noqa: BLE001
+                done.append(("err", f"読めない（{type(e).__name__}）"))
+    targets = [f"{t}：{why}" for t, (_, why) in zip(rec.get("on", []) or ["キュー"], done)]
+    done_at = None
+    if rec["kind"] != "empty" and done and all(d is True for d, _ in done) and len(ats) == len(done) and all(ats):
+        done_at = max(ats)                                      # 実際に済んだ時刻（相手の全てが済み、全ての時刻が読めた時の遅い方）
+    err = any(d == "err" for d, _ in done)
+    if rec["kind"] == "user" and not err:                       # C の #182：相手が無くても人の答え
+        state = "機械では読めない" if not any(d is True for d, _ in done) else "済んでいる（動かす）"
+    elif err:
+        state = "読めない（GitHub か相手の形）"
+    elif done and all(d is True for d, _ in done):
+        state = "済んでいる（動かす）"
+    elif any(d is None for d, _ in done):
+        state = "機械では読めない" if not any(d is False for d, _ in done) else "待っている"
+    else:
+        state = "待っている"
+    return state, targets, done_at, err
+
+
+def answerers(rec: dict[str, Any]) -> str:
+    """待ちの相手の役割（#272 の P0-3 の辺）。verdict・ask は by、承認・割り当て・マージは F、ほかは役割を待たない。"""
+    k = rec.get("kind")
+    if k in ("verdict", "ask"):
+        return rec.get("by", "ce")
+    return ANSWERS.get(k, "")
+
+
+def cycles(waits: list[tuple[str, dict[str, Any], str]]) -> list[tuple[list[str], list[str]]]:
+    """まだ済まない待ちの辺（待つ役割 → 答える役割）の閉路。返すのは（役割の順、辺ごとの相手）の並び。役割の名だけでなく、
+    辺は済んでいない待ち（仕事）ごとに作る：片方が済んでいれば（その役割が動く番）閉路にしない。"""
+    edges: dict[str, dict[str, list[str]]] = {}
+    for role, rec, state in waits:
+        if state != "待っている":
+            continue
+        for s in answerers(rec):
+            if s != role:
+                edges.setdefault(role, {}).setdefault(s, []).extend(rec.get("on", []))
+    found: list[tuple[list[str], list[str]]] = []
+
+    def walk(path: list[str]) -> None:
+        for nxt in sorted(edges.get(path[-1], {})):
+            if nxt == path[0]:
+                cyc = path + [nxt]
+                found.append((cyc, ["・".join(dict.fromkeys(edges[x][y])) for x, y in zip(cyc, cyc[1:])]))
+            elif nxt > path[0] and nxt not in path:             # 閉路は、名の最も小さい役割から 1 回だけ数える
+                walk(path + [nxt])
+    for r in sorted(edges):
+        walk([r])
+    return found
+
+
+def cycle_text(cyc: list[str], ons: list[str]) -> tuple[str, str]:
+    same = len(set(ons)) == 1
+    return ("同じ相手" if same else "別の相手：疑い"), "→".join(cyc) + "（" + ("・".join(dict.fromkeys(ons))) + "）"
+
+
+def check(work: str, run: Callable[..., Any], now: _dt.datetime,
+          meta: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], bool]:
     try:
         rows, bad = queue_rows(run, timeout=30)
         if bad:                                                 # 片方でも読めなければ、数は出さない（少なく見せない）
@@ -429,6 +514,8 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[d
     except Exception as e:                                      # noqa: BLE001
         rows, bad = None, [f"キュー（{type(e).__name__}）"]
     out, unread = [], bool(bad)
+    every_wait: list[tuple[str, dict[str, Any], str]] = []      # 全ての役割の全ての待ち（#272 の P0-2・P0-3）
+    unreadable: set[str] = set()
     for r in ROLES:
         rec = read(work, r)
         q = None if rows is None else len(rows[r]["owner"]) + len(rows[r]["needs"])
@@ -437,6 +524,7 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[d
             row["state"] = "記録なし・キューが空" if q == 0 else "記録なし・キューあり" if q else "記録なし（キューを読めない）"
         elif rec.get("broken"):
             row["state"], unread = "記録が壊れている", True
+            unreadable.add(r)
         else:
             since = rec.get("since", "")
             try:
@@ -444,37 +532,49 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime) -> tuple[list[d
             except ValueError:
                 age = None
             row.update(kind=rec["kind"], on=rec.get("on", []), since=since, hours=None if age is None else round(age, 1),
-                       note=rec.get("note"))
+                       note=rec.get("note"), decider=rec.get("decider") or r)
             if isinstance(rec.get("notified"), str):             # その 74 の B：F が知らせた後も記録が消えない
                 try:
                     row["notified_hours"] = round((now - _dt.datetime.fromisoformat(
                         rec["notified"].replace("Z", "+00:00"))).total_seconds() / 3600, 1)
                 except ValueError:
                     pass
-            if rec["kind"] == "empty":
-                done = [(q not in (None, 0), "キューに物が来た" if q else "キューは空のまま")]
-            else:
-                done, ats = [], []
-                for t in rec.get("on", []):
-                    try:
-                        done.append(target_done(run, rec["kind"], t, since, rec.get("by", "ce"), ats))
-                    except Exception as e:                      # noqa: BLE001
-                        done.append(("err", f"読めない（{type(e).__name__}）"))
-                        unread = True
-            row["targets"] = [f"{t}：{why}" for t, (_, why) in zip(rec.get("on", []) or ["キュー"], done)]
-            if rec["kind"] != "empty" and done and all(d is True for d, _ in done) and len(ats) == len(done) and all(ats):
-                row["done_at"] = max(ats)                          # 実際に済んだ時刻（相手の全てが済み、全ての時刻が読めた時の遅い方）
-            if rec["kind"] == "user" and not any(d == "err" for d, _ in done):   # C の #182：相手が無くても人の答え
-                row["state"] = "機械では読めない" if not any(d is True for d, _ in done) else "済んでいる（動かす）"
-            elif any(d == "err" for d, _ in done):
-                row["state"] = "読めない（GitHub か相手の形）"
-            elif done and all(d is True for d, _ in done):
-                row["state"] = "済んでいる（動かす）"
-            elif any(d is None for d, _ in done):
-                row["state"] = "機械では読めない" if not any(d is False for d, _ in done) else "待っている"
-            else:
-                row["state"] = "待っている"
+            row["state"], row["targets"], done_at, err = judge(run, rec, q, r)
+            if done_at:
+                row["done_at"] = done_at
+            if err:
+                unread = True
+                unreadable.add(r)
+            every_wait.append((r, rec, row["state"]))
+            more = []
+            for w in read_more(work, r):                        # #272 の P0-2：足した待ちも読む（最初の待ちの行は今まで通り）
+                if w.get("broken"):
+                    more.append({"state": "記録が壊れている"})
+                    unread = True
+                    unreadable.add(r)
+                    continue
+                st, tg, dat, err = judge(run, w, q, r)
+                m = {"kind": w["kind"], "on": w.get("on", []), "since": w.get("since", ""), "state": st, "targets": tg,
+                     "decider": w.get("decider") or r}
+                if dat:
+                    m["done_at"] = dat
+                if err:
+                    unread = True
+                    unreadable.add(r)
+                more.append(m)
+                every_wait.append((r, w, st))
+            if more:
+                row["more"] = more
         out.append(row)
+    cyc = [] if unreadable else cycles(every_wait)              # 読めない待ちが在れば、閉路が「在る」とも「無い」とも言わない
+    for c_, ons in cyc:
+        kind_, text = cycle_text(c_, ons)
+        for row in out:
+            if row["role"] in c_:
+                row.setdefault("cycle", []).append(text)
+    if meta is not None:                                        # --lines・表が読む（json の形〔役割ごとの行の並び〕は替えない）
+        meta["cycles"] = [cycle_text(c_, ons) + ("・".join(sorted(set(c_))),) for c_, ons in cyc]
+        meta["cycle_unreadable"] = sorted(unreadable)
     return out, unread
 
 
@@ -492,6 +592,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     s1.add_argument("--by", default="c,e", help="verdict で待つ担当（c・e・c,e）。ask は頼んだ役割（a〜g）")
     s1.add_argument("--add", action="store_true", help="今の待ちを残して足す（1 つの役割が複数の待ちを持つ。その 96 の 2）")
     s1.add_argument("--sha", default="", help="approval：承認が名指すはずの SHA-256 の全桁（利用者に渡す文など）")
+    s1.add_argument("--after", default="", help="依頼のコメントの ID（相手の Issue の物）：その後の答えを読む（#272 の P0-1）")
+    s1.add_argument("--decider", default="", help="結果を受けて判断する役割（a〜g か user）。省けば待ちを置いた役割（#272）")
     s2 = sub.add_parser("clear")
     s2.add_argument("role")
     s2.add_argument("--on", help="この相手の待ちだけを消す（無ければ全ての待ち）")
@@ -531,7 +633,20 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 raise Stop("--by は c・e・c,e")
             if a.sha and (a.kind != "approval" or not re.fullmatch(r"[0-9a-f]{64}", a.sha)):
                 raise Stop("--sha は approval の時だけ、SHA-256 の全桁（64 字の小文字）")
+            after = None
+            if a.after:
+                if not re.fullmatch(r"[1-9][0-9]{0,18}", a.after):
+                    raise Stop("--after は依頼のコメントの ID（数）")
+                if a.kind not in AFTER_KINDS or len(a.on) != 1 or not TARGET.fullmatch(a.on[0]):
+                    raise Stop("--after は " + "・".join(AFTER_KINDS) + " の、相手の Issue・PR が 1 つの時だけ")
+                after = int(a.after)
+            if a.decider and a.decider not in DECIDERS:
+                raise Stop("--decider は a〜g の 1 文字か user")
             rec = {"role": a.role, "kind": a.kind, "on": a.on, "since": stamp, "note": a.note}
+            if a.decider:                                       # 省いた時は記録しない（読む側が待ちを置いた役割とする）
+                rec["decider"] = a.decider
+            if after is not None:
+                rec["after"] = after
             if a.kind in ("verdict", "ask"):
                 rec["by"] = by
             if a.sha:
@@ -601,17 +716,50 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             for line in stats(work, now(), a.hours):
                 print(line, file=out)
             return 0
-        rows, unread = check(work, run, now())
+        meta: dict[str, Any] = {}
+        rows, unread = check(work, run, now(), meta)
         if a.record:
             record_done(work, rows, stamp)
         if a.lines:
+            emit = []                                            # （同じ行かを見る鍵, 行）
             for r in rows:
-                if r["state"] == "済んでいる（動かす）":
-                    on = "・".join(r.get("on") or []) or "自分のキュー"
-                    print(f"{r['role']}\tGitHub のキューを確認：{on}（待っていた{KINDS[r['kind']]}が済んだ。"
-                          f"waits.py clear {r['role']} の後に続きを）", file=out)
-                elif r["state"] == "記録なし・キューが空":
-                    print(f"{r['role']}\t（キューが空：{'B' if r['role'] == 'd' else 'F'} が先の仕事を足す）", file=out)
+                waits_ = ([r] if "kind" in r else []) + [dict(m, role=r["role"], extra=True) for m in r.get("more", [])
+                                                         if "kind" in m]
+                for w in waits_:
+                    if w["state"] != "済んでいる（動かす）":
+                        continue
+                    on = "・".join(w.get("on") or []) or "自分のキュー"
+                    rr, dec = w["role"], w.get("decider") or w["role"]
+                    clear = f"waits.py clear {rr}" + (f" --on {w['on'][0]}" if w.get("extra") and w.get("on") else "")
+                    text = (f"{dec}\tGitHub のキューを確認：{on}（待っていた{KINDS[w['kind']]}が済んだ。{clear} の後に続きを）"
+                            if dec == rr else
+                            f"{dec}\tGitHub のキューを確認：{on}（{rr} の待っていた{KINDS[w['kind']]}が済んだ。判断者は {dec}。"
+                            f"{rr} は判断の後に {clear}）")
+                    emit.append((f"{rr}|{w.get('since', '')}|{on}|{w['state']}", text))
+                if r["state"] == "記録なし・キューが空":
+                    emit.append((f"{r['role']}|empty-queue",
+                                 f"{r['role']}\t（キューが空：{'B' if r['role'] == 'd' else 'F'} が先の仕事を足す）"))
+            for kind_, text, who in meta.get("cycles", []):
+                emit.append((f"cycle|{text}", f"*\t相互待ち（{kind_}）：{text}。判断者 {who} に知らせる"))
+            if meta.get("cycle_unreadable"):
+                emit.append((f"cycle-unreadable|{'・'.join(meta['cycle_unreadable'])}",
+                             f"*\t相互待ちの確かめは不完全（読めない待ち：{'・'.join(meta['cycle_unreadable'])}）"))
+            # #272 の P0-5 の最小（F 7880018544 の 2）：--record の時は、前の --record の回に出した行と同じ物を出さない
+            seen_p = os.path.join(place(work), "lines-seen.json") if a.record else ""
+            seen: set[str] = set()
+            if seen_p:
+                try:
+                    fd = os.open(seen_p, os.O_RDONLY | os.O_NOFOLLOW)
+                    with os.fdopen(fd, encoding="utf-8") as f:
+                        v = json.load(f)
+                    seen = set(v) if isinstance(v, list) and all(isinstance(x, str) for x in v) else set()
+                except (OSError, ValueError):
+                    seen = set()                                  # 読めない時は全てを出す（黙らない側）
+            for key, text in emit:
+                if key not in seen:
+                    print(text, file=out)
+            if seen_p:
+                write(seen_p, json.dumps(sorted(k for k, _ in emit), ensure_ascii=False) + "\n")
         elif a.json:
             print(json.dumps(rows, ensure_ascii=False, indent=1), file=out)
         else:
@@ -622,6 +770,13 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 print(f"| {r['role']} | {r['state']}{note} | {KINDS.get(r.get('kind'), '―')} | "
                       f"{'；'.join(r.get('targets', [])) or '―'} | {r.get('hours', '―')} | "
                       f"{'読めない' if r['queue'] is None else r['queue']} |", file=out)
+                for m in r.get("more", []):
+                    print(f"| {r['role']}（足した待ち） | {m['state']} | {KINDS.get(m.get('kind'), '―')} | "
+                          f"{'；'.join(m.get('targets', [])) or '―'} | ― | ― |", file=out)
+            for kind_, text, _who in meta.get("cycles", []):
+                print(f"- 相互待ち（{kind_}）：{text}", file=out)
+            if meta.get("cycle_unreadable"):
+                print(f"- 相互待ちの確かめは不完全（読めない待ち：{'・'.join(meta['cycle_unreadable'])}）", file=out)
         return 1 if unread else 0
     except Stop as e:
         print(f"=== WAITS STOP：{e} ===", file=out)
