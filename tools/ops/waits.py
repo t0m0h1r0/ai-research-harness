@@ -22,6 +22,12 @@
   読めない待ちが在れば「確かめは不完全」の行を足す（閉路が無いとは言わない）。
 - `check --lines --record`：前の `--record` の回に出した行と同じ鍵（役割・待ちの始まり・相手・状態）の行は出さない（状態が替わった物・
   新しい待ちは出す）。鍵は `<作業>/.arh-waits/lines-seen.json`。`--record` なしの読みは今まで通り全てを出す。
+- P0-4（判断の段と期限）：済んだ待ちに段を付ける。段は、判断がまだ・判断済み（判断者の役割の頭のコメントが、済んだ時刻より後に相手に在る。
+  既読の印・ほかの役割の中継は判断でない）・ユーザーの判断待ち（`--decider user`：期限で知らせない）・機械で読めない（計算の終わりなど）・
+  判断は読めない（取得の失敗：「判断がまだ」と言わない）。
+  - `check --deadline-hours`（既定 2＝F の (−1b)(iv)）：済んでから（待ちを置く前に済んでいた時は待ちの始まりから）期限を超えて判断が
+    まだなら判断者に 1 回。判断済み・機械で読めない物は、期限を超えて待ちの記録が残れば待ちを置いた役割に 1 回（完了済みを待ち続けている物）。
+  - `set --due-hours N`：待っている間の期限。超えたら、まだ答えていない役割に 1 回。省けば期限なし（正常な長い計算・長い判定は知らせない）。
 
 記録（set・clear）：役割が待ちで回を終える時に、`<作業>/.arh-waits/<x>.json`（場所 0700、ファイル 0600）に、誰が・何を・種類・
 いつからの 1 件を書く（前の物は置き換える。履歴は同じ場所の <x>.log に 1 行ずつ足す）。回を始めたら clear。ラベルや更新の時刻から
@@ -171,7 +177,8 @@ def well_formed(d: dict[str, Any]) -> bool:
             and (d.get("by", "ce") in ("c", "e", "ce") or d.get("kind") == "ask")
             and isinstance(d.get("sha", ""), str)
             and (d.get("after") is None or (type(d.get("after")) is int and d["after"] > 0 and len(d.get("on", [])) == 1))
-            and (d.get("decider") is None or d.get("decider") in DECIDERS))
+            and (d.get("decider") is None or d.get("decider") in DECIDERS)
+            and (d.get("due_hours") is None or (type(d.get("due_hours")) in (int, float) and 0 < d["due_hours"] <= 720)))
 
 
 def gh(run: Callable[..., Any], path: str) -> Any:
@@ -537,8 +544,62 @@ def cycle_text(cyc: list[str], ons: list[str]) -> tuple[str, str]:
     return ("同じ相手" if same else "別の相手：疑い"), "→".join(cyc) + "（" + ("・".join(dict.fromkeys(ons))) + "）"
 
 
+def _hours(now: _dt.datetime, t: str | None) -> float | None:
+    try:
+        return (now - _dt.datetime.fromisoformat(str(t).replace("Z", "+00:00"))).total_seconds() / 3600
+    except ValueError:
+        return None
+
+
+def decided_at(run: Callable[..., Any], on: list[str], decider: str, done_at: str) -> str | None:
+    """判断者の判断の時刻：相手の Issue・PR に、済んだ時刻より後に判断者の役割の頭（【X）で書かれた最初のコメント（#272 の P0-4）。
+    既読の印・ほかの役割の中継は判断でない。書き手は今まで通り 1 行目の役割の頭で読む（全ての役割が同じ GitHub の利用者）。"""
+    hits = []
+    for t in on:
+        m = TARGET.fullmatch(t)
+        if not m:
+            continue
+        repo, n = f"{OWNER}/{READ_AS[m.group(1)]}", m.group(2)
+        for c in gh(run, f"repos/{repo}/issues/{n}/comments?per_page=100"):
+            if (c.get("author_association") in TRUSTED and (c.get("body") or "").lstrip().startswith("【" + decider.upper())
+                    and c.get("created_at", "") > done_at):
+                hits.append(c["created_at"])
+    return min(hits) if hits else None
+
+
+def phase_of(run: Callable[..., Any], rec: dict[str, Any], role: str, state: str, done_at: str | None,
+             eg: list[tuple[str, str]], now: _dt.datetime, deadline: float) -> dict[str, Any]:
+    """#272 の P0-4：済んだ待ちの判断の段（判断がまだ・判断済み・ユーザーの判断待ち・機械で読めない）と、期限の超え。
+    期限は、済んだ待ち：済んだ時刻（判断済みは判断の時刻）から deadline 時間。待っている待ち：set の --due-hours（無ければ超えない）。"""
+    dec = rec.get("decider") or role
+    if state == "済んでいる（動かす）":
+        if dec == "user":
+            return {"phase": "ユーザーの判断待ち", "overdue": False}
+        if not done_at:
+            return {"phase": "済んだ時刻が読めない", "overdue": False}
+        start = max(done_at, rec.get("since", ""))             # 待ちを置く前に済んでいた時は、待ちの始まりから数える
+        if any(TARGET.fullmatch(t) for t in rec.get("on", [])):
+            try:
+                at = decided_at(run, rec.get("on", []), dec, done_at)
+            except Exception:                                   # noqa: BLE001  （判断がまだ、とは言わない）
+                return {"phase": "判断は読めない", "overdue": False, "unread": True}
+            if at:
+                h = _hours(now, at)
+                return {"phase": "判断済み", "overdue": h is not None and h > deadline, "phase_hours": h}
+            h = _hours(now, start)
+            return {"phase": "判断がまだ", "overdue": h is not None and h > deadline, "phase_hours": h}
+        h = _hours(now, start)
+        return {"phase": "済んだ（判断は機械で読めない）", "overdue": h is not None and h > deadline, "phase_hours": h}
+    if state == "待っている" and rec.get("due_hours"):
+        h = _hours(now, rec.get("since", ""))
+        if h is not None and h > rec["due_hours"]:
+            return {"phase": "期限超え", "overdue": True, "phase_hours": h,
+                    "pending": "".join(dict.fromkeys("".join(w for _, w in eg)))}
+    return {"phase": state, "overdue": False}
+
+
 def check(work: str, run: Callable[..., Any], now: _dt.datetime,
-          meta: dict[str, Any] | None = None) -> tuple[list[dict[str, Any]], bool]:
+          meta: dict[str, Any] | None = None, deadline: float = 2.0) -> tuple[list[dict[str, Any]], bool]:
     try:
         rows, bad = queue_rows(run, timeout=30)
         if bad:                                                 # 片方でも読めなければ、数は出さない（少なく見せない）
@@ -564,7 +625,7 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime,
             except ValueError:
                 age = None
             row.update(kind=rec["kind"], on=rec.get("on", []), since=since, hours=None if age is None else round(age, 1),
-                       note=rec.get("note"), decider=rec.get("decider") or r)
+                       note=rec.get("note"), decider=rec.get("decider") or r, due_hours=rec.get("due_hours"))
             if isinstance(rec.get("notified"), str):             # その 74 の B：F が知らせた後も記録が消えない
                 try:
                     row["notified_hours"] = round((now - _dt.datetime.fromisoformat(
@@ -574,6 +635,10 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime,
             row["state"], row["targets"], done_at, err, eg = judge(run, rec, q, r)
             if done_at:
                 row["done_at"] = done_at
+            ph = phase_of(run, rec, r, row["state"], done_at, eg, now, deadline)
+            if ph.pop("unread", False):
+                err = True
+            row.update(ph)
             if err:
                 unread = True
                 unreadable.add(r)
@@ -590,6 +655,10 @@ def check(work: str, run: Callable[..., Any], now: _dt.datetime,
                      "decider": w.get("decider") or r}
                 if dat:
                     m["done_at"] = dat
+                ph = phase_of(run, w, r, st, dat, eg, now, deadline)
+                if ph.pop("unread", False):
+                    err = True
+                m.update(ph, due_hours=w.get("due_hours"))
                 if err:
                     unread = True
                     unreadable.add(r)
@@ -627,6 +696,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     s1.add_argument("--add", action="store_true", help="今の待ちを残して足す（1 つの役割が複数の待ちを持つ。その 96 の 2）")
     s1.add_argument("--sha", default="", help="approval：承認が名指すはずの SHA-256 の全桁（利用者に渡す文など）")
     s1.add_argument("--after", default="", help="依頼のコメントの ID（相手の Issue の物）：その後の答えを読む（#272 の P0-1）")
+    s1.add_argument("--due-hours", default="", help="待っている間の期限（時間。0 より大きく 720 まで）：超えたら答える役割に 1 回（#272 の P0-4）")
     s1.add_argument("--decider", default="", help="結果を受けて判断する役割（a〜g か user）。省けば待ちを置いた役割（#272）")
     s2 = sub.add_parser("clear")
     s2.add_argument("role")
@@ -639,6 +709,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     g3 = s3.add_mutually_exclusive_group()
     g3.add_argument("--json", action="store_true")
     g3.add_argument("--lines", action="store_true", help="F が送る 1 行（済んでいる・キューが空）")
+    s3.add_argument("--deadline-hours", default="2", help="済んだ待ちの判断・記録の消しの期限（時間。既定 2＝F の (−1b)(iv)）")
     s3.add_argument("--record", action="store_true", help="済んでいるを初めて見た時刻を履歴に足す（v0.4 の実測）")
     s5 = sub.add_parser("stats")
     s5.add_argument("--hours", type=float, default=72.0)
@@ -674,6 +745,14 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 if a.kind not in AFTER_KINDS or len(a.on) != 1 or not TARGET.fullmatch(a.on[0]):
                     raise Stop("--after は " + "・".join(AFTER_KINDS) + " の、相手の Issue・PR が 1 つの時だけ")
                 after = int(a.after)
+            due = None
+            if a.due_hours:
+                try:
+                    due = float(a.due_hours)
+                except ValueError:
+                    raise Stop("--due-hours は時間の数") from None
+                if not 0 < due <= 720:
+                    raise Stop("--due-hours は 0 より大きく 720 まで")
             if a.decider and a.decider not in DECIDERS:
                 raise Stop("--decider は a〜g の 1 文字か user")
             rec = {"role": a.role, "kind": a.kind, "on": a.on, "since": stamp, "note": a.note}
@@ -681,6 +760,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 rec["decider"] = a.decider
             if after is not None:
                 rec["after"] = after
+            if due is not None:
+                rec["due_hours"] = due
             if a.kind in ("verdict", "ask"):
                 rec["by"] = by
             if a.sha:
@@ -750,8 +831,14 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             for line in stats(work, now(), a.hours):
                 print(line, file=out)
             return 0
+        try:
+            deadline = float(a.deadline_hours)
+        except ValueError:
+            raise Stop("--deadline-hours は時間の数") from None
+        if not 0 < deadline <= 720:
+            raise Stop("--deadline-hours は 0 より大きく 720 まで")
         meta: dict[str, Any] = {}
-        rows, unread = check(work, run, now(), meta)
+        rows, unread = check(work, run, now(), meta, deadline)
         if a.record:
             record_done(work, rows, stamp)
         if a.lines:
@@ -760,8 +847,6 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 waits_ = ([r] if "kind" in r else []) + [dict(m, role=r["role"], extra=True) for m in r.get("more", [])
                                                          if "kind" in m]
                 for w in waits_:
-                    if w["state"] != "済んでいる（動かす）":
-                        continue
                     on = "・".join(w.get("on") or []) or "自分のキュー"
                     rr, dec = w["role"], w.get("decider") or w["role"]
                     if dec == "user":                            # #273 E の所見 4：行の頭は役割の 1 文字。ユーザーの判断は B が上げる
@@ -769,15 +854,33 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                         user_note = "判断者はユーザー（B が上げる）"
                     else:
                         user_note = ""
+                    ph, over, hh = w.get("phase", w["state"]), w.get("overdue", False), w.get("phase_hours") or 0.0
+                    key = f"{rr}|{w.get('since', '')}|{on}|{ph}|{'期限超え' if over else ''}"
+                    if ph == "期限超え":                          # 待っている待ちの期限の超え：まだ答えていない役割に 1 回
+                        for p_ in w.get("pending") or "":
+                            emit.append((key + "|" + p_, f"{p_}\tGitHub のキューを確認：{on}（{rr} の待ち〔{KINDS[w['kind']]}〕が"
+                                                          f"期限 {w['due_hours']:g} 時間を超えた：{hh:.1f} 時間）"))
+                        continue
+                    if w["state"] != "済んでいる（動かす）" or (ph == "判断済み" and not over):
+                        continue
                     # #273 E の V9：役割に待ちが 2 つ以上在る時は、済んだ待ちの相手だけを外す命令にする（ほかの待ちを消させない）
                     several = bool(r.get("more"))
                     clear = ("・".join(f"waits.py clear {rr} --on {t}" for t in w["on"]) if several and w.get("on")
                              else f"waits.py clear {rr}")
-                    text = (f"{dec}\tGitHub のキューを確認：{on}（待っていた{KINDS[w['kind']]}が済んだ。{clear} の後に続きを）"
-                            if dec == rr else
-                            f"{dec}\tGitHub のキューを確認：{on}（{rr} の待っていた{KINDS[w['kind']]}が済んだ。"
-                            f"{user_note or '判断者は ' + dec}。{rr} は判断の後に {clear}）")
-                    emit.append((f"{rr}|{w.get('since', '')}|{on}|{w['state']}", text))
+                    if over and ph == "判断がまだ":                 # #272 の P0-4：結果が在るのに判断者の判断がまだ
+                        text = (f"{dec}\tGitHub のキューを確認：{on}（結果が来てから {hh:.1f} 時間、判断者 {dec} の判断がまだ。"
+                                f"判断したら {clear}）" if dec == rr else
+                                f"{dec}\tGitHub のキューを確認：{on}（{rr} の待っていた結果が来てから {hh:.1f} 時間、判断者 {dec} の"
+                                f"判断がまだ。{rr} は判断の後に {clear}）")
+                    elif over:                                    # 完了済みを待ち続けている（判断済み・機械で読めない）
+                        text = (f"{rr}\tGitHub のキューを確認：{on}（{'判断済み' if ph == '判断済み' else '済んで'}から {hh:.1f} 時間、"
+                                f"待ちの記録が残る。{clear}）")
+                    elif dec == rr:
+                        text = f"{dec}\tGitHub のキューを確認：{on}（待っていた{KINDS[w['kind']]}が済んだ。{clear} の後に続きを）"
+                    else:
+                        text = (f"{dec}\tGitHub のキューを確認：{on}（{rr} の待っていた{KINDS[w['kind']]}が済んだ。"
+                                f"{user_note or '判断者は ' + dec}。{rr} は判断の後に {clear}）")
+                    emit.append((key, text))
                 if r["state"] == "記録なし・キューが空":
                     emit.append((f"{r['role']}|empty-queue",
                                  f"{r['role']}\t（キューが空：{'B' if r['role'] == 'd' else 'F'} が先の仕事を足す）"))
