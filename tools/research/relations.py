@@ -260,7 +260,7 @@ def check(rid: str, measured: Any, *, tol: float = 0.0, file: str | None = None,
         except (TypeError, ValueError):
             out(f"[関係] {rid}：外れ：測った値が数でない。{src}")
             return False
-        ok = mf == mf and abs(mf - float(v)) <= tol * max(1.0, abs(float(v)))
+        ok = abs(mf - float(v)) <= tol * max(1.0, abs(float(v)))
         m = measured
     out(f"[関係] {rid}：{'合' if ok else '外れ'}：測った {m}・登録 {v}（{r['value']}、{params}）。{src}")
     return ok

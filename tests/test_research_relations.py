@@ -137,7 +137,9 @@ class ValueCheckTests(Tmp):
         self.assertFalse(self.chk("ex.half", 0.5 + 1e-6, tol=1e-9, allow_unconfirmed=True))
         self.assertFalse(self.chk("ex.half", float("nan"), tol=1e-9, allow_unconfirmed=True))
         self.assertFalse(self.chk("ex.half", "x", tol=1e-9, allow_unconfirmed=True))
+        self.assertFalse(self.chk("ex.half", float("inf"), tol=1e-9, allow_unconfirmed=True))
         self.assertFalse(self.chk("ex.half", 0.5, tol=-1.0, allow_unconfirmed=True))
+        self.assertIn("tol は 0 以上", self.lines[-1])
 
     def test_unconfirmed_needs_explicit_flag(self):
         self.assertFalse(self.chk("ex.half", Fraction(1, 2)))
