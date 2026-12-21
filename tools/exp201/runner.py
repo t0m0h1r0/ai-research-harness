@@ -7,7 +7,10 @@
     python3 -I runner.py reset-after-login     人のログインの後に 1 回だけ：ログインが作った、名を固定した物だけを消す
                                                （ログインの印は消さない・読まない・写さない。arh-trial の処理が在れば止まる）
     python3 -I runner.py run <本の名> --task <資材の場所> --manifest <SHA-256 の一覧> --arm <腕の CLAUDE.md>
-                             --model <モデル> --kind S|L
+                             --model <モデル> --kind S|L [--phase2 <2 段目の資材> --manifest2 <その一覧>]
+                                               2 段目（#201 G 7930464654 の 3・4 節、腕 (8)）：1 段目が上限に触れず終われば、
+                                               2 段目の資材を作業の場所へ足し、phase2.md を頼みの文に同じ会話を続ける。
+                                               上限は 2 段の合計。資材は 1 段目の前に照らす
     python3 -I runner.py pack <本の名>           回収する物を 1 つの tar.gz にし、SHA-256 を出す（G が base64 で取る）
     python3 -I runner.py clean <本の名> --sha <pack の SHA-256> [--keep-work]   取った物の SHA-256 が合う時だけ、その本の物を
                              全て消す（L は作業の場所を、採点まで root だけの <BASE>/keep/<本の名>/work へ退けてから）
@@ -252,9 +255,10 @@ def verify_manifest(task: str, manifest: str) -> list[str]:
 
 
 def supervise(proc: Any, out_path: str, kind: str, now: Callable[[], float], kill: Callable[[int, int], None],
-              wait: Callable[[float], None], poll: float = 1.0) -> dict[str, Any]:
+              wait: Callable[[float], None], poll: float = 1.0, used: tuple[float, float] = (0.0, 0.0)) -> dict[str, Any]:
     """出力の行を残しながら数え、上限を超えたら止める。行の読みは別の糸で行い、出力が無いまま固まっても、時間の上限は
-    poll 秒ごとに見る（E の #219 の M2：行を待つ読みの中でしか上限を見ないと、無出力の固まりを止められない）。"""
+    poll 秒ごとに見る（E の #219 の M2：行を待つ読みの中でしか上限を見ないと、無出力の固まりを止められない）。
+    used：同じ本の前の段で使った（秒, 加重トークン）。上限は段の合計で数える（#201 の 2 段、G 7930464654 の 4 節）。"""
     t_cap, w_cap = CAPS[kind]
     m, t0, capped, seen_init = Meter(), now(), None, False
     q: "queue.Queue[str | None]" = queue.Queue()
@@ -285,8 +289,8 @@ def supervise(proc: Any, out_path: str, kind: str, now: Callable[[], float], kil
                         seen_init = True
                         if capped is None and init_outside(d) != []:
                             capped = "tools"
-            if capped is None and (now() - t0 > t_cap or m.total > w_cap):
-                capped = "time" if now() - t0 > t_cap else "tokens"
+            if capped is None and (now() - t0 + used[0] > t_cap or m.total + used[1] > w_cap):
+                capped = "time" if now() - t0 + used[0] > t_cap else "tokens"
             if capped is not None:
                 kill(proc.pid, signal.SIGTERM)
                 for _ in range(30):
@@ -412,6 +416,7 @@ def run(a: argparse.Namespace, x: "Host") -> None:
     if os.path.lexists(out):
         raise Stop(f"その本の名は既に使った（{a.name}）")
     names = verify_manifest(a.task, a.manifest)
+    names2 = phase2_names(a, names)                       # 2 段目の資材も、1 段目を流す前に照らす
     place = os.path.join(h, "runs", a.name)
     work, tmpdir = os.path.join(place, "work"), os.path.join(place, "tmp")
     for d in (place, work, tmpdir):
@@ -444,13 +449,66 @@ def run(a: argparse.Namespace, x: "Host") -> None:
                 "claude": x.version()})
     extra = tools_outside(os.path.join(out, "stream.jsonl"))
     res["tools_outside"] = extra
+    if names2 is not None:
+        res["phase2"] = phase2(a, x, res, names2, work, h, uid, tmpdir, out)
+        if res["phase2"].get("ran"):
+            res["weighted_total"] = res["weighted"] + res["phase2"]["weighted"]
+            res["seconds_total"] = round(res["seconds"] + res["phase2"]["seconds"], 1)
     with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:   # E に渡す物：腕を示す物を入れない（伏せ）
         json.dump(res, f, ensure_ascii=False, indent=2)
-    print(json.dumps({k: res[k] for k in ("name", "exit", "capped", "weighted", "responses", "seconds")}, ensure_ascii=False))
+    print(json.dumps({k: res[k] for k in ("name", "exit", "capped", "weighted", "responses", "seconds", "phase2")
+                      if k in res}, ensure_ascii=False))
     print(f"== 腕の CLAUDE.md の SHA-256（G の対応表に照らす。E に渡さない）：{sha(a.arm)}")
-    if extra is None or extra:
-        raise Stop("始めの道具の一覧が " + ("無い" if extra is None else "許した 6 つの外を含む：" + "・".join(extra))
-                   + "（この本の結果は使わない。次の本を流さない）")
+    extra2 = res.get("phase2", {}).get("tools_outside", [])
+    for label, e in (("", extra), ("2 段目の", extra2)):
+        if e is None or e:
+            raise Stop(f"{label}始めの道具の一覧が " + ("無い" if e is None else "許した 6 つの外を含む：" + "・".join(e))
+                       + "（この本の結果は使わない。次の本を流さない）")
+
+
+def phase2_names(a: argparse.Namespace, names1: list[str]) -> list[str] | None:
+    """2 段目の資材（--phase2・--manifest2）を照らす。無ければ None。phase2.md が要り、1 段目の資材と名が重ならない。"""
+    if a.phase2 is None and a.manifest2 is None:
+        return None
+    if a.phase2 is None or a.manifest2 is None:
+        raise Stop("--phase2 と --manifest2 は両方で渡す")
+    names2 = verify_manifest(a.phase2, a.manifest2)
+    if "phase2.md" not in names2:
+        raise Stop("2 段目の資材に phase2.md（2 段目の頼みの文）が無い")
+    both = sorted(set(names1) & set(names2))
+    if both:
+        raise Stop("2 段目の資材の名が 1 段目と重なる：" + "・".join(both))
+    return names2
+
+
+def phase2(a: argparse.Namespace, x: "Host", res: dict[str, Any], names2: list[str], work: str, h: str, uid: int,
+           tmpdir: str, out: str) -> dict[str, Any]:
+    """1 段目が上限に触れず終わった時だけ、2 段目の資材を作業の場所へ足し、同じ会話を続ける（--continue）。"""
+    why = ("1 段目が上限で止まった" if res["capped"] else "1 段目の終了の値が 0 でない" if res["exit"] != 0
+           else "1 段目の始めの道具の一覧が無いか 6 つの外を含む" if res["tools_outside"] != [] else None)
+    if why:
+        return {"ran": False, "why": why}
+    verify_manifest(a.phase2, a.manifest2)                               # 1 段目の間に替わっていない事
+    for rel in names2:
+        dst = os.path.join(work, rel)
+        if os.path.lexists(dst):
+            return {"ran": False, "why": f"作業の場所に同じ名が在る（{rel}：1 段目が作った）"}
+    for rel in names2:
+        dst = os.path.join(work, rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(os.path.join(a.phase2, rel), dst)
+        os.chown(dst, uid, uid)
+    with open(os.path.join(work, "phase2.md"), encoding="utf-8") as f:
+        text = f.read()
+    with open(os.path.join(out, "stderr2.log"), "w", encoding="utf-8") as err:
+        p = x.popen(claude_argv(a.model) + ["--continue"], cwd=work, env=trial_env(h, tmpdir), user=TRIAL, stderr=err)
+        p.stdin.write(text)
+        p.stdin.close()
+        r2 = supervise(p, os.path.join(out, "stream2.jsonl"), a.kind, x.now, x.killpg, x.wait,
+                       used=(res["seconds"], res["weighted"]))
+    r2["tools_outside"] = tools_outside(os.path.join(out, "stream2.jsonl"))
+    r2["ran"] = True
+    return r2
 
 
 def pack(name: str, x: "Host") -> str:
@@ -756,6 +814,8 @@ def main(argv: list[str] | None = None, x: Host | None = None) -> int:
     for k in ("--task", "--manifest", "--arm", "--model"):
         r.add_argument(k, required=True)
     r.add_argument("--kind", choices=("S", "L"), required=True)
+    r.add_argument("--phase2", help="2 段目の資材の場所（phase2.md を含む）。1 段目の後に作業の場所へ足し、同じ会話を続ける")
+    r.add_argument("--manifest2", help="2 段目の資材の SHA-256 の一覧")
     for c in ("pack",):
         sub.add_parser(c).add_argument("name")
     cl = sub.add_parser("clean")
