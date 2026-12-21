@@ -38,9 +38,9 @@ import queue
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
-import stat
 import tarfile
 import threading
 import time
@@ -489,15 +489,15 @@ def phase2(a: argparse.Namespace, x: "Host", res: dict[str, Any], names2: list[s
     if why:
         return {"ran": False, "why": why}
     verify_manifest(a.phase2, a.manifest2)                               # 1 段目の間に替わっていない事
+    left = pids_of(uid, x.proc)                                           # 試す側が動いている間は、場所を調べても替えられる
+    if left:
+        return {"ran": False, "why": "1 段目の後に試す側の処理が残る（番号 " + "・".join(map(str, left)) + "）"}
+    for rel in names2:                                                    # C 7930936015…の #285：試す側の作ったリンクを通らない
+        bad = unsafe_target(h, a.name, rel)
+        if bad:
+            return {"ran": False, "why": bad}
     for rel in names2:
-        dst = os.path.join(work, rel)
-        if os.path.lexists(dst):
-            return {"ran": False, "why": f"作業の場所に同じ名が在る（{rel}：1 段目が作った）"}
-    for rel in names2:
-        dst = os.path.join(work, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copyfile(os.path.join(a.phase2, rel), dst)
-        os.chown(dst, uid, uid)
+        put_nofollow(os.path.join(a.phase2, rel), work, rel, uid)
     with open(os.path.join(work, "phase2.md"), encoding="utf-8") as f:
         text = f.read()
     with open(os.path.join(out, "stderr2.log"), "w", encoding="utf-8") as err:
@@ -509,6 +509,54 @@ def phase2(a: argparse.Namespace, x: "Host", res: dict[str, Any], names2: list[s
     r2["tools_outside"] = tools_outside(os.path.join(out, "stream2.jsonl"))
     r2["ran"] = True
     return r2
+
+
+def unsafe_target(h: str, name: str, rel: str) -> str | None:
+    """2 段目の資材を書く前の確かめ（試す側が動いた後）：runs・本・work と、rel の途中の場所の全てが、リンクでない場所で、
+    最後の名がまだ無い事。外れの理由を返す（無ければ None）。"""
+    p = h
+    parts = ["runs", name, "work", *rel.split("/")[:-1]]
+    for i, part in enumerate(parts):
+        p = os.path.join(p, part)
+        try:
+            st = os.lstat(p)
+        except FileNotFoundError:
+            if i < 3:
+                return f"作業の場所が無い（{os.path.relpath(p, h)}）"
+            break                                                         # ここから下は、書く時に root が作る
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+            return f"作業の場所にリンクか場所でない物が在る（{os.path.relpath(p, h)}）"
+    if os.path.lexists(os.path.join(h, "runs", name, "work", rel)):
+        return f"作業の場所に同じ名が在る（{rel}：1 段目が作った）"
+    return None
+
+
+def put_nofollow(src: str, work: str, rel: str, uid: int) -> None:
+    """リンクを辿らずに 1 つ書く：途中の場所は 1 段ずつ dir_fd と O_NOFOLLOW で開き（無ければ作る）、最後は O_EXCL で作る。"""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(work, flags)
+    try:
+        for part in rel.split("/")[:-1]:
+            try:
+                os.mkdir(part, 0o700, dir_fd=fd)
+                os.chown(part, uid, uid, dir_fd=fd, follow_symlinks=False)
+            except FileExistsError:
+                pass
+            nfd = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = nfd
+        with open(src, "rb") as f:
+            data = f.read()
+        out = os.open(rel.split("/")[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(out, view):]
+            os.fchown(out, uid, uid)
+        finally:
+            os.close(out)
+    finally:
+        os.close(fd)
 
 
 def pack(name: str, x: "Host") -> str:

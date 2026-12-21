@@ -962,6 +962,81 @@ class PhaseTwoTests(World):
         with open(os.path.join(self.home, "runs", "r0000a001", "work", "claim", "c.md")) as f:
             self.assertEqual(f.read(), "1 段目の物\n")
 
+    def test_links_made_by_phase_one_are_not_followed(self):
+        """C 7930936286：1 段目（信用しない側）が作ったリンクを通って、作業の場所の外へ書かない。"""
+        target = os.path.join(self.root, "target")
+        os.makedirs(target)
+
+        def mid_link(cwd):
+            os.symlink(target, os.path.join(cwd, "claim"))
+            return [init(), asst("a", i=1)]
+
+        def last_link(cwd):
+            os.makedirs(os.path.join(cwd, "claim"))
+            os.symlink(os.path.join(target, "c.md"), os.path.join(cwd, "claim", "c.md"))
+            return [init(), asst("a", i=1)]
+
+        def work_link(cwd):
+            os.rename(cwd, cwd + ".old")
+            os.symlink(target, cwd)
+            return [init(), asst("a", i=1)]
+
+        def place_link(cwd):
+            place = os.path.dirname(cwd)
+            os.rename(place, place + ".old")
+            os.symlink(target, place)
+            return [init(), asst("a", i=1)]
+        cases = [(mid_link, "作業の場所にリンクか場所でない物が在る（runs/{n}/work/claim）"),
+                 (last_link, "作業の場所に同じ名が在る（claim/c.md：1 段目が作った）"),
+                 (work_link, "作業の場所にリンクか場所でない物が在る（runs/{n}/work）"),
+                 (place_link, "作業の場所にリンクか場所でない物が在る（runs/{n}）")]
+        for i, (make, why) in enumerate(cases):
+            with self.subTest(why=why):
+                name = f"r0000e00{i}"
+                self.batches = [make]
+                self.calls.clear()
+                code, out = self.run2(name)
+                with open(os.path.join(self.base, "out", name, "result.json")) as f:
+                    r = json.load(f)
+                self.assertEqual(r["phase2"], {"ran": False, "why": why.format(n=name)})
+                self.assertEqual(os.listdir(target), [])                        # 外に何も書いていない
+                self.assertEqual(len([c for c in self.calls if c[0] == "popen"]), 1)
+                shutil.rmtree(os.path.join(self.home, "runs"))
+                os.makedirs(os.path.join(self.home, "runs"))
+
+    def test_leftover_trial_process_blocks_phase_two(self):
+        w = self
+
+        def leaves(cwd):
+            w.see_proc(888, UID)
+            return [init(), asst("a", i=1)]
+        self.batches = [leaves]
+        self.run2()
+        self.assertEqual(self.result()["phase2"], {"ran": False, "why": "1 段目の後に試す側の処理が残る（番号 888）"})
+
+    def test_put_nofollow_refuses_links_even_after_the_check(self):
+        work = os.path.join(self.root, "w")
+        target = os.path.join(self.root, "t")
+        os.makedirs(work)
+        os.makedirs(target)
+        src = os.path.join(self.p2, "claim", "c.md")
+        os.symlink(target, os.path.join(work, "claim"))                          # 確かめの後に差し込まれたリンク
+        with self.assertRaises(OSError):
+            RN.put_nofollow(src, work, "claim/c.md", UID)
+        os.remove(os.path.join(work, "claim"))
+        os.makedirs(os.path.join(work, "claim"))
+        os.symlink(os.path.join(target, "c.md"), os.path.join(work, "claim", "c.md"))
+        with self.assertRaises(OSError):
+            RN.put_nofollow(src, work, "claim/c.md", UID)
+        os.symlink(target, os.path.join(self.root, "wl"))
+        with self.assertRaises(OSError):
+            RN.put_nofollow(src, os.path.join(self.root, "wl"), "x.md", UID)
+        self.assertEqual(os.listdir(target), [])
+        RN.put_nofollow(src, work, "deep/er/x.md", UID)
+        with open(os.path.join(work, "deep", "er", "x.md")) as f:
+            self.assertEqual(f.read(), "結論\n")
+        self.assertEqual(os.stat(os.path.join(work, "deep", "er", "x.md")).st_mode & 0o777, 0o600)
+
     def test_materials_are_checked_before_phase_one(self):
         cases = []
         cases.append(("--phase2 と --manifest2 は両方で渡す", ("--phase2", self.p2)))
