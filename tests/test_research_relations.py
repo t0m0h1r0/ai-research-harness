@@ -131,6 +131,7 @@ class ValueCheckTests(Tmp):
         for m in (31.0, True, "31", None):
             with self.subTest(m=m):
                 self.assertFalse(self.chk("ex.rank", m, Nc=16))
+                self.assertIn("整数か Fraction で渡す", self.lines[-1])
 
     def test_tolerance_mode(self):
         self.assertTrue(self.chk("ex.half", 0.5 + 1e-12, tol=1e-9, allow_unconfirmed=True))
