@@ -43,6 +43,9 @@ class CitationParseTests(unittest.TestCase):
         cits, loose = CC.citations("1000001「外「内」外」 1000002「閉じない")
         self.assertEqual([(c, q) for _, c, q in cits], [("1000001", "外「内」外")])
         self.assertEqual(loose, 0)
+        cits, loose = CC.citations("前「外「内」「内2」外」（1000003）")
+        self.assertEqual([(c, q) for _, c, q in cits], [("1000003", "外「内」「内2」外")])
+        self.assertEqual(loose, 0)
 
     def test_ids_inside_other_tokens_are_not_ids(self):
         for t in ("abc1234567「x」", "#1234567「x」", "/1234567「x」", "123456「x」", "1234567a「x」"):
