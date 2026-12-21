@@ -144,7 +144,7 @@ def walk(root: str) -> tuple[list[str], list[str]]:
         for n in sorted(dirnames):
             if os.path.islink(os.path.join(dirpath, n)):
                 bad.append(f"{os.path.relpath(os.path.join(dirpath, n), root)}：リンク")
-        dirnames[:] = sorted(n for n in dirnames if not os.path.islink(os.path.join(dirpath, n)))
+        dirnames.sort()                                   # os.walk はリンクの場所に入らない
         for n in sorted(filenames):
             p = os.path.join(dirpath, n)
             rel = os.path.relpath(p, root)

@@ -180,6 +180,13 @@ class NameAndRefTests(Base):
         self.assertEqual(other, 1)                                      # 1234567890
         self.assertEqual(bad, 1)
 
+    def test_malformed_comment_answer_is_unreadable(self):
+        self.w.comments[(R1, "7909961038")] = ["not", "a", "comment"]
+        self.put("problem/q.md", "7909961038 を読む")
+        lines, bad, _ = self.run_check()
+        self.assertEqual(bad, 1)
+        self.assertIn("答えの形が違う", lines[0])
+
     def test_github_failure_is_unreadable(self):
         self.w.fail.add("7909961038")
         self.put("problem/q.md", "7909961038 を読む")
@@ -213,7 +220,7 @@ class LayoutAndWordsTests(Base):
         self.assertEqual(bad, 6)
 
     def test_answer_words_report_only_place(self):
-        self.put("def/a.md", "一行目\n二行目にサブセルの求積が在る\n三\nＳＵＢＣＥＬＬ\n")
+        self.put("def/a.md", "一行目\n二行目にサブセルの求積が在る\n三 四\nＳＵＢＣＥＬＬ\n")
         lines, bad, _ = self.run_check(forbid=["サブセルの求積", "subcell", " "])
         ln = self.outcome(lines, "def/a.md")
         self.assertIn("答えの語の一覧に当たる（2・4 行）", ln)
