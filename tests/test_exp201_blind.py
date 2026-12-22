@@ -140,8 +140,14 @@ class BlindTests(Base):
     def test_stops(self):
         self.put([init(), result(GOOD)])
         self.assertEqual(self.run_it("armA"), 1)
-        self.assertEqual(self.run_it(into=self.met), 1)
-        self.assertFalse(os.path.exists(self.met))
+        os.symlink(self.d, os.path.join(self.d, "link"))
+        for into, met in ((self.met, self.met), (self.into, os.path.join(self.into, "m")), (os.path.join(self.met, "s"), self.met),
+                          (self.into, os.path.join(self.d, "link", "score", "m"))):
+            self.assertEqual(self.run_it(into=into, metrics=met), 1)
+            self.assertIn("一方をもう一方の下に置かない", self.out)
+        self.assertFalse(os.path.exists(self.met) or os.path.exists(self.into))
+        self.assertEqual(self.run_it("r0000003a", into=self.into + "2"), 0)      # 名の頭が同じだけの場所は別
+        self.assertEqual(self.run_it("r0000003b", metrics=self.into + "3"), 0)
         self.assertEqual(self.run_it(), 0)
         self.assertEqual(self.run_it(), 1)
         self.assertIn("上書きしない", self.out)

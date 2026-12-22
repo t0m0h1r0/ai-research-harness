@@ -157,8 +157,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if not NAME.fullmatch(a.name):
             raise Stop("本の名は r と 8 桁の 16 進")
-        if os.path.realpath(a.into) == os.path.realpath(a.metrics):
-            raise Stop("採点に渡す場所と数の場所は分ける")
+        into, metrics_at = os.path.realpath(a.into), os.path.realpath(a.metrics)
+        if os.path.commonpath([into, metrics_at]) in (into, metrics_at):      # 同じ・どちらかがもう一方の下（C の #287 の注意）
+            raise Stop("採点に渡す場所と数の場所は分ける（一方をもう一方の下に置かない）")
         text, metrics, notes = build(a.place)
         for where, n in ((a.into, a.name + ".md"), (a.metrics, a.name + ".json")):
             if os.path.lexists(os.path.join(where, n)):
