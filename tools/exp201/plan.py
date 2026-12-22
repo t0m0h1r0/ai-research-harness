@@ -23,22 +23,20 @@ import sys
 
 STAGES = {1: {"arms": ("A", "B"), "tasks": ("S1", "S2", "L1"), "reps": 2},
           2: {"arms": ("B", "C"), "tasks": None, "reps": 2},     # 第 2 段の課題は B が第 1 段の後に出す
-          # 第 3 段（#65 の施策の比べ。E 7930430631・G 7930464654）：P 今の運用／V (8)／V7 (8)+(7)／V6 (8)+(6)
-          3: {"arms": ("P", "V", "V7", "V6"), "tasks": None, "reps": 2}}
+          # 第 3 段（#65 の施策の比べの 1 回目。B 7942480237）：P 今の運用／V (8) 結論を後から渡す
+          3: {"arms": ("P", "V"), "tasks": None, "reps": 2}}
 
 
 class Stop(Exception):
     pass
 
 
-def make(stage: int, tasks: tuple[str, ...], seed: int, skip: frozenset[tuple[str, str]] = frozenset()) -> dict:
+def make(stage: int, tasks: tuple[str, ...], seed: int) -> dict:
     cfg = STAGES[stage]
     rng = random.Random(seed)
     runs, used = [], set()
     for arm in cfg["arms"]:
         for task in tasks:
-            if (task, arm) in skip:
-                continue
             for rep in range(1, cfg["reps"] + 1):
                 while True:
                     name = "r%08x" % rng.getrandbits(32)
@@ -65,7 +63,6 @@ def main(argv: list[str] | None = None, out=sys.stdout, seed_source=lambda: secr
         s.add_argument("--out", required=True)
         if c == "make":
             s.add_argument("--tasks", help="第 2 段・第 3 段の課題（B が出した名を , で）")
-            s.add_argument("--skip", action="append", default=[], metavar="課題:腕", help="流さない組（例 c1:V。E 7942395704）")
     a = ap.parse_args(argv)
     path = os.path.join(a.out, f"stage{a.stage}.json")
     try:
@@ -73,15 +70,11 @@ def main(argv: list[str] | None = None, out=sys.stdout, seed_source=lambda: secr
             tasks = STAGES[a.stage]["tasks"] or tuple(x for x in (a.tasks or "").split(",") if x)
             if not tasks:
                 raise Stop("この段の課題が無い（--tasks で B の出した名を）")
-            skip = frozenset(tuple(x.split(":", 1)) for x in a.skip)
-            bad = [x for x in a.skip if tuple(x.split(":", 1)) not in {(t, m) for t in tasks for m in STAGES[a.stage]["arms"]}]
-            if bad:
-                raise Stop("--skip の組が無い：" + "・".join(bad))
             if os.path.lexists(path):
                 raise Stop(f"既に在る（{path}）：作り直さない（結果を見てから組み直さない）")
             os.makedirs(a.out, mode=0o700, exist_ok=True)
             os.chmod(a.out, 0o700)
-            plan = make(a.stage, tasks, seed_source(), skip)
+            plan = make(a.stage, tasks, seed_source())
             fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(plan, f, ensure_ascii=False, indent=2)
