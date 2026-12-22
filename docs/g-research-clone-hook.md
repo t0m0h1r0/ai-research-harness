@@ -29,5 +29,5 @@ python3 -I /opt/arh-tool/tools/ops/arh_env.py status --role g
 ## 3. push の形
 研究の運用規約 2.3 節と、G の記憶（`g-research-repo-push-route`）のとおりです。https の origin に、1 回だけの gh の credential の指定を付けます。対象は、枝ごとに次の物だけです。
 - `g/ops/work`：運用の道具・承認された CI・対応する試験。
-- `g/formal/` で始まる枝：`formal/` の下と `.github/workflows/formal.yml`（研究 #684 の間だけ。閉じたら、この PR と同じ道で外す）。
+- `g/formal/` で始まる枝：`formal/` の下だけ（研究 #684 の間だけ。閉じたら、この PR と同じ道で外す）。
 - ほかの `g/` の枝：F が Issue で指定した調査の文書（`docs/notes/NNN_external_survey*.md`）と、その README。

@@ -123,18 +123,18 @@ class HookTests(_HookBase):
         self.assertIn("承認された場所の外", p.stderr)
 
     def test_formal_branch_has_its_own_places(self):
-        """研究 #684：g/formal/ の枝だけに formal/ と formal.yml。ほかの枝・ほかの場所は、足した後も止まる。"""
-        ok = ("formal/lean-toolchain", "formal/CrestFormal/Deep/T.lean", ".github/workflows/formal.yml")
+        """研究 #684：g/formal/ の枝だけに formal/。ほかの枝・ほかの場所は、足した後も止まる。"""
+        ok = ("formal/lean-toolchain", "formal/CrestFormal/Deep/T.lean", "formal/ci/formal.yml")
         for i, path in enumerate(ok):
             with self.subTest(path=path):
                 self.branch_with(f"g/formal/ok{i}", path)
                 p = self.push(f"refs/heads/g/formal/ok{i}:refs/heads/g/formal/ok{i}")
                 self.assertEqual(p.returncode, 0, p.stderr)
-        refused = [("g/formal/no", x) for x in ("docs/operations.md", ".github/workflows/tests.yml", ".github/workflows/formal.yml.bak",
-                                                ".github/workflows/x/formal.yml", "basilisk_cupy/x.py", "tools/ops/x.py", "formal.py",
+        refused = [("g/formal/no", x) for x in ("docs/operations.md", ".github/workflows/tests.yml", ".github/workflows/formal.yml",
+                                                ".github/formal/x", "basilisk_cupy/x.py", "tools/ops/x.py", "formal.py",
                                                 "formalx/a", "design/formal/a", "docs/notes/172_external_survey_part4.md",
                                                 "tests/test_ops_x.py", ".gitignore", "pyproject.toml")]
-        refused += [(b, x) for b in ("g/formal", "g/formalx/a", "g/x/formal/a", "g/ops/work") for x in ("formal/a", ".github/workflows/formal.yml")]
+        refused += [(b, x) for b in ("g/formal", "g/formalx/a", "g/x/formal/a", "g/ops/work") for x in ("formal/a", "formal/ci/formal.yml")]
         for branch, path in refused:
             with self.subTest(branch=branch, path=path):
                 git("switch", "-q", "--detach", "origin/main", cwd=self.c)
