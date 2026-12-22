@@ -986,7 +986,11 @@ class PhaseTwoTests(World):
             os.rename(place, place + ".old")
             os.symlink(target, place)
             return [init(), asst("a", i=1)]
+        def work_gone(cwd):
+            os.rename(cwd, cwd + ".old")
+            return [init(), asst("a", i=1)]
         cases = [(mid_link, "作業の場所にリンクか場所でない物が在る（runs/{n}/work/claim）"),
+                 (work_gone, "作業の場所が無い（runs/{n}/work）"),
                  (last_link, "作業の場所に同じ名が在る（claim/c.md：1 段目が作った）"),
                  (work_link, "作業の場所にリンクか場所でない物が在る（runs/{n}/work）"),
                  (place_link, "作業の場所にリンクか場所でない物が在る（runs/{n}）")]
