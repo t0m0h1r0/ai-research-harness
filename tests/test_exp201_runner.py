@@ -369,7 +369,10 @@ class RunnerTests(World):
         conf, allow = RN.proxy_conf()
         self.assertIn("FilterDefaultDeny Yes", conf)
         self.assertIn("Listen 127.0.0.1", conf)
-        self.assertEqual(allow, "^api\\.anthropic\\.com$\n")
+        self.assertEqual(allow, "^api\\.anthropic\\.com$\n^platform\\.claude\\.com$\n")
+        import re
+        for bad in ("claude.com", "xplatform.claude.com", "platform.claude.com.example.org", "platformXclaude.com", "claude.ai", "github.com"):
+            self.assertFalse(any(re.search(p, bad) for p in allow.split()), bad)
 
 
     def test_real_hang_without_output_is_stopped_by_time(self):
@@ -1137,6 +1140,25 @@ class PhaseTwoTests(World):
         self.assertEqual(code, 0, out)
         self.assertEqual(self.shown2(), {"ran": False, "why": RN.WHY_CAPPED})
         self.assertEqual((self.result()["capped"], self.result()["weighted"]), ("tokens", 2_000_000))
+
+    def test_a_run_the_model_never_answered_stops_the_series(self):
+        """段 4a（2026-12-22）：401 の本は、終了の値 1・使った量 0。失敗と数えず、次の本へ進まない。"""
+        zero = {k: 0 for k in RN.TOKENS}
+        fin = json.dumps({"type": "result", "is_error": True, "result": "Failed to authenticate. API Error: 401", "usage": zero}) + "\n"
+        for name, kw in (("r0000a009", {}), ("r0000a00a", {"two": True})):
+            with self.subTest(name=name), mock.patch.object(FakeProc, "wait", lambda s: 1):
+                self.batches = [[init(), asst("a"), fin]]
+                code, out = self.run2(name) if kw else self.main("run", name, "--task", self.task, "--manifest", self.manifest,
+                                                                 "--arm", self.arm, "--model", "m", "--kind", "S")
+                self.assertEqual(code, 1)
+                self.assertIn("1 回も答えていない", out)
+                self.assertEqual(self.result(name)["exit"], 1)                    # 記録は残る
+            shutil.rmtree(os.path.join(self.home, "runs"))
+            os.makedirs(os.path.join(self.home, "runs"))
+        with mock.patch.object(FakeProc, "wait", lambda s: 1):                    # 答えた後の失敗は、今までどおり結果として残す
+            self.batches = [[init(), asst("a", i=5)]]
+            self.assertEqual(self.main("run", "r0000a00b", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
+                                       "--model", "m", "--kind", "S")[0], 0)
 
     def test_capped_phase_one_is_an_ordinary_result(self):
         self.batches = [[init()] + [asst(f"m{i}", o=500_000) for i in range(2)]]
