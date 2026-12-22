@@ -78,6 +78,17 @@ class PlanTests(unittest.TestCase):
         self.assertNotIn("V7", out)
         self.assertNotIn("| P |", out)
 
+    def test_skip_leaves_out_only_the_named_pair(self):
+        for bad in ("c9:V", "c1:A", "c1"):
+            self.assertEqual(self.main("make", "--stage", "3", "--out", self.out, "--tasks", "c1,c2", "--skip", bad)[0], 1)
+        self.assertFalse(os.path.exists(self.out))
+        code, out = self.main("make", "--stage", "3", "--out", self.out, "--tasks", "c1,c2", "--skip", "c1:V")
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.out, "stage3.json")) as f:
+            got = collections.Counter((r["arm"], r["task"]) for r in json.load(f)["runs"])
+        self.assertEqual(got, collections.Counter({(a, t): 2 for a in ("P", "V", "V7", "V6") for t in ("c1", "c2")
+                                                   if (a, t) != ("V", "c1")}))
+
 
 if __name__ == "__main__":
     unittest.main()

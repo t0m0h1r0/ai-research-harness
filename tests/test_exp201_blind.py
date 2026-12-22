@@ -101,6 +101,23 @@ class BlindTests(Base):
                 self.assertEqual(self.run_it(n), 0)
                 self.assertEqual(self.scored(n), f"形：形が違う\n\n{t.strip()}\n")
 
+    def test_long_text_outside_the_sections_is_not_dropped(self):
+        """E 7942442103 の 1：節の外が 200 字までは省き、201 字からは全文を渡す（外の指摘を隠さない）。"""
+        self.put([init(), result("あ" * 200 + "\n" + GOOD)])
+        self.run_it("r00000041")
+        self.assertEqual(self.scored("r00000041"), "形：完結\n\n" + GOOD)
+        t = "あ" * 201 + "\n" + GOOD
+        self.put([init(), result(t)])
+        self.run_it("r00000042")
+        self.assertEqual(self.scored("r00000042"), "形：形が違う\n\n" + t)
+
+    def test_cost_usable_only_with_the_final_usage(self):
+        for n, u in (("r00000051", None), ("r00000052", {"input_tokens": 1})):
+            self.put([init(), result(GOOD)], usage=u)
+            self.run_it(n)
+            with open(os.path.join(self.met, n + ".json")) as f:
+                self.assertIs(json.load(f)["cost_usable"], u is not None)
+
     def test_capped_and_failed_shapes(self):
         self.put([init(), say("a", text("途中まで書いた"))], capped="tokens", exit=-15)
         self.run_it("r00000021")

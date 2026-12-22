@@ -6,7 +6,7 @@
 採点に渡す物（E 7930430631 の 5 節・E 7931490406）：<into>/<本の名>.md の 1 つだけ。
   - 1 行目「形：完結｜形が違う｜打ち切り｜失敗」。続けて、最後の答えの `## 判定`・`## 指摘`・`## 根拠` の節だけ（全ての腕の頼みの文が
     同じ 3 つの節を求める）。会話の途中・2 段目の始めの行・道具の呼び出し・手順の文は入れない。
-  - 節がそろわない答えは「形が違う」とし、最後の答えの全文を渡す（採点者が「判定不能」かを決める。黙って捨てない）。
+  - 節がそろわない答えと、節の外の字が 200 を超える答えは「形が違う」とし、最後の答えの全文を渡す（採点者が「判定不能」かを決める。黙って捨てない）。
   - 節の外に在って省いた字の数と、腕を示しうる語の当たりは、G の画面にだけ出す（文は変えない：指摘を書き換えない）。
 数（トークン・秒・道具の呼び出し・応答の数・止まり）は腕を示しうるので <metrics>/<本の名>.json に分け、採点の表が確定した後に渡す。
 既に在る物は上書きしない。終了の値：0 作った／1 止まった。
@@ -27,6 +27,7 @@ FENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})")
 NAME = re.compile(r"r[0-9a-f]{8}")
 ARM_WORDS = ("先に置", "照合", "answer1", "phase2", "段目", "登録簿", "relations", "citecheck", "引用の照らし", "claim/")
 KEEP = ("exit", "capped", "weighted", "usage", "responses", "seconds", "tools_outside", "kind", "model")
+OUTSIDE_MAX = 200                                           # 節の外の字の線（E 7942442103 の 1。結果の前に固定）
 MAX_STREAM = 200 * 1024 * 1024
 
 
@@ -127,8 +128,9 @@ def build(place: str) -> tuple[str, dict[str, Any], list[str]]:
         shape, body = "失敗", answer if isinstance(answer, str) else "\n\n".join(st["after"] or st["texts"][-1:])
     else:
         got, dropped = sections(answer)
-        shape, body = ("完結", got) if got is not None else ("形が違う", answer)
-        if got is not None and dropped:
+        whole = got is not None and dropped <= OUTSIDE_MAX
+        shape, body = ("完結", got) if whole else ("形が違う", answer)
+        if whole and dropped:
             notes.append(f"3 つの節の外を省いた：{dropped} 字")
     hits = {w: body.count(w) for w in ARM_WORDS if w in body}
     if hits:
@@ -136,7 +138,8 @@ def build(place: str) -> tuple[str, dict[str, Any], list[str]]:
     if st["broken"]:
         notes.append(f"読めない行：{st['broken']}")
     metrics = {k: res[k] for k in KEEP}
-    metrics.update({"tool_calls": st["calls"], "broken_lines": st["broken"]})
+    metrics.update({"cost_usable": res["usage"] is not None,         # 偽の本は費用の比べに入れず、数えて報告する（E の 3）
+                    "tool_calls": st["calls"], "broken_lines": st["broken"]})
     return f"形：{shape}\n\n{body.strip()}\n", metrics, notes
 
 
