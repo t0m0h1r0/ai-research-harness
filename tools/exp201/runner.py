@@ -454,7 +454,7 @@ def run(a: argparse.Namespace, x: "Host") -> None:
     if p2 is not None and p2.get("ran"):                      # E 7931162661：段を 1 つに畳む（鍵・ファイルで腕を見分けさせない）
         res.update({"exit": p2["exit"], "capped": p2["capped"], "weighted": res["weighted"] + p2["weighted"],
                     "responses": res["responses"] + p2["responses"], "seconds": round(res["seconds"] + p2["seconds"], 1),
-                    "tools_outside": p2["tools_outside"] if extra == [] else extra})
+                    "tools_outside": p2["tools_outside"]})          # 2 段目は 1 段目の一覧が 6 つだけの時だけ流れる
     with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:   # E に渡す物：腕を示す物を入れない（伏せ）
         json.dump(res, f, ensure_ascii=False, indent=2)        # 鍵は全ての本で同じ（2 段の内訳は下の G の出力だけ）
     shown = {k: res[k] for k in ("name", "exit", "capped", "weighted", "responses", "seconds")}

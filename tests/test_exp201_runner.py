@@ -1083,6 +1083,7 @@ class PhaseTwoTests(World):
         code, out = self.run2()
         self.assertEqual(code, 1)
         self.assertIn("2 段目の始めの道具の一覧が 許した 6 つの外を含む：SendMessage", out)
+        self.assertEqual(self.result()["tools_outside"], ["SendMessage"])     # E に渡す物にも、止めた理由が残る
         self.batches = [[init(), asst("a", i=1)], [asst("b", i=1)]]
         shutil.rmtree(os.path.join(self.home, "runs"))
         os.makedirs(os.path.join(self.home, "runs"))
