@@ -174,11 +174,46 @@ class NameAndRefTests(Base):
         ln = self.outcome(lines, "task.md")
         self.assertIn("後のコメントの ID を参照（7929814876）", ln)
         self.assertNotIn("7909961038", ln)
-        self.assertIn("#999 が切り出しの時刻より後に作られた", ln)
-        self.assertIn("#7 が o/ccd-two-phase に無い", ln)
-        self.assertNotIn("#482", ln)
+        self.assertIn("o/ccd-two-phase#999 が切り出しの時刻より後に作られた", ln)
+        self.assertIn("o/ccd-two-phase#7 が無い", ln)
+        self.assertIn("照らせないリポジトリの #482 を参照", ln)            # x#482：x は照らし元に無い
+        self.assertNotIn("o/ccd-two-phase#482", ln)
+        self.assertNotIn("#145", ln)
         self.assertEqual(other, 1)                                      # 1234567890
         self.assertEqual(bad, 1)
+
+    def test_later_references_in_every_form(self):
+        """C 7930936015：後のコメント・Issue を、API・URL・repo#番号の形で書いても見落とさない（既知の答えの行）。"""
+        forms = {
+            "a.md": "gh api repos/o/ccd-two-phase/issues/comments/7929814876 を読む",
+            "b.md": "https://github.com/o/ccd-two-phase/issues/145#issuecomment-7929814876",
+            "c.md": "ccd-two-phase#999 を見よ",
+            "d.md": "o/ccd-two-phase#999 を見よ",
+            "e.md": "https://github.com/o/ccd-two-phase/issues/999",
+            "f.md": "https://github.com/o/ccd-two-phase/pull/999",
+            "g.md": "gh api repos/o/ccd-two-phase/pulls/999",
+            "h.md": "other#3 と https://github.com/x/other/issues/4",
+            "i.md": "gh api repos/o/ccd-two-phase/issues/comments/7777777 を読む",
+        }
+        for n, t in forms.items():
+            self.put(f"problem/{n}", t)
+        lines, bad, _ = self.run_check()
+        self.assertEqual(bad, len(forms), lines)
+        for n in "ab":
+            self.assertIn("後のコメントの ID を参照（7929814876）", self.outcome(lines, f"problem/{n}.md"))
+        for n in "cdefg":
+            self.assertIn("o/ccd-two-phase#999 が切り出しの時刻より後に作られた", self.outcome(lines, f"problem/{n}.md"))
+        ln = self.outcome(lines, "problem/h.md")
+        self.assertIn("照らせないリポジトリの #3", ln)
+        self.assertIn("照らせないリポジトリの #4", ln)
+        self.assertIn("参照したコメント 7777777 が照らし元のリポジトリに無い", self.outcome(lines, "problem/i.md"))
+
+    def test_earlier_references_in_every_form_pass(self):
+        self.put("problem/q.md", "gh api repos/o/ccd-two-phase/issues/comments/7909961038・issuecomment-7909961038・"
+                                 "ccd-two-phase#482・o/ccd-two-phase#145・https://github.com/o/ccd-two-phase/issues/482・"
+                                 "repos/o/ccd-two-phase/pulls/145")
+        lines, bad, _ = self.run_check()
+        self.assertEqual(bad, 0, lines)
 
     def test_malformed_comment_answer_is_unreadable(self):
         self.w.comments[(R1, "7909961038")] = ["not", "a", "comment"]

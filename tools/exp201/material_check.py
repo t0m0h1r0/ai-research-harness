@@ -11,8 +11,11 @@
      **中身は、切り出しの時刻の版**（後で編集されたコメントは、編集の履歴の editedAt ≤ 切り出しの時刻の最も新しい版）と照らす：
      src/ の物は全文が等しい（行の終わりの空白と末尾の改行は問わない）。ほかの場所（claim/ の抜き出し）は、空でない各行が
      その版に在る。編集の履歴が消されて版が読めない時は、読めない（外れと同じに扱う）。
-  2. 全てのファイルの本文に出る 10 桁以上の数（コメントの ID の形。--repo の各リポジトリで引く）と `#番号`（--repo の最初の
-     リポジトリの物と読む）：作られた時刻が切り出しの時刻より後の物が 0。
+  2. 全てのファイルの本文に出る参照：コメントの ID（裸の 10 桁以上の数と、`/comments/<ID>`・`issuecomment-<ID>` の形。
+     --repo の各リポジトリで引く）と Issue・PR（裸の `#番号`＝--repo の最初のリポジトリ、`repo#番号`・`owner/repo#番号`、
+     URL と API の `/issues|pull|pulls/<番号>`）：作られた時刻が切り出しの時刻より後の物が 0。--repo に無いリポジトリの
+     参照は照らせないので外れ。**Issue・PR は作られた時刻だけを見る**（切り出しの前に作られ、後で本文が編集された物は通る。
+     材料に Issue の本文を入れる時は、名に ID の在る写しでなく、別に確かめる）。
      コメントにも Issue にも当たらない数は「コメントでない数」として数だけ出す（外れにしない）。
   3. --forbid（1 行に 1 語。B の非公開の答えの語）：どのファイルにも無い。NFKC と大文字・小文字を揃えて探す。
      **当たったファイルの名と行の番号だけを出し、語も材料の文も出さない。**
@@ -33,8 +36,11 @@ from typing import Any, Callable
 
 TOP = ("task.md", "def", "problem", "claim", "src")
 NAMED = re.compile(r"(?P<repo>[A-Za-z0-9._-]+)_(?P<num>[0-9]+)_(?P<cid>[0-9]{7,})\.md")
-CID = re.compile(r"(?<![0-9A-Za-z/])([0-9]{10,})(?![0-9A-Za-z])")
-ISSUE = re.compile(r"(?<![0-9A-Za-z&/#])#([0-9]{1,6})(?![0-9])")
+CID = re.compile(r"(?<![0-9A-Za-z/])([0-9]{10,})(?![0-9A-Za-z])")          # 裸の ID
+CID_URL = re.compile(r"(?:/comments/|issuecomment-)([0-9]{7,})(?![0-9])")    # API・URL の形（C 7930936015）
+ISSUE = re.compile(r"(?<![0-9A-Za-z&/#._-])#([0-9]{1,6})(?![0-9])")          # 裸の #番号：最初のリポジトリ
+REPO_ISSUE = re.compile(r"(?<![0-9A-Za-z&/._-])(?:([A-Za-z0-9-]+)/)?([A-Za-z0-9._-]*[A-Za-z0-9])#([0-9]{1,6})(?![0-9])")
+URL_ISSUE = re.compile(r"(?:github\.com/|repos/)([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/(?:issues|pulls?)/([0-9]{1,6})(?![0-9])")
 DEFAULT_REPOS = ("t0m0h1r0/ccd-two-phase", "t0m0h1r0/ai-research-harness")
 MAX_FILE = 2 * 1024 * 1024
 GQL = ("query($id:ID!){node(id:$id){... on IssueComment{createdAt userContentEdits(first:100)"
@@ -159,6 +165,20 @@ def walk(root: str) -> tuple[list[str], list[str]]:
     return files, bad
 
 
+def issue_refs(text: str, repos: tuple[str, ...]) -> list[tuple[str | None, str]]:
+    """本文の Issue・PR の参照（裸の #番号・repo#番号・owner/repo#番号・URL と API の /issues|pull|pulls/番号）を、
+    (照らすリポジトリ, 番号) の組に。--repo に無いリポジトリは None（照らせない）。"""
+    by_name = {r.split("/")[-1]: r for r in repos}
+    found: set[tuple[str | None, str]] = {(repos[0], n) for n in ISSUE.findall(text)}
+    for owner, name, num in REPO_ISSUE.findall(text):
+        full = f"{owner}/{name}" if owner else by_name.get(name)
+        found.add((full if full in repos else None, num))
+    for owner, name, num in URL_ISSUE.findall(text):
+        full = f"{owner}/{name}"
+        found.add((full if full in repos else None, num))
+    return sorted(found, key=lambda t: (t[0] or "", int(t[1])))
+
+
 def check(root: str, cut: dt.datetime, gh: GitHub, forbid: list[str]) -> tuple[list[str], int, int]:
     """(結果の行, 外れと読めないの数, コメントでない数の数)。行には材料の文も答えの語も入れない。"""
     out, bad_n, other = [], 0, 0
@@ -204,18 +224,24 @@ def check(root: str, cut: dt.datetime, gh: GitHub, forbid: list[str]) -> tuple[l
                             miss = [i for i, ln in enumerate(_lines(text), 1) if ln.strip() and ln not in have]
                             if miss:
                                 probs.append("抜き出しの行が切り出しの時刻の版に無い（" + "・".join(map(str, miss[:10])) + " 行）")
-            for cid in sorted(set(CID.findall(text))):
+            url_ids = set(CID_URL.findall(text))
+            for cid in sorted(set(CID.findall(text)) | url_ids):
                 hit = gh.comment(cid)
-                if hit is None:
+                if hit is None and cid in url_ids:
+                    probs.append(f"参照したコメント {cid} が照らし元のリポジトリに無い")
+                elif hit is None:
                     other += 1
                 elif when(hit[1]["created_at"]) > cut:
                     probs.append(f"後のコメントの ID を参照（{cid}）")
-            for num in sorted(set(ISSUE.findall(text)), key=int):
-                d = gh.issue(gh.repos[0], num)
+            for repo, num in issue_refs(text, gh.repos):
+                if repo is None:
+                    probs.append(f"照らせないリポジトリの #{num} を参照（--repo に無い）")
+                    continue
+                d = gh.issue(repo, num)
                 if d is None:
-                    probs.append(f"#{num} が {gh.repos[0]} に無い")
+                    probs.append(f"{repo}#{num} が無い")
                 elif when(d["created_at"]) > cut:
-                    probs.append(f"#{num} が切り出しの時刻より後に作られた")
+                    probs.append(f"{repo}#{num} が切り出しの時刻より後に作られた")
         except Bad as e:
             probs.append(f"読めない：{e}")
         if words:
