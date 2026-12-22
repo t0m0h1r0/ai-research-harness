@@ -192,7 +192,7 @@ class NameAndRefTests(Base):
             "e.md": "https://github.com/o/ccd-two-phase/issues/999",
             "f.md": "https://github.com/o/ccd-two-phase/pull/999",
             "g.md": "gh api repos/o/ccd-two-phase/pulls/999",
-            "h.md": "other#3 と https://github.com/x/other/issues/4",
+            "h.md": "other#3 と https://github.com/x/other/issues/4 と x/other#5",
             "i.md": "gh api repos/o/ccd-two-phase/issues/comments/7777777 を読む",
         }
         for n, t in forms.items():
@@ -206,6 +206,7 @@ class NameAndRefTests(Base):
         ln = self.outcome(lines, "problem/h.md")
         self.assertIn("照らせないリポジトリの #3", ln)
         self.assertIn("照らせないリポジトリの #4", ln)
+        self.assertIn("照らせないリポジトリの #5", ln)
         self.assertIn("参照したコメント 7777777 が照らし元のリポジトリに無い", self.outcome(lines, "problem/i.md"))
 
     def test_earlier_references_in_every_form_pass(self):
