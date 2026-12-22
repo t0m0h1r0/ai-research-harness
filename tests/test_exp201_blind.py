@@ -105,7 +105,7 @@ class BlindTests(Base):
         self.put([init(), say("a", text("途中まで書いた"))], capped="tokens", exit=-15)
         self.run_it("r00000021")
         self.assertEqual(self.scored("r00000021"), "形：打ち切り\n\n途中まで書いた\n")
-        self.put([init(), result("1 段の答え"), init(), say("b", text("2 回目の途中"))], capped="time", exit=-15)
+        self.put([init(), say("a", text("1 段の答え")), result("1 段の答え"), init(), say("b", text("2 回目の途中"))], capped="time", exit=-15)
         self.run_it("r00000022")
         self.assertEqual(self.scored("r00000022"), "形：打ち切り\n\n2 回目の途中\n")
         self.put([init(), result(GOOD, is_error=True)])
@@ -123,6 +123,9 @@ class BlindTests(Base):
         got, dropped = BL.sections(t)
         self.assertEqual(got, "## 判定\nOK\n\n## 指摘\ny\n### 小見出し\nz\n\n## 根拠\n```\n## 判定\nコードの中\n```\n~~~~\n~~~\n# x\n~~~~\n後\n")
         self.assertEqual(dropped, 0)
+        t = "# 判定\n" + GOOD.replace("原文の 2 節", "~~~~\n````\n## 指摘\n中\n~~~~")      # 1 段の見出しは節でない・別の記号では閉じない
+        got, _ = BL.sections(t)
+        self.assertEqual(got, t.split("\n", 1)[1])
 
     def test_arm_words_and_broken_lines_are_shown_to_g_only(self):
         t = GOOD.replace("原文の 2 節", "登録簿の値と照合した")
@@ -153,7 +156,10 @@ class BlindTests(Base):
             json.dump(r, f)
         self.assertEqual(self.run_it("r00000031"), 1)
         self.assertIn("前の版の本", self.out)
-        os.rename(rp, rp + ".x")
+        r["usage"] = None
+        with open(rp + ".x", "w") as f:
+            json.dump(r, f)
+        os.remove(rp)
         os.symlink(rp + ".x", rp)
         self.assertEqual(self.run_it("r00000031"), 1)
         sp = os.path.join(self.place, "out", "stream.jsonl")
