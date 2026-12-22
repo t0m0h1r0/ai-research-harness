@@ -1155,6 +1155,21 @@ class PhaseTwoTests(World):
                 self.assertEqual(self.result(name)["exit"], 1)                    # 記録は残る
             shutil.rmtree(os.path.join(self.home, "runs"))
             os.makedirs(os.path.join(self.home, "runs"))
+        rcs = iter((0, 1))                                                        # #289 の C：1 段目は答え、2 段目だけが 401（V の腕だけに起こる形）
+        with mock.patch.object(FakeProc, "wait", lambda s: next(rcs)):
+            self.batches = [[init(), asst("a", i=5)], [init(), asst("b"), fin]]
+            code, out = self.run2("r0000a00c")
+        self.assertEqual(code, 1)
+        self.assertIn("2 段目でモデルが 1 回も答えていない", out)
+        self.assertTrue(self.shown2()["ran"])
+        shutil.rmtree(os.path.join(self.home, "runs"))
+        os.makedirs(os.path.join(self.home, "runs"))
+        rcs = iter((0, 1))                                                        # 2 段目が答えた後の失敗は、普通の結果
+        with mock.patch.object(FakeProc, "wait", lambda s: next(rcs)):
+            self.batches = [[init(), asst("a", i=5)], [init(), asst("b", i=5)]]
+            self.assertEqual(self.run2("r0000a00d")[0], 0)
+        shutil.rmtree(os.path.join(self.home, "runs"))
+        os.makedirs(os.path.join(self.home, "runs"))
         with mock.patch.object(FakeProc, "wait", lambda s: 1):                    # 答えた後の失敗は、今までどおり結果として残す
             self.batches = [[init(), asst("a", i=5)]]
             self.assertEqual(self.main("run", "r0000a00b", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
