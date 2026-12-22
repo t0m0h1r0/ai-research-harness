@@ -122,6 +122,37 @@ class HookTests(_HookBase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("承認された場所の外", p.stderr)
 
+    def test_formal_branch_has_its_own_places(self):
+        """研究 #684：g/formal/ の枝だけに formal/。ほかの枝・ほかの場所は、足した後も止まる。"""
+        ok = ("formal/lean-toolchain", "formal/CrestFormal/Deep/T.lean", "formal/ci/formal.yml")
+        for i, path in enumerate(ok):
+            with self.subTest(path=path):
+                self.branch_with(f"g/formal/ok{i}", path)
+                p = self.push(f"refs/heads/g/formal/ok{i}:refs/heads/g/formal/ok{i}")
+                self.assertEqual(p.returncode, 0, p.stderr)
+        refused = [("g/formal/no", x) for x in ("docs/operations.md", ".github/workflows/tests.yml", ".github/workflows/formal.yml",
+                                                ".github/formal/x", "basilisk_cupy/x.py", "tools/ops/x.py", "formal.py",
+                                                "formalx/a", "design/formal/a", "docs/notes/172_external_survey_part4.md",
+                                                "tests/test_ops_x.py", ".gitignore", "pyproject.toml")]
+        refused += [(b, x) for b in ("g/formal", "g/formalx/a", "g/x/formal/a", "g/ops/work") for x in ("formal/a", "formal/ci/formal.yml")]
+        for branch, path in refused:
+            with self.subTest(branch=branch, path=path):
+                git("switch", "-q", "--detach", "origin/main", cwd=self.c)
+                for b in git("for-each-ref", "--format=%(refname:short)", "refs/heads/g", cwd=self.c).stdout.split():
+                    git("branch", "-D", b, cwd=self.c)
+                self.branch_with(branch, path)
+                p = self.push(f"refs/heads/{branch}:refs/heads/{branch}")
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("承認された場所の外", p.stderr)
+
+    def test_formal_branch_cannot_reach_main_or_be_deleted(self):
+        self.branch_with("g/formal/a", "formal/a")
+        self.assertIn("g/ 以外の枝", self.push("refs/heads/g/formal/a:refs/heads/main").stderr)
+        self.assertEqual(self.push("refs/heads/g/formal/a:refs/heads/g/formal/a").returncode, 0)
+        self.assertIn("枝を消さない", self.push(":refs/heads/g/formal/a").stderr)
+        self.branch_with("g/formal/a", "formal/b")
+        self.assertIn("巻き戻し", self.push("+refs/heads/g/formal/a:refs/heads/g/formal/a").stderr)
+
     def test_missing_leak_hook_stops(self):
         self.branch_with("g/l", "docs/notes/172_external_survey_part4.md")
         self.install_hook(os.path.join(self.tmp, "nowhere"))
@@ -186,6 +217,42 @@ class HookGuardTests(_HookBase):
         self.assertNotEqual(p.returncode, 0, "通ってしまった")
         self.assertIn(why, p.stderr)
         self.assertEqual(git("ls-remote", "--heads", self.bare, branch, cwd=self.tmp).stdout, "")
+
+    def test_names_are_not_expanded_against_the_working_tree(self):
+        """#288 E 7954097074：名の * ? [ を作業の場所に対して展開しない。許す物の在る別の枝を取り出した状態から push する。"""
+        cases = [("g/formal/p", x) for x in ("form?l/a", "[f]ormal/a", "f*/a", "*", ".github/workflows/form?l.yml")]
+        cases += [("g/ops/work", ".github/workflows/verdic?.yml"), ("g/s", "docs/notes/17?_external_surve?.md")]
+        for branch, path in cases:
+            with self.subTest(branch=branch, path=path):
+                git("switch", "-q", "--detach", "origin/main", cwd=self.c)
+                git("branch", "-D", branch, cwd=self.c, check=False)
+                git("switch", "-q", "-C", branch, "origin/main", cwd=self.c)
+                self.write(path)
+                self.commit("odd name")
+                git("switch", "-q", "-C", "elsewhere", "origin/main", cwd=self.c)
+                for x in ("formal/a", "f/a", ".github/workflows/formal.yml", ".github/workflows/verdict.yml",
+                          "docs/notes/172_external_survey.md"):
+                    self.write(x)
+                self.commit("allowed names in the working tree")
+                self.refused(branch, path)
+
+    def test_space_in_an_allowed_name_is_one_name(self):
+        git("switch", "-q", "-C", "g/formal/s", "origin/main", cwd=self.c)
+        self.write("formal/a b")
+        self.commit("space")
+        p = self.push("refs/heads/g/formal/s:refs/heads/g/formal/s")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.write("design/a formal/b")
+        self.commit("space outside")
+        self.assertIn("design/a formal/b", self.push("refs/heads/g/formal/s:refs/heads/g/formal/s").stderr)
+
+    def test_two_refs_in_one_push_are_both_checked(self):
+        """名の区切りを替えた後も、次の行（2 つ目の枝）を正しく読む。"""
+        self.branch_with("g/formal/one", "formal/a")
+        self.branch_with("g/formal/two", "design/b")
+        p = self.push("refs/heads/g/formal/one:refs/heads/g/formal/one", "refs/heads/g/formal/two:refs/heads/g/formal/two")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("design/b、refs/heads/g/formal/two", p.stderr)
 
     def test_add_then_delete_is_seen_per_commit(self):
         """禁止のファイルを足して、次の commit で消す：差し引きの差分は空。commit ごとの一覧だけが見る。"""
