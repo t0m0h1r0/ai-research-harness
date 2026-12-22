@@ -32,9 +32,13 @@ printf '%s\n' "$input" | while read -r lref lsha rref rsha; do
   n=$(git diff --no-renames --name-only "$base" "$lsha") || { echo "pre-push(G): 差分を読めない" >&2; exit 1; }
   files="$c
 $n"
+  # 名は 1 行に 1 つ。* ? [ を作業の場所の物に展開しない（set -f）、空白で切らない（#288 E 7954097074）
+  set -f; IFS='
+'
   for f in $files; do
     ok_path "$f" "$rref" || { echo "pre-push(G): この枝で承認された場所の外の変更（$f、$rref）" >&2; exit 1; }
   done
+  unset IFS; set +f
 done || exit 1
 # 漏えいの検査（門）は、共有の写しの決まった場所の物だけを呼ぶ。環境の変数で替えられる入口は持たない（#266 E 7739042945 の ③）
 LEAK=/opt/arh-tool/arh/hooks/pre-push

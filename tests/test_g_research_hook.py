@@ -218,6 +218,42 @@ class HookGuardTests(_HookBase):
         self.assertIn(why, p.stderr)
         self.assertEqual(git("ls-remote", "--heads", self.bare, branch, cwd=self.tmp).stdout, "")
 
+    def test_names_are_not_expanded_against_the_working_tree(self):
+        """#288 E 7954097074：名の * ? [ を作業の場所に対して展開しない。許す物の在る別の枝を取り出した状態から push する。"""
+        cases = [("g/formal/p", x) for x in ("form?l/a", "[f]ormal/a", "f*/a", "*", ".github/workflows/form?l.yml")]
+        cases += [("g/ops/work", ".github/workflows/verdic?.yml"), ("g/s", "docs/notes/17?_external_surve?.md")]
+        for branch, path in cases:
+            with self.subTest(branch=branch, path=path):
+                git("switch", "-q", "--detach", "origin/main", cwd=self.c)
+                git("branch", "-D", branch, cwd=self.c, check=False)
+                git("switch", "-q", "-C", branch, "origin/main", cwd=self.c)
+                self.write(path)
+                self.commit("odd name")
+                git("switch", "-q", "-C", "elsewhere", "origin/main", cwd=self.c)
+                for x in ("formal/a", "f/a", ".github/workflows/formal.yml", ".github/workflows/verdict.yml",
+                          "docs/notes/172_external_survey.md"):
+                    self.write(x)
+                self.commit("allowed names in the working tree")
+                self.refused(branch, path)
+
+    def test_space_in_an_allowed_name_is_one_name(self):
+        git("switch", "-q", "-C", "g/formal/s", "origin/main", cwd=self.c)
+        self.write("formal/a b")
+        self.commit("space")
+        p = self.push("refs/heads/g/formal/s:refs/heads/g/formal/s")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.write("design/a formal/b")
+        self.commit("space outside")
+        self.assertIn("design/a formal/b", self.push("refs/heads/g/formal/s:refs/heads/g/formal/s").stderr)
+
+    def test_two_refs_in_one_push_are_both_checked(self):
+        """名の区切りを替えた後も、次の行（2 つ目の枝）を正しく読む。"""
+        self.branch_with("g/formal/one", "formal/a")
+        self.branch_with("g/formal/two", "design/b")
+        p = self.push("refs/heads/g/formal/one:refs/heads/g/formal/one", "refs/heads/g/formal/two:refs/heads/g/formal/two")
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn("design/b、refs/heads/g/formal/two", p.stderr)
+
     def test_add_then_delete_is_seen_per_commit(self):
         """禁止のファイルを足して、次の commit で消す：差し引きの差分は空。commit ごとの一覧だけが見る。"""
         git("switch", "-q", "-C", "g/a", "origin/main", cwd=self.c)
