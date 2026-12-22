@@ -75,6 +75,12 @@ class EvaluateTests(unittest.TestCase):
         with self.assertRaisesRegex(REL.Bad, "0 で割る"):
             REL.evaluate("1 / (Nc - Nc)", {"Nc": Fraction(2)})
 
+    def test_non_finite_literals_are_registry_errors(self):
+        """E 7931159844 の 1：1e999 は例外で落ちず、登録の誤りになる。"""
+        for e in ("1e999", "-1e999", "1e999 - 1e999"):
+            with self.subTest(e=e), self.assertRaisesRegex(REL.Bad, "有限でない"):
+                REL.evaluate(e, {})
+
     def test_size_limit(self):
         with self.assertRaisesRegex(REL.Bad, "大きすぎる"):
             REL.evaluate("((10**64)**64)**64", {})
@@ -97,6 +103,7 @@ class LintTests(Tmp):
             "quote は空でない": GOOD.replace('quote = "期待される階数（31）"', 'quote = " "', 1),
             "許さない形": GOOD.replace('value = "2*Nc - 1"', 'value = "abs(Nc)"', 1),
             "value は式の文": GOOD.replace('value = "2*Nc - 1"', "value = 31", 1),
+            "有限でない": GOOD.replace('value = "2*Nc - 1"', 'value = "Nc * 1e999"', 1),
         }
         for want, text in cases.items():
             with self.subTest(want=want):
@@ -140,12 +147,20 @@ class ValueCheckTests(Tmp):
         self.assertFalse(self.chk("ex.half", "x", tol=1e-9, allow_unconfirmed=True))
         self.assertFalse(self.chk("ex.half", float("inf"), tol=1e-9, allow_unconfirmed=True))
         self.assertFalse(self.chk("ex.half", 0.5, tol=-1.0, allow_unconfirmed=True))
-        self.assertIn("tol は 0 以上", self.lines[-1])
+        self.assertIn("tol は 0 か、有限の正の数", self.lines[-1])
+        for t in (float("inf"), float("nan")):
+            self.assertFalse(self.chk("ex.half", 12345.0, tol=t, allow_unconfirmed=True))
+            self.assertIn("有限の正の数", self.lines[-1])
 
     def test_unconfirmed_needs_explicit_flag(self):
         self.assertFalse(self.chk("ex.half", Fraction(1, 2)))
         self.assertIn("確定でない", self.lines[-1])
         self.assertTrue(self.chk("ex.half", Fraction(1, 2), allow_unconfirmed=True))
+
+    def test_non_finite_registry_value_is_false_not_exception(self):
+        bad = self.write(GOOD.replace('value = "2*Nc - 1"', 'value = "Nc * 1e999"', 1), "inf.toml")
+        self.assertFalse(REL.check("ex.rank", 31, Nc=16, file=bad, out=self.lines.append))
+        self.assertIn("有限でない", self.lines[-1])
 
     def test_argument_and_registry_errors_are_false_not_exceptions(self):
         self.assertFalse(self.chk("ex.rank", 31))

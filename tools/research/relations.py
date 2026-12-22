@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import ast
 import json
+import math
 import os
 import re
 import subprocess
@@ -90,6 +91,8 @@ def evaluate(expr: str, env: dict[str, Fraction]) -> Fraction:
         if isinstance(n, ast.Expression):
             return ev(n.body)
         if isinstance(n, ast.Constant) and type(n.value) in (int, float) and not isinstance(n.value, bool):
+            if isinstance(n.value, float) and not math.isfinite(n.value):
+                raise Bad(f"有限でない数（{n.value}）")            # 1e999 など（E 7931159844 の 1）
             return Fraction(str(n.value)) if isinstance(n.value, float) else Fraction(n.value)
         if isinstance(n, ast.Name):
             if n.id not in env:
@@ -252,8 +255,8 @@ def check(rid: str, measured: Any, *, tol: float = 0.0, file: str | None = None,
             return False
         ok = m == v
     else:
-        if not tol > 0:
-            out(f"[関係] {rid}：外れ：tol は 0 以上")
+        if not (tol > 0 and math.isfinite(tol)):
+            out(f"[関係] {rid}：外れ：tol は 0 か、有限の正の数")         # inf で何でも合にしない（E 7931159844 の 2）
             return False
         try:
             mf = float(measured)
