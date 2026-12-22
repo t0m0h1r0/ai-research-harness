@@ -471,7 +471,6 @@ def run(a: argparse.Namespace, x: "Host") -> None:
     if names2 is not None and res["capped"] is None and res["weighted"] >= CAPS[a.kind][1]:
         res["capped"] = "tokens"                              # 流れの間は見えなかった出力を足すと、1 段目で上限を超えていた
     p2 = phase2(a, x, res, names2, work, h, uid, tmpdir, out) if names2 is not None else None
-    one = {k: res[k] for k in ("exit", "capped", "weighted")}  # 1 段目だけの値（下で合計に畳む前の物）
     if p2 is not None and p2.get("ran"):                      # E 7931162661：段を 1 つに畳む（鍵・ファイルで腕を見分けさせない）
         res.update({"exit": p2["exit"], "capped": p2["capped"], "weighted": res["weighted"] + p2["weighted"],
                     "responses": res["responses"] + p2["responses"], "seconds": round(res["seconds"] + p2["seconds"], 1),
@@ -489,8 +488,8 @@ def run(a: argparse.Namespace, x: "Host") -> None:
         if e is None or e:
             raise Stop(f"{label}始めの道具の一覧が " + ("無い" if e is None else "許した 6 つの外を含む：" + "・".join(e))
                        + "（この本の結果は使わない。次の本を流さない）")
-    for label, r in (("", one), ("2 段目で", p2 if p2 is not None and p2.get("ran") else None)):      # 段ごとに見る（合計に畳むと、2 段目の外れが隠れる）
-        if r is not None and r["exit"] != 0 and r["capped"] is None and r["weighted"] == 0:      # 例：401。答えていない本を「失敗」と数えない
+    for label, r in (("", res), ("2 段目で", p2 if p2 is not None and p2.get("ran") else None)):      # 段ごとに見る（合計に畳むと、2 段目の外れが隠れる）
+        if r is not None and r["capped"] is None and r["weighted"] == 0:      # 例：401。答えていない本を「失敗」と数えない
             raise Stop(f"{label}モデルが 1 回も答えていない（使った量 0）：ログインか通信の外れ。この本は数えず、次の本を流さない")
     if p2 is not None and not p2.get("ran") and p2["why"] not in (WHY_CAPPED, WHY_EXIT):
         raise Stop(f"2 段目を流さなかった：{p2['why']}（この本の結果は使わない。次の本を流さない）")

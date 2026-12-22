@@ -1155,6 +1155,15 @@ class PhaseTwoTests(World):
                 self.assertEqual(self.result(name)["exit"], 1)                    # 記録は残る
             shutil.rmtree(os.path.join(self.home, "runs"))
             os.makedirs(os.path.join(self.home, "runs"))
+        self.batches = [[init()]]                                                 # 答える前に時間の上限で止まった本は、打ち切りの結果として残す
+        with mock.patch.object(RN, "supervise", lambda *a, **k: {"exit": -15, "capped": "time", "weighted": 0, "responses": 0,
+                                                                  "seconds": 1860.0, "usage": None}), \
+                mock.patch.object(RN, "tools_outside", lambda p: []):
+            self.assertEqual(self.main("run", "r0000a00e", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
+                                       "--model", "m", "--kind", "S")[0], 0)
+        self.assertEqual(self.result("r0000a00e")["capped"], "time")
+        shutil.rmtree(os.path.join(self.home, "runs"))
+        os.makedirs(os.path.join(self.home, "runs"))
         rcs = iter((0, 1))                                                        # #289 の C：1 段目は答え、2 段目だけが 401（V の腕だけに起こる形）
         with mock.patch.object(FakeProc, "wait", lambda s: next(rcs)):
             self.batches = [[init(), asst("a", i=5)], [init(), asst("b"), fin]]
