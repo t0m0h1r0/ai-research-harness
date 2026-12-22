@@ -22,7 +22,9 @@ import secrets
 import sys
 
 STAGES = {1: {"arms": ("A", "B"), "tasks": ("S1", "S2", "L1"), "reps": 2},
-          2: {"arms": ("B", "C"), "tasks": None, "reps": 2}}     # 第 2 段の課題は B が第 1 段の後に出す
+          2: {"arms": ("B", "C"), "tasks": None, "reps": 2},     # 第 2 段の課題は B が第 1 段の後に出す
+          # 第 3 段（#65 の施策の比べ。E 7930430631・G 7930464654）：P 今の運用／V (8)／V7 (8)+(7)／V6 (8)+(6)
+          3: {"arms": ("P", "V", "V7", "V6"), "tasks": None, "reps": 2}}
 
 
 class Stop(Exception):
@@ -60,7 +62,7 @@ def main(argv: list[str] | None = None, out=sys.stdout, seed_source=lambda: secr
         s.add_argument("--stage", type=int, choices=sorted(STAGES), required=True)
         s.add_argument("--out", required=True)
         if c == "make":
-            s.add_argument("--tasks", help="第 2 段の課題（B が出した名を , で）")
+            s.add_argument("--tasks", help="第 2 段・第 3 段の課題（B が出した名を , で）")
     a = ap.parse_args(argv)
     path = os.path.join(a.out, f"stage{a.stage}.json")
     try:
