@@ -16,7 +16,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 DOC = os.path.join(ROOT, "docs", "shared-tool-v077-user-text.md")
 OLD = "e571b54275e515f830913d65d1b875c39848f728"                     # v0.7.4
-NEW = "2916d823ad92e815a05831581c13fa6a86835ee6"                     # v0.7.7（タグの commit の候補）
+NEW = "2916d823ad92e815a05831581c13fa6a86835ee6"                     # v0.7.7（タグの commit）
 AE = '"$A/tools/ops/arh_env.py"'
 
 
