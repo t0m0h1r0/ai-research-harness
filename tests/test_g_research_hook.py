@@ -122,6 +122,37 @@ class HookTests(_HookBase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("承認された場所の外", p.stderr)
 
+    def test_formal_branch_has_its_own_places(self):
+        """研究 #684：g/formal/ の枝だけに formal/ と formal.yml。ほかの枝・ほかの場所は、足した後も止まる。"""
+        ok = ("formal/lean-toolchain", "formal/CrestFormal/Deep/T.lean", ".github/workflows/formal.yml")
+        for i, path in enumerate(ok):
+            with self.subTest(path=path):
+                self.branch_with(f"g/formal/ok{i}", path)
+                p = self.push(f"refs/heads/g/formal/ok{i}:refs/heads/g/formal/ok{i}")
+                self.assertEqual(p.returncode, 0, p.stderr)
+        refused = [("g/formal/no", x) for x in ("docs/operations.md", ".github/workflows/tests.yml", ".github/workflows/formal.yml.bak",
+                                                ".github/workflows/x/formal.yml", "basilisk_cupy/x.py", "tools/ops/x.py", "formal.py",
+                                                "formalx/a", "design/formal/a", "docs/notes/172_external_survey_part4.md",
+                                                "tests/test_ops_x.py", ".gitignore", "pyproject.toml")]
+        refused += [(b, x) for b in ("g/formal", "g/formalx/a", "g/x/formal/a", "g/ops/work") for x in ("formal/a", ".github/workflows/formal.yml")]
+        for branch, path in refused:
+            with self.subTest(branch=branch, path=path):
+                git("switch", "-q", "--detach", "origin/main", cwd=self.c)
+                for b in git("for-each-ref", "--format=%(refname:short)", "refs/heads/g", cwd=self.c).stdout.split():
+                    git("branch", "-D", b, cwd=self.c)
+                self.branch_with(branch, path)
+                p = self.push(f"refs/heads/{branch}:refs/heads/{branch}")
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("承認された場所の外", p.stderr)
+
+    def test_formal_branch_cannot_reach_main_or_be_deleted(self):
+        self.branch_with("g/formal/a", "formal/a")
+        self.assertIn("g/ 以外の枝", self.push("refs/heads/g/formal/a:refs/heads/main").stderr)
+        self.assertEqual(self.push("refs/heads/g/formal/a:refs/heads/g/formal/a").returncode, 0)
+        self.assertIn("枝を消さない", self.push(":refs/heads/g/formal/a").stderr)
+        self.branch_with("g/formal/a", "formal/b")
+        self.assertIn("巻き戻し", self.push("+refs/heads/g/formal/a:refs/heads/g/formal/a").stderr)
+
     def test_missing_leak_hook_stops(self):
         self.branch_with("g/l", "docs/notes/172_external_survey_part4.md")
         self.install_hook(os.path.join(self.tmp, "nowhere"))
