@@ -838,5 +838,288 @@ class RunnerTests(World):
             self.assertEqual(f.read(), "ログインが切れた\n")
 
 
+class PhaseTwoTests(World):
+    """#201 の 2 段（G 7930464654 の 3・4 節、腕 (8)）：1 段目の後に claim を足し、同じ会話を続ける。"""
+
+    def setUp(self):
+        super().setUp()
+        self.p2 = os.path.join(self.root, "S1p2")
+        os.makedirs(os.path.join(self.p2, "claim"))
+        for n, b in (("phase2.md", "提案者の結論を読み、照合せよ\n"), ("claim/c.md", "結論\n")):
+            with open(os.path.join(self.p2, n), "w") as f:
+                f.write(b)
+        self.manifest2 = os.path.join(self.root, "manifest2.txt")
+        self.write_manifest2()
+        self.batches, self.seen_at_popen = [], []
+        w = self
+
+        def popen(argv, cwd, env, user, stderr):
+            w.calls.append(("popen", argv, cwd, env, user))
+            w.seen_at_popen.append(sorted(os.listdir(cwd)) + sorted(os.listdir(os.path.join(cwd, "claim")))
+                                   if os.path.isdir(os.path.join(cwd, "claim")) else sorted(os.listdir(cwd)))
+            batch = w.batches.pop(0)
+            if callable(batch):
+                batch = batch(cwd)
+            w.ran = FakeProc(batch)
+            w.stdins.append(w.ran.stdin)
+            return w.ran
+        self.stdins = []
+        self.x.popen = popen
+
+    def write_manifest2(self, names=("phase2.md", "claim/c.md")):
+        with open(self.manifest2, "w") as f:
+            for n in names:
+                with open(os.path.join(self.p2, n), "rb") as g:
+                    f.write(f"{hashlib.sha256(g.read()).hexdigest()}  S1p2/{n}\n")
+
+    def run2(self, name="r0000a001", *extra):
+        self.last = self.main("run", name, "--task", self.task, "--manifest", self.manifest, "--arm", self.arm, "--model", "m",
+                         "--kind", "S", "--phase2", self.p2, "--manifest2", self.manifest2, *extra)
+        return self.last
+
+    def shown2(self):
+        """G だけが読む標準の出力の 2 段目の内訳。"""
+        return first_json(self.last[1])["phase2"]
+
+    def result(self, name="r0000a001"):
+        with open(os.path.join(self.base, "out", name, "result.json")) as f:
+            return json.load(f)
+
+    def test_claim_arrives_only_after_phase_one_and_the_conversation_continues(self):
+        self.batches = [[init(), asst("a", i=100, o=10)], [init(), asst("b", i=200, o=20)]]
+        code, out = self.run2()
+        self.assertEqual(code, 0, out)
+        pops = [c for c in self.calls if c[0] == "popen"]
+        self.assertEqual(len(pops), 2)
+        self.assertNotIn("--continue", pops[0][1])
+        self.assertEqual(pops[1][1], RN.claude_argv("m") + ["--continue"])
+        self.assertEqual(pops[0][2], pops[1][2])                               # 同じ作業の場所
+        self.assertEqual(self.seen_at_popen[0], ["note.md", "task.md"])        # 1 段目には claim も phase2.md も無い
+        self.assertEqual(self.seen_at_popen[1], ["claim", "note.md", "phase2.md", "task.md", "c.md"])
+        self.assertEqual(self.stdins[1].kept, "提案者の結論を読み、照合せよ\n")
+        r = self.result()
+        self.assertEqual((r["weighted"], r["responses"], self.shown2()["weighted"]), (450, 2, 300))
+        self.assertEqual((self.shown2()["ran"], self.shown2()["capped"], self.shown2()["tools_outside"]), (True, None, []))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.base, "out", "r0000a001"))),
+                         ["result.json", "stderr.log", "stream.jsonl"])
+        with open(os.path.join(self.base, "out", "r0000a001", "stream.jsonl")) as f:
+            self.assertEqual(f.read().count('"subtype": "init"'), 2)        # 2 段の出力を 1 つのファイルに
+
+    def test_caps_count_both_phases(self):
+        self.batches = [[init(), asst("a", o=300_000)], [init(), asst("b", o=200_000), asst("c", o=1)]]
+        code, out = self.run2()
+        r = self.result()
+        self.assertEqual((self.shown2()["capped"], self.shown2()["responses"]), ("tokens", 1))   # 1 段目だけなら 1,500,000
+        self.assertEqual((r["capped"], r["weighted"]), ("tokens", 2_500_000))
+        self.clock = 0.0
+
+    def test_time_cap_counts_both_phases(self):
+        w = self
+
+        def slow(cwd):
+            def g():
+                w.clock += 20 * 60
+                yield init()
+                yield asst("a", i=1)
+            return g()
+        self.batches = [slow, slow]
+        code, out = self.run2()
+        self.assertEqual((self.shown2()["capped"], self.result()["capped"]), ("time", "time"))
+
+    def test_phase_two_does_not_run_after_a_stopped_or_bad_phase_one(self):
+        cases = {
+            "1 段目が上限で止まった": [[init()] + [asst(f"m{i}", o=500_000) for i in range(2)]],
+            "1 段目の始めの道具の一覧が無いか 6 つの外を含む": [[asst("a", i=1)]],
+        }
+        for i, (why, batches) in enumerate(cases.items()):
+            with self.subTest(why=why):
+                shutil.rmtree(os.path.join(self.home, "runs"))
+                os.makedirs(os.path.join(self.home, "runs"))
+                self.batches = list(batches)
+                self.calls.clear()
+                name = f"r0000b00{i}"
+                self.run2(name)
+                self.assertEqual(self.shown2(), {"ran": False, "why": why})
+                self.assertEqual(len([c for c in self.calls if c[0] == "popen"]), 1)
+
+    def test_nonzero_exit_of_phase_one_skips_phase_two(self):
+        self.batches = [[init(), asst("a", i=1)]]
+        real = FakeProc.wait
+
+        def bad_wait(self_):
+            self_.rc = 3
+            return 3
+        with mock.patch.object(FakeProc, "wait", bad_wait):
+            self.run2()
+        self.assertEqual(self.shown2(), {"ran": False, "why": "1 段目の終了の値が 0 でない"})
+        self.assertIs(FakeProc.wait, real)
+
+    def test_name_made_by_phase_one_is_not_overwritten(self):
+        def makes_claim(cwd):
+            os.makedirs(os.path.join(cwd, "claim"))
+            with open(os.path.join(cwd, "claim", "c.md"), "w") as f:
+                f.write("1 段目の物\n")
+            return [init(), asst("a", i=1)]
+        self.batches = [makes_claim]
+        self.run2()
+        self.assertEqual(self.shown2(), {"ran": False, "why": "作業の場所に同じ名が在る（claim/c.md：1 段目が作った）"})
+        with open(os.path.join(self.home, "runs", "r0000a001", "work", "claim", "c.md")) as f:
+            self.assertEqual(f.read(), "1 段目の物\n")
+
+    def test_links_made_by_phase_one_are_not_followed(self):
+        """C 7930936286：1 段目（信用しない側）が作ったリンクを通って、作業の場所の外へ書かない。"""
+        target = os.path.join(self.root, "target")
+        os.makedirs(target)
+
+        def mid_link(cwd):
+            os.symlink(target, os.path.join(cwd, "claim"))
+            return [init(), asst("a", i=1)]
+
+        def last_link(cwd):
+            os.makedirs(os.path.join(cwd, "claim"))
+            os.symlink(os.path.join(target, "c.md"), os.path.join(cwd, "claim", "c.md"))
+            return [init(), asst("a", i=1)]
+
+        def work_link(cwd):
+            os.rename(cwd, cwd + ".old")
+            os.symlink(target, cwd)
+            return [init(), asst("a", i=1)]
+
+        def place_link(cwd):
+            place = os.path.dirname(cwd)
+            os.rename(place, place + ".old")
+            os.symlink(target, place)
+            return [init(), asst("a", i=1)]
+        def work_gone(cwd):
+            os.rename(cwd, cwd + ".old")
+            return [init(), asst("a", i=1)]
+        cases = [(mid_link, "作業の場所にリンクか場所でない物が在る（runs/{n}/work/claim）"),
+                 (work_gone, "作業の場所が無い（runs/{n}/work）"),
+                 (last_link, "作業の場所に同じ名が在る（claim/c.md：1 段目が作った）"),
+                 (work_link, "作業の場所にリンクか場所でない物が在る（runs/{n}/work）"),
+                 (place_link, "作業の場所にリンクか場所でない物が在る（runs/{n}）")]
+        for i, (make, why) in enumerate(cases):
+            with self.subTest(why=why):
+                name = f"r0000e00{i}"
+                self.batches = [make]
+                self.calls.clear()
+                code, out = self.run2(name)
+                self.assertEqual(self.shown2(), {"ran": False, "why": why.format(n=name)})
+                self.assertEqual(code, 1)
+                self.assertIn("2 段目を流さなかった", out)
+                self.assertEqual(os.listdir(target), [])                        # 外に何も書いていない
+                self.assertEqual(len([c for c in self.calls if c[0] == "popen"]), 1)
+                shutil.rmtree(os.path.join(self.home, "runs"))
+                os.makedirs(os.path.join(self.home, "runs"))
+
+    def test_leftover_trial_process_blocks_phase_two(self):
+        w = self
+
+        def leaves(cwd):
+            w.see_proc(888, UID)
+            return [init(), asst("a", i=1)]
+        self.batches = [leaves]
+        self.run2()
+        self.assertEqual(self.shown2(), {"ran": False, "why": "1 段目の後に試す側の処理が残る（番号 888）"})
+
+    def test_put_nofollow_refuses_links_even_after_the_check(self):
+        work = os.path.join(self.root, "w")
+        target = os.path.join(self.root, "t")
+        os.makedirs(work)
+        os.makedirs(target)
+        src = os.path.join(self.p2, "claim", "c.md")
+        os.symlink(target, os.path.join(work, "claim"))                          # 確かめの後に差し込まれたリンク
+        with self.assertRaises(OSError):
+            RN.put_nofollow(src, work, "claim/c.md", UID)
+        os.remove(os.path.join(work, "claim"))
+        os.makedirs(os.path.join(work, "claim"))
+        os.symlink(os.path.join(target, "c.md"), os.path.join(work, "claim", "c.md"))
+        with self.assertRaises(OSError):
+            RN.put_nofollow(src, work, "claim/c.md", UID)
+        os.symlink(target, os.path.join(self.root, "wl"))
+        with self.assertRaises(OSError):
+            RN.put_nofollow(src, os.path.join(self.root, "wl"), "x.md", UID)
+        self.assertEqual(os.listdir(target), [])
+        RN.put_nofollow(src, work, "deep/er/x.md", UID)
+        with open(os.path.join(work, "deep", "er", "x.md")) as f:
+            self.assertEqual(f.read(), "結論\n")
+        self.assertEqual(os.stat(os.path.join(work, "deep", "er", "x.md")).st_mode & 0o777, 0o600)
+
+    def test_materials_are_checked_before_phase_one(self):
+        cases = []
+        cases.append(("--phase2 と --manifest2 は両方で渡す", ("--phase2", self.p2)))
+        for why, extra in cases:
+            code, out = self.main("run", "r0000c001", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
+                                  "--model", "m", "--kind", "S", *extra)
+            self.assertEqual(code, 1)
+            self.assertIn(why, out)
+        self.write_manifest2(("claim/c.md",))
+        self.assertIn("phase2.md（2 段目の頼みの文）が無い", self.run2("r0000c002")[1])
+        shutil.copyfile(os.path.join(self.task, "note.md"), os.path.join(self.p2, "note.md"))
+        self.write_manifest2(("phase2.md", "claim/c.md", "note.md"))
+        self.assertIn("1 段目と重なる：note.md", self.run2("r0000c003")[1])
+        self.write_manifest2()
+        with open(os.path.join(self.p2, "claim", "c.md"), "a") as f:
+            f.write("替えた\n")
+        self.assertIn("一覧と合わない（S1p2/claim/c.md）", self.run2("r0000c004")[1])
+        self.assertFalse([c for c in self.calls if c[0] == "popen"])
+
+    def test_materials_changed_during_phase_one_stop(self):
+        w = self
+
+        def change(cwd):
+            with open(os.path.join(w.p2, "claim", "c.md"), "a") as f:
+                f.write("1 段目の間に替えた\n")
+            return [init(), asst("a", i=1)]
+        self.batches = [change]
+        code, out = self.run2()
+        self.assertEqual(code, 1)
+        self.assertIn("一覧と合わない（S1p2/claim/c.md）", out)
+        self.assertEqual(len([c for c in self.calls if c[0] == "popen"]), 1)
+
+    def test_tools_outside_in_phase_two_stops_the_series(self):
+        self.batches = [[init(), asst("a", i=1)], [init(("Bash", "Read", "Edit", "Write", "Glob", "Grep", "SendMessage")),
+                                                   asst("b", i=1)]]
+        code, out = self.run2()
+        self.assertEqual(code, 1)
+        self.assertIn("2 段目の始めの道具の一覧が 許した 6 つの外を含む：SendMessage", out)
+        self.assertEqual(self.result()["tools_outside"], ["SendMessage"])     # E に渡す物にも、止めた理由が残る
+        self.batches = [[init(), asst("a", i=1)], [asst("b", i=1)]]
+        shutil.rmtree(os.path.join(self.home, "runs"))
+        os.makedirs(os.path.join(self.home, "runs"))
+        code, out = self.run2("r0000a002")
+        self.assertIn("2 段目の始めの道具の一覧が 無い", out)
+
+    def test_one_and_two_phase_runs_give_e_the_same_keys_and_files(self):
+        """E 7931162661：E に渡す物（result.json の鍵・出力のファイルの名）で、2 段の腕を見分けさせない。"""
+        self.batches = [[init(), asst("a", i=1)], [init(), asst("b", i=1)], [init(), asst("c", i=1)]]
+        self.assertEqual(self.run2("r0000f001")[0], 0)
+        shutil.rmtree(os.path.join(self.home, "runs"))                        # 次の本の前の片づけ（clean の代わり）
+        os.makedirs(os.path.join(self.home, "runs"))
+        code, out = self.main("run", "r0000f002", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
+                              "--model", "m", "--kind", "S")
+        self.assertEqual(code, 0, out)
+        a, b = self.result("r0000f001"), self.result("r0000f002")
+        self.assertEqual(set(a), set(b))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.base, "out", "r0000f001"))),
+                         sorted(os.listdir(os.path.join(self.base, "out", "r0000f002"))))
+        self.assertNotIn("phase2", first_json(out))
+
+    def test_capped_phase_one_is_an_ordinary_result(self):
+        self.batches = [[init()] + [asst(f"m{i}", o=500_000) for i in range(2)]]
+        code, out = self.run2()
+        self.assertEqual(code, 0, out)                                         # ほかの腕の止まった本と同じ扱い
+        self.assertEqual(self.result()["capped"], "tokens")
+
+    def test_without_phase_two_the_result_has_no_phase_two_keys(self):
+        self.batches = [[init(), asst("a", i=1)]]
+        code, out = self.main("run", "r0000d001", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
+                              "--model", "m", "--kind", "S")
+        self.assertEqual(code, 0, out)
+        r = self.result("r0000d001")
+        self.assertFalse({"phase2", "weighted_total", "seconds_total"} & set(r))
+        self.assertNotIn("phase2", first_json(out))
+
+
 if __name__ == "__main__":
     unittest.main()
