@@ -1105,6 +1105,39 @@ class PhaseTwoTests(World):
                          sorted(os.listdir(os.path.join(self.base, "out", "r0000f002"))))
         self.assertNotIn("phase2", first_json(out))
 
+    def test_final_usage_line_replaces_the_streamed_undercount(self):
+        """流れの途中の行の出力のトークンは応答の始めの値（2.1.337 の実物：8 と 2、終わりの行は 310）。記録は終わりの行の値。"""
+        def fin(i, o, r, c):
+            return json.dumps({"type": "result", "usage": {"input_tokens": i, "output_tokens": o, "cache_read_input_tokens": r,
+                                                           "cache_creation_input_tokens": c}}) + "\n"
+        one = [init(), asst("a", i=2, o=8, cr=1947, cc=3699), asst("a", i=2, o=8, cr=1947, cc=3699),
+               asst("b", i=2, o=2, cr=5646, cc=316), fin(4, 310, 7593, 4015)]
+        two = [init(), asst("c", i=2, o=3, cr=5962, cc=82), fin(2, 3, 5962, 82)]
+        self.batches = [one, two]
+        self.assertEqual(self.run2()[0], 0)
+        r = self.result()
+        self.assertAlmostEqual(r["weighted"], 7332.05 + 715.7)
+        self.assertEqual(r["usage"], {"input_tokens": 6, "output_tokens": 313, "cache_read_input_tokens": 13555,
+                                      "cache_creation_input_tokens": 4097})
+
+    def test_missing_or_odd_final_usage_falls_back_to_the_stream(self):
+        m = RN.Meter()
+        m.feed(asst("a", i=100, o=10))
+        for u in (None, {}, {"input_tokens": 1}, {k: "1" for k in RN.TOKENS}):
+            m.feed(json.dumps({"type": "result", "usage": u}))
+            self.assertEqual((m.final, m.usage), (150, None))
+        self.batches = [[init(), asst("a", i=100)], [init(), asst("b", i=1)]]
+        self.run2()
+        self.assertIsNone(self.result()["usage"])
+
+    def test_phase_two_does_not_start_when_the_true_usage_is_over_the_cap(self):
+        fin = json.dumps({"type": "result", "usage": {**{k: 0 for k in RN.TOKENS}, "output_tokens": 400_000}}) + "\n"
+        self.batches = [[init(), asst("a", o=1), fin]]
+        code, out = self.run2()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.shown2(), {"ran": False, "why": RN.WHY_CAPPED})
+        self.assertEqual((self.result()["capped"], self.result()["weighted"]), ("tokens", 2_000_000))
+
     def test_capped_phase_one_is_an_ordinary_result(self):
         self.batches = [[init()] + [asst(f"m{i}", o=500_000) for i in range(2)]]
         code, out = self.run2()

@@ -67,6 +67,19 @@ class PlanTests(unittest.TestCase):
         code, out = self.main("make", "--stage", "2", "--out", self.out, "--tasks", "S3,L1,L2")
         self.assertEqual(code, 0, out)
 
+    def test_stage3_two_arms_of_issue_65(self):
+        self.assertEqual(self.main("make", "--stage", "3", "--out", self.out)[0], 1)
+        tasks = ("c2", "c3", "c4", "c5", "c6", "d1", "d2")
+        code, out = self.main("make", "--stage", "3", "--out", self.out, "--tasks", ",".join(tasks))
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.out, "stage3.json")) as f:
+            runs = json.load(f)["runs"]
+        self.assertEqual(len(runs), 28)
+        self.assertEqual(collections.Counter((r["arm"], r["task"]) for r in runs),
+                         collections.Counter({(a, t): 2 for a in ("P", "V") for t in tasks}))
+        self.assertNotIn("| P |", out)
+        self.assertNotIn("| V |", out)
+
 
 if __name__ == "__main__":
     unittest.main()

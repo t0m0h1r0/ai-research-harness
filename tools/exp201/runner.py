@@ -81,11 +81,17 @@ def weighted(u: dict[str, Any]) -> float:
             + 1.25 * g("cache_creation_input_tokens"))
 
 
+TOKENS = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+
+
 class Meter:
-    """stream-json の行から、応答（message.id）ごとに 1 回だけ加重トークンを足す（同じ応答の行は重ねない）。"""
+    """stream-json の行から、応答（message.id）ごとに 1 回だけ加重トークンを足す（同じ応答の行は重ねない）。
+    total は流れの間の値で、出力のトークンは応答の始めの値しか載らないので、実際より小さい（2.1.337 の実物で 310 に対し 10）。
+    上限を見るのは total、記録する値は final（終わりの result の行の使った量。途中で止めた本には無いので total）。"""
 
     def __init__(self) -> None:
         self.seen: dict[str, float] = {}
+        self.usage: dict[str, int] | None = None            # 終わりの result の行の使った量（在れば、こちらが正しい値）
 
     def feed(self, line: str) -> None:
         try:
@@ -93,6 +99,11 @@ class Meter:
         except ValueError:
             return
         m = d.get("message") if isinstance(d, dict) else None
+        if isinstance(d, dict) and d.get("type") == "result" and isinstance(d.get("usage"), dict):
+            u = d["usage"]
+            if all(type(u.get(k)) is int for k in TOKENS):
+                self.usage = {k: u[k] for k in TOKENS}
+            return
         if not (isinstance(d, dict) and d.get("type") == "assistant" and isinstance(m, dict)):
             return
         mid, u = m.get("id"), m.get("usage")
@@ -102,6 +113,10 @@ class Meter:
     @property
     def total(self) -> float:
         return sum(self.seen.values())
+
+    @property
+    def final(self) -> float:
+        return self.total if self.usage is None else weighted(self.usage)
 
 
 def uid_of(user: str) -> int:
@@ -304,7 +319,8 @@ def supervise(proc: Any, out_path: str, kind: str, now: Callable[[], float], kil
             if line is None:
                 break
     rc = proc.wait()
-    return {"exit": rc, "capped": capped, "weighted": m.total, "responses": len(m.seen), "seconds": round(now() - t0, 1)}
+    return {"exit": rc, "capped": capped, "weighted": m.final, "responses": len(m.seen), "seconds": round(now() - t0, 1),
+            "usage": m.usage}                                 # usage が None の本（途中で止めた）の weighted は下からの値
 
 
 def plain_tree(root: str) -> None:
@@ -450,10 +466,13 @@ def run(a: argparse.Namespace, x: "Host") -> None:
                 "claude": x.version()})
     extra = tools_outside(os.path.join(out, "stream.jsonl"))
     res["tools_outside"] = extra
+    if names2 is not None and res["capped"] is None and res["weighted"] >= CAPS[a.kind][1]:
+        res["capped"] = "tokens"                              # 流れの間は見えなかった出力を足すと、1 段目で上限を超えていた
     p2 = phase2(a, x, res, names2, work, h, uid, tmpdir, out) if names2 is not None else None
     if p2 is not None and p2.get("ran"):                      # E 7931162661：段を 1 つに畳む（鍵・ファイルで腕を見分けさせない）
         res.update({"exit": p2["exit"], "capped": p2["capped"], "weighted": res["weighted"] + p2["weighted"],
                     "responses": res["responses"] + p2["responses"], "seconds": round(res["seconds"] + p2["seconds"], 1),
+                    "usage": ({k: res["usage"][k] + p2["usage"][k] for k in TOKENS} if res["usage"] and p2["usage"] else None),
                     "tools_outside": p2["tools_outside"]})          # 2 段目は 1 段目の一覧が 6 つだけの時だけ流れる
     with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:   # E に渡す物：腕を示す物を入れない（伏せ）
         json.dump(res, f, ensure_ascii=False, indent=2)        # 鍵は全ての本で同じ（2 段の内訳は下の G の出力だけ）
