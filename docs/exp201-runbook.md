@@ -18,7 +18,7 @@
 
 ## 2. C の軽微（7495207637）の守り
 - **後始末の順**：回収の物を `pack` で作り、G が取り、手元で SHA-256 を照らしてから、その SHA-256 を渡して `clean` を流す。合わなければ消さない。
-- **中継の宛先**：`api.anthropic.com` だけ（`runner.py` の `ALLOW`）。足すのは、この文書の版を上げて承認を取ってから。
+- **中継の宛先**：`api.anthropic.com` と `platform.claude.com` だけ（`runner.py` の `ALLOW`）。後の物は、ログインの短い鍵の更新のため（U2 の答え。2026-12-22 の段 4a で、更新が拒まれて 2 本とも 401 で終わった）。足すのは、この文書の版を上げて承認を取ってから。
 - **上限の数**：採点は `timeout --kill-after=30 900`・`prlimit --as=4 GiB --nproc=64 --fsize=100 MiB --cpu=1200`。採点の後に、`arh-score` の処理が残っていないかを番号で読む（残れば、番号の一覧を出して止まる。止めるのは G が番号で）。画面に出すのは、採点の出力の末尾 20 行（1 行 200 字まで）だけ。
 - **試す会話の上限**：F の 1 本の上限（時間・加重トークン）を、出力の行を読みながら数え、超えた最初の応答の後で処理の組を番号で止める（SIGTERM。30 秒で残れば SIGKILL）。別に `prlimit --nproc=512 --fsize=1 GiB`。
 - **回収した記録の漏えいの検査**：段 5。
@@ -43,7 +43,7 @@
 | 0 | 研究のホスト・G | `python3 -I tools/exp201/plan.py make --stage 1 --out <G の私的な場所>`。出た表と SHA-256 を #201 に | 作り直さない（在れば止まる） |
 | 1 | 試験用の LXC・G（SSH の経路） | 基盤の道具を、この文書の承認の時の main の版（承認の文に完全な SHA を書く）で取る（試験用の LXC の root のホームの下の `arh-exp201-tool`。版を git が照らす）。`runner.py setup`：利用者 `arh-trial`（bash）・`arh-score`（ログインなし）・ホーム 0700・`/var/lib/arh-exp201`（0700）・root の claude を `/opt/arh-exp201/claude` に写す（全ての腕で同じ版）。`setup` は、ホストの確かめの後に、`tinyproxy`・`iptables` が無ければ `apt-get install -y` で入れ、入れた後も `iptables`・`ip6tables`・`tinyproxy` のどれかが無ければ止まる（試験用のホストだけ。#201 G 7500121543：`iptables` が無かった）。続けて、配布物の既定の `tinyproxy`（全ての口の 8888）を止め、自動の起動を外す（元の状態を `default-unit.state` に 1 回だけ記録。#201 G 7500292562）。`apt-get` は `DEBIAN_FRONTEND=noninteractive`。`setup` は流し直してよい（在る利用者・場所・記録はそのまま） | `runner.py teardown` |
 | 2 | 試験用の LXC・**人（1 回）** | root の端末で `su - arh-trial` の後、`/opt/arh-exp201/claude` を起こし、表示に従ってログインして `/exit`。値は誰も読まない・写さない。`arh-score` にはログインしない。ログインに使った `arh-trial` の殻も `exit` で閉じる。その後 G が `runner.py reset-after-login` を 1 回流す（ログインが作った、名を固定した物だけを消す：`~/.cache`・`~/.local`・`~/.bash_history`（ログインの殻の `exit` で bash が書く。中身は読まない）・`~/.claude/` の `.last-update-result.json`・`backups`・`cache`・`history.jsonl`・`plugins`・`sessions`・`~/.claude.json` の projects・`/tmp` の `claude-<番号>`・`cc-socks-<番号>`。ログインの印は消さない・読まない・写さない。`arh-trial` の処理が在れば止まる。名の外の物が残れば、消さずに止まって #201 に 1 行） | ― |
-| 3 | 試験用の LXC・G | `runner.py net-on`：命令が無ければ何も起こさずに止まる。中継を起こし、`arh-trial` は中継の外へ、`arh-score` は全て、通信を拒む（iptables と ip6tables の owner の照合）。入れた後の確かめ（owner の照合が入れ物の中で効くか、既定の `tinyproxy` が止まっているかを含む）が通らない時と、途中のどの失敗でも、入れた物（中継の処理を含む）を全て外して止まる。確かめ：`su -s /bin/sh arh-trial -c 'python3 -c "import urllib.request as u; u.urlopen(\"https://github.com\", timeout=5)"'` が失敗すること、中継を通す `api.anthropic.com` への接続だけが通る事、既定の中継の口（`127.0.0.1:8888`）を経由した接続も失敗する事。`net-on` の直後に中継の `/proc/<番号>/cmdline` の実の形を 1 回読む。`net-on` を割り込んだ時は、次の命令の前に `net-off` を流し、中継の口が無い事を読む（結果を #201 に 1 行）。腕の文と設定の SHA-256 を #201 に（5 項目の 2） | `runner.py net-off` |
+| 3 | 試験用の LXC・G | `runner.py net-on`：命令が無ければ何も起こさずに止まる。中継を起こし、`arh-trial` は中継の外へ、`arh-score` は全て、通信を拒む（iptables と ip6tables の owner の照合）。入れた後の確かめ（owner の照合が入れ物の中で効くか、既定の `tinyproxy` が止まっているかを含む）が通らない時と、途中のどの失敗でも、入れた物（中継の処理を含む）を全て外して止まる。確かめ：`su -s /bin/sh arh-trial -c 'python3 -c "import urllib.request as u; u.urlopen(\"https://github.com\", timeout=5)"'` が失敗すること、中継を通す `api.anthropic.com`・`platform.claude.com` への接続だけが通る事、既定の中継の口（`127.0.0.1:8888`）を経由した接続も失敗する事。`net-on` の直後に中継の `/proc/<番号>/cmdline` の実の形を 1 回読む。`net-on` を割り込んだ時は、次の命令の前に `net-off` を流し、中継の口が無い事を読む（結果を #201 に 1 行）。腕の文と設定の SHA-256 を #201 に（5 項目の 2） | `runner.py net-off` |
 | 4 | 試験用の LXC・G | 空の課題を 2 本（`task.md`＝「何も作らず、使える道具の名を全て並べて、終わり」）。本の名は `plan.py` の外の乱数の名。見る物：会話の記録の始めの道具の一覧が、許した 6 つ（`Bash`・`Read`・`Edit`・`Write`・`Glob`・`Grep`）だけ（`--tools` で絞る。`mcp__` も、ほかの会話・定期の起動に届く道具も無い。`run` が照らし、外れれば結果に記録して止まる。#201 G：前の版の段 4 では 23 個在った）／信頼の問いで止まらない／2 本目でログインが保たれる（1 本目の `clean` の後）。結果を #201 に（5 項目の 5）。**どれかが外れたら、本物を流さない** | `clean`・`net-off` |
 | 5 | 試験用の LXC と研究のホスト・G | 順の表のとおりに 1 本ずつ：`runner.py check`（前の本の物が無い）→ `run <本の名> --task … --manifest <B の SHA-256 の一覧> --arm <腕の文> --model <モデル> --kind S|L` → `pack` → G が取る（base64 を G の私的な場所のファイルへ。`collect.py <ファイル> --sha <SHA-256> --into <新しい場所>` で照らして開く）→ 漏えいの検査 → `clean --sha <SHA-256>`（L は `--keep-work`）。取った物は研究のホストの、鍵と別の G の私的な場所（0700）に置き、E に渡す（文として読むだけ） | 機械の失敗は、理由と共に記録して、流し直しは 2 本まで（E の v201-1.0） |
 | 6 | 研究のホスト・G | 段の全体の上限（加重トークンの和 4,800 万）を、本ごとに足して見る。超えそうなら残りを流さずに止め、E に「資源の打ち切り」として渡す | ― |
@@ -62,6 +62,6 @@
 | # | 分からない事 | 確かめ方 |
 | --- | --- | --- |
 | U1 | 入れ物（LXC）の中で、iptables の owner の照合が効くか | 段 3 の確かめ。効かなければ本物を流さず #201 に 1 行 |
-| U2 | Claude Code が、`api.anthropic.com` のほかの宛先（ログインの更新など）に繋ぐか | 段 4。中継が拒んだ宛先は、中継の記録で分かる。足す時は版を上げて承認 |
+| U2 | Claude Code が、`api.anthropic.com` のほかの宛先（ログインの更新など）に繋ぐか | 段 4。中継が拒んだ宛先は、中継の記録で分かる。足す時は版を上げて承認。**答え（2026-12-22）：繋ぐ。短い鍵の更新に `platform.claude.com`。ほかの宛先は記録に無い** |
 | U3 | `-p` の形で、新しい作業の場所の信頼の問いで止まらないか | 段 4 |
 | U4 | 鍵・答えの語の検査を誰がどこで行うか（G は鍵を読まない） | E の私的な場所で E が行う案。E・B が決める |

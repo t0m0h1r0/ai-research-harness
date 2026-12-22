@@ -51,7 +51,9 @@ TRIAL, SCORE = "arh-trial", "arh-score"
 BASE = "/var/lib/arh-exp201"          # root だけ（0700）：本の出力・回収の物・採点の場所
 OPT = "/opt/arh-exp201"               # claude の写し（全ての腕で同じ版）
 PROXY_PORT = 8901
-ALLOW = ("api.anthropic.com",)        # 中継が通す宛先（C の軽微：列挙する。足すのは承認した文で）
+# 中継が通す宛先（C の軽微：列挙する。足すのは承認した文で）。platform.claude.com は、ログインの短い鍵の更新（/v1/oauth/token）だけのため：
+# 無いと、ログインの期限の内でも、短い鍵が切れた後の会話が全て 401 で終わる（段 4a、2026-12-22）
+ALLOW = ("api.anthropic.com", "platform.claude.com")
 CAPS = {"S": (30 * 60, 2_000_000), "L": (120 * 60, 8_000_000)}
 NAME = re.compile(r"r[0-9a-f]{8}")
 CROSS = ["RemoteTrigger", "SendMessage", "ListAgents", "CronCreate", "CronDelete", "CronList", "ScheduleWakeup",
@@ -62,7 +64,7 @@ DENY = ["WebFetch", "WebSearch", "Bash(curl:*)", "Bash(wget:*)", "Bash(git:*)", 
 ALLOWED_TOOLS = "Bash Read Edit Write Glob Grep"
 # 試す会話に在る組み込みの道具は、この 6 つだけ（--tools）。--allowedTools は「確かめずに許す」一覧で、ほかの道具を
 # 消さない。段 4 の空の本（#201）で、始めの一覧に RemoteTrigger・SendMessage・ListAgents・Cron*・ScheduleWakeup など
-# 23 個が在った（試す会話は claude.ai にログインし、中継は api.anthropic.com を通す）。
+# 23 個が在った（試す会話は claude.ai にログインし、中継は Anthropic の宛先を通す）。
 TOOLS = tuple(ALLOWED_TOOLS.split())
 QUIET_ENV = {"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1",
              "DISABLE_ERROR_REPORTING": "1"}
@@ -486,6 +488,9 @@ def run(a: argparse.Namespace, x: "Host") -> None:
         if e is None or e:
             raise Stop(f"{label}始めの道具の一覧が " + ("無い" if e is None else "許した 6 つの外を含む：" + "・".join(e))
                        + "（この本の結果は使わない。次の本を流さない）")
+    for label, r in (("", res), ("2 段目で", p2 if p2 is not None and p2.get("ran") else None)):      # 段ごとに見る（合計に畳むと、2 段目の外れが隠れる）
+        if r is not None and r["capped"] is None and r["weighted"] == 0:      # 例：401。答えていない本を「失敗」と数えない
+            raise Stop(f"{label}モデルが 1 回も答えていない（使った量 0）：ログインか通信の外れ。この本は数えず、次の本を流さない")
     if p2 is not None and not p2.get("ran") and p2["why"] not in (WHY_CAPPED, WHY_EXIT):
         raise Stop(f"2 段目を流さなかった：{p2['why']}（この本の結果は使わない。次の本を流さない）")
 
