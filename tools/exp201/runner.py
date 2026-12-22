@@ -10,7 +10,8 @@
                              --model <モデル> --kind S|L [--phase2 <2 段目の資材> --manifest2 <その一覧>]
                                                2 段目（#201 G 7930464654 の 3・4 節、腕 (8)）：1 段目が上限に触れず終われば、
                                                2 段目の資材を作業の場所へ足し、phase2.md を頼みの文に同じ会話を続ける。
-                                               上限は 2 段の合計。資材は 1 段目の前に照らす
+                                               上限は 2 段の合計。資材は 1 段目の前に照らす。result.json の鍵と
+                                               出力のファイルの名は 1 段の本と同じ（段は合計に畳む。内訳は標準の出力だけ）
     python3 -I runner.py pack <本の名>           回収する物を 1 つの tar.gz にし、SHA-256 を出す（G が base64 で取る）
     python3 -I runner.py clean <本の名> --sha <pack の SHA-256> [--keep-work]   取った物の SHA-256 が合う時だけ、その本の物を
                              全て消す（L は作業の場所を、採点まで root だけの <BASE>/keep/<本の名>/work へ退けてから）
@@ -449,21 +450,25 @@ def run(a: argparse.Namespace, x: "Host") -> None:
                 "claude": x.version()})
     extra = tools_outside(os.path.join(out, "stream.jsonl"))
     res["tools_outside"] = extra
-    if names2 is not None:
-        res["phase2"] = phase2(a, x, res, names2, work, h, uid, tmpdir, out)
-        if res["phase2"].get("ran"):
-            res["weighted_total"] = res["weighted"] + res["phase2"]["weighted"]
-            res["seconds_total"] = round(res["seconds"] + res["phase2"]["seconds"], 1)
+    p2 = phase2(a, x, res, names2, work, h, uid, tmpdir, out) if names2 is not None else None
+    if p2 is not None and p2.get("ran"):                      # E 7931162661：段を 1 つに畳む（鍵・ファイルで腕を見分けさせない）
+        res.update({"exit": p2["exit"], "capped": p2["capped"], "weighted": res["weighted"] + p2["weighted"],
+                    "responses": res["responses"] + p2["responses"], "seconds": round(res["seconds"] + p2["seconds"], 1),
+                    "tools_outside": p2["tools_outside"] if extra == [] else extra})
     with open(os.path.join(out, "result.json"), "w", encoding="utf-8") as f:   # E に渡す物：腕を示す物を入れない（伏せ）
-        json.dump(res, f, ensure_ascii=False, indent=2)
-    print(json.dumps({k: res[k] for k in ("name", "exit", "capped", "weighted", "responses", "seconds", "phase2")
-                      if k in res}, ensure_ascii=False))
+        json.dump(res, f, ensure_ascii=False, indent=2)        # 鍵は全ての本で同じ（2 段の内訳は下の G の出力だけ）
+    shown = {k: res[k] for k in ("name", "exit", "capped", "weighted", "responses", "seconds")}
+    if p2 is not None:
+        shown["phase2"] = p2                                   # G だけが読む（E に渡す物に入れない）
+    print(json.dumps(shown, ensure_ascii=False))
     print(f"== 腕の CLAUDE.md の SHA-256（G の対応表に照らす。E に渡さない）：{sha(a.arm)}")
-    extra2 = res.get("phase2", {}).get("tools_outside", [])
+    extra2 = (p2 or {}).get("tools_outside", [])
     for label, e in (("", extra), ("2 段目の", extra2)):
         if e is None or e:
             raise Stop(f"{label}始めの道具の一覧が " + ("無い" if e is None else "許した 6 つの外を含む：" + "・".join(e))
                        + "（この本の結果は使わない。次の本を流さない）")
+    if p2 is not None and not p2.get("ran") and p2["why"] not in (WHY_CAPPED, WHY_EXIT):
+        raise Stop(f"2 段目を流さなかった：{p2['why']}（この本の結果は使わない。次の本を流さない）")
 
 
 def phase2_names(a: argparse.Namespace, names1: list[str]) -> list[str] | None:
@@ -481,10 +486,13 @@ def phase2_names(a: argparse.Namespace, names1: list[str]) -> list[str] | None:
     return names2
 
 
+WHY_CAPPED, WHY_EXIT = "1 段目が上限で止まった", "1 段目の終了の値が 0 でない"     # ほかの腕の本と同じに扱える止まり
+
+
 def phase2(a: argparse.Namespace, x: "Host", res: dict[str, Any], names2: list[str], work: str, h: str, uid: int,
            tmpdir: str, out: str) -> dict[str, Any]:
     """1 段目が上限に触れず終わった時だけ、2 段目の資材を作業の場所へ足し、同じ会話を続ける（--continue）。"""
-    why = ("1 段目が上限で止まった" if res["capped"] else "1 段目の終了の値が 0 でない" if res["exit"] != 0
+    why = (WHY_CAPPED if res["capped"] else WHY_EXIT if res["exit"] != 0
            else "1 段目の始めの道具の一覧が無いか 6 つの外を含む" if res["tools_outside"] != [] else None)
     if why:
         return {"ran": False, "why": why}
@@ -508,6 +516,10 @@ def phase2(a: argparse.Namespace, x: "Host", res: dict[str, Any], names2: list[s
                        used=(res["seconds"], res["weighted"]))
     r2["tools_outside"] = tools_outside(os.path.join(out, "stream2.jsonl"))
     r2["ran"] = True
+    for one, two in (("stream.jsonl", "stream2.jsonl"), ("stderr.log", "stderr2.log")):   # 出力のファイルの名を 1 段の本と同じに
+        with open(os.path.join(out, two), encoding="utf-8") as src, open(os.path.join(out, one), "a", encoding="utf-8") as dst:
+            shutil.copyfileobj(src, dst)
+        os.remove(os.path.join(out, two))
     return r2
 
 

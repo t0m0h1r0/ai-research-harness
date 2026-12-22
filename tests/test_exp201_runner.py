@@ -873,8 +873,13 @@ class PhaseTwoTests(World):
                     f.write(f"{hashlib.sha256(g.read()).hexdigest()}  S1p2/{n}\n")
 
     def run2(self, name="r0000a001", *extra):
-        return self.main("run", name, "--task", self.task, "--manifest", self.manifest, "--arm", self.arm, "--model", "m",
+        self.last = self.main("run", name, "--task", self.task, "--manifest", self.manifest, "--arm", self.arm, "--model", "m",
                          "--kind", "S", "--phase2", self.p2, "--manifest2", self.manifest2, *extra)
+        return self.last
+
+    def shown2(self):
+        """G だけが読む標準の出力の 2 段目の内訳。"""
+        return first_json(self.last[1])["phase2"]
 
     def result(self, name="r0000a001"):
         with open(os.path.join(self.base, "out", name, "result.json")) as f:
@@ -893,18 +898,19 @@ class PhaseTwoTests(World):
         self.assertEqual(self.seen_at_popen[1], ["claim", "note.md", "phase2.md", "task.md", "c.md"])
         self.assertEqual(self.stdins[1].kept, "提案者の結論を読み、照合せよ\n")
         r = self.result()
-        self.assertEqual((r["weighted"], r["phase2"]["weighted"], r["weighted_total"]), (150, 300, 450))
-        self.assertEqual((r["phase2"]["ran"], r["phase2"]["capped"], r["phase2"]["tools_outside"]), (True, None, []))
-        self.assertTrue(os.path.isfile(os.path.join(self.base, "out", "r0000a001", "stream2.jsonl")))
-        self.assertIn('"phase2"', out)
+        self.assertEqual((r["weighted"], r["responses"], self.shown2()["weighted"]), (450, 2, 300))
+        self.assertEqual((self.shown2()["ran"], self.shown2()["capped"], self.shown2()["tools_outside"]), (True, None, []))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.base, "out", "r0000a001"))),
+                         ["result.json", "stderr.log", "stream.jsonl"])
+        with open(os.path.join(self.base, "out", "r0000a001", "stream.jsonl")) as f:
+            self.assertEqual(f.read().count('"subtype": "init"'), 2)        # 2 段の出力を 1 つのファイルに
 
     def test_caps_count_both_phases(self):
         self.batches = [[init(), asst("a", o=300_000)], [init(), asst("b", o=200_000), asst("c", o=1)]]
         code, out = self.run2()
         r = self.result()
-        self.assertIsNone(r["capped"])                                         # 1 段目だけなら 1,500,000
-        self.assertEqual((r["phase2"]["capped"], r["phase2"]["responses"]), ("tokens", 1))
-        self.assertEqual(r["weighted_total"], 2_500_000)
+        self.assertEqual((self.shown2()["capped"], self.shown2()["responses"]), ("tokens", 1))   # 1 段目だけなら 1,500,000
+        self.assertEqual((r["capped"], r["weighted"]), ("tokens", 2_500_000))
         self.clock = 0.0
 
     def test_time_cap_counts_both_phases(self):
@@ -918,9 +924,7 @@ class PhaseTwoTests(World):
             return g()
         self.batches = [slow, slow]
         code, out = self.run2()
-        r = self.result()
-        self.assertIsNone(r["capped"])
-        self.assertEqual(r["phase2"]["capped"], "time")
+        self.assertEqual((self.shown2()["capped"], self.result()["capped"]), ("time", "time"))
 
     def test_phase_two_does_not_run_after_a_stopped_or_bad_phase_one(self):
         cases = {
@@ -935,7 +939,7 @@ class PhaseTwoTests(World):
                 self.calls.clear()
                 name = f"r0000b00{i}"
                 self.run2(name)
-                self.assertEqual(self.result(name)["phase2"], {"ran": False, "why": why})
+                self.assertEqual(self.shown2(), {"ran": False, "why": why})
                 self.assertEqual(len([c for c in self.calls if c[0] == "popen"]), 1)
 
     def test_nonzero_exit_of_phase_one_skips_phase_two(self):
@@ -947,7 +951,7 @@ class PhaseTwoTests(World):
             return 3
         with mock.patch.object(FakeProc, "wait", bad_wait):
             self.run2()
-        self.assertEqual(self.result()["phase2"], {"ran": False, "why": "1 段目の終了の値が 0 でない"})
+        self.assertEqual(self.shown2(), {"ran": False, "why": "1 段目の終了の値が 0 でない"})
         self.assertIs(FakeProc.wait, real)
 
     def test_name_made_by_phase_one_is_not_overwritten(self):
@@ -958,7 +962,7 @@ class PhaseTwoTests(World):
             return [init(), asst("a", i=1)]
         self.batches = [makes_claim]
         self.run2()
-        self.assertEqual(self.result()["phase2"], {"ran": False, "why": "作業の場所に同じ名が在る（claim/c.md：1 段目が作った）"})
+        self.assertEqual(self.shown2(), {"ran": False, "why": "作業の場所に同じ名が在る（claim/c.md：1 段目が作った）"})
         with open(os.path.join(self.home, "runs", "r0000a001", "work", "claim", "c.md")) as f:
             self.assertEqual(f.read(), "1 段目の物\n")
 
@@ -1000,9 +1004,9 @@ class PhaseTwoTests(World):
                 self.batches = [make]
                 self.calls.clear()
                 code, out = self.run2(name)
-                with open(os.path.join(self.base, "out", name, "result.json")) as f:
-                    r = json.load(f)
-                self.assertEqual(r["phase2"], {"ran": False, "why": why.format(n=name)})
+                self.assertEqual(self.shown2(), {"ran": False, "why": why.format(n=name)})
+                self.assertEqual(code, 1)
+                self.assertIn("2 段目を流さなかった", out)
                 self.assertEqual(os.listdir(target), [])                        # 外に何も書いていない
                 self.assertEqual(len([c for c in self.calls if c[0] == "popen"]), 1)
                 shutil.rmtree(os.path.join(self.home, "runs"))
@@ -1016,7 +1020,7 @@ class PhaseTwoTests(World):
             return [init(), asst("a", i=1)]
         self.batches = [leaves]
         self.run2()
-        self.assertEqual(self.result()["phase2"], {"ran": False, "why": "1 段目の後に試す側の処理が残る（番号 888）"})
+        self.assertEqual(self.shown2(), {"ran": False, "why": "1 段目の後に試す側の処理が残る（番号 888）"})
 
     def test_put_nofollow_refuses_links_even_after_the_check(self):
         work = os.path.join(self.root, "w")
@@ -1085,6 +1089,27 @@ class PhaseTwoTests(World):
         code, out = self.run2("r0000a002")
         self.assertIn("2 段目の始めの道具の一覧が 無い", out)
 
+    def test_one_and_two_phase_runs_give_e_the_same_keys_and_files(self):
+        """E 7931162661：E に渡す物（result.json の鍵・出力のファイルの名）で、2 段の腕を見分けさせない。"""
+        self.batches = [[init(), asst("a", i=1)], [init(), asst("b", i=1)], [init(), asst("c", i=1)]]
+        self.assertEqual(self.run2("r0000f001")[0], 0)
+        shutil.rmtree(os.path.join(self.home, "runs"))                        # 次の本の前の片づけ（clean の代わり）
+        os.makedirs(os.path.join(self.home, "runs"))
+        code, out = self.main("run", "r0000f002", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
+                              "--model", "m", "--kind", "S")
+        self.assertEqual(code, 0, out)
+        a, b = self.result("r0000f001"), self.result("r0000f002")
+        self.assertEqual(set(a), set(b))
+        self.assertEqual(sorted(os.listdir(os.path.join(self.base, "out", "r0000f001"))),
+                         sorted(os.listdir(os.path.join(self.base, "out", "r0000f002"))))
+        self.assertNotIn("phase2", first_json(out))
+
+    def test_capped_phase_one_is_an_ordinary_result(self):
+        self.batches = [[init()] + [asst(f"m{i}", o=500_000) for i in range(2)]]
+        code, out = self.run2()
+        self.assertEqual(code, 0, out)                                         # ほかの腕の止まった本と同じ扱い
+        self.assertEqual(self.result()["capped"], "tokens")
+
     def test_without_phase_two_the_result_has_no_phase_two_keys(self):
         self.batches = [[init(), asst("a", i=1)]]
         code, out = self.main("run", "r0000d001", "--task", self.task, "--manifest", self.manifest, "--arm", self.arm,
@@ -1092,6 +1117,7 @@ class PhaseTwoTests(World):
         self.assertEqual(code, 0, out)
         r = self.result("r0000d001")
         self.assertFalse({"phase2", "weighted_total", "seconds_total"} & set(r))
+        self.assertNotIn("phase2", first_json(out))
 
 
 if __name__ == "__main__":
