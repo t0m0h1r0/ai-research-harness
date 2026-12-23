@@ -1,8 +1,6 @@
 #!/bin/sh
 # G の研究のリポジトリのクローンの pre-push（#427 の条件：g/ の枝だけ、消さない・巻き戻さない、枝ごとに承認された場所だけ。
 # g/ops/work は、ユーザーの判断その 40 の 3：tools/ops/・承認された CI の 2 つのファイル・対応する試験。
-# g/formal/ は、ユーザーの指示（研究 #145 7953343889 の 2 の 6・10）：形式証明の formal/ だけ
-# （.github/ は通さない。研究 #684 が閉じたら、g/formal/ の枝を外す）。
 # 通った後に、漏えいの検査のフック（arh の pre-push）を流す。どれかに当たれば push しない。
 set -f     # 変更の名の * ? [ を、作業の場所の物に展開しない（#288 E 7954097074）
 z=0000000000000000000000000000000000000000
@@ -11,8 +9,6 @@ ok_path() {
   case "$2" in
     refs/heads/g/ops/work)
       case "$1" in tools/ops/*|.github/workflows/verdict.yml|.github/workflows/tests.yml|tests/test_merge_check.py|tests/test_job_state.py|tests/test_verdict*.py|tests/test_ops_*.py) return 0;; *) return 1;; esac ;;
-    refs/heads/g/formal/*)
-      case "$1" in formal/*) return 0;; *) return 1;; esac ;;
     *)
       case "$1" in docs/notes/[0-9][0-9][0-9]_external_survey*.md|docs/notes/README.md) return 0;; *) return 1;; esac ;;
   esac
