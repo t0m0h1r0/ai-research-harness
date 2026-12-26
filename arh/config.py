@@ -124,6 +124,7 @@ ROLE = {
 
 # 受け持ち（#294 の【11】）。運用の道具（tools/ops/roles.py）は、役割の文字を決め打ちせず、ここから読む
 DUTIES = {"direct", "user", "merge", "tools", "compute", "theory", "review_math", "review_quality"}
+WEIGHTS = ("重・定理", "重・測り", "中", "軽")       # 判定の重さ（重は 2 つに分ける：定理が、測りの行の組で通らないように）
 _duties = _list_of(str, _enum(DUTIES))
 _count = lambda v: None if not isinstance(v, bool) and v >= 0 else "0 以上の数"
 ROLE["former"] = F(list, False, _list_of(str, _str(ROLE_KEY, "役割の 1 字")))   # 前の役（[former.roles] のキー）
@@ -235,7 +236,7 @@ SCHEMA = {
     "verdicts": (False, {                              # 判定の重さごとに要る行の組（どれか 1 組）。空の組は「行は要らない」
         k: F(list, True, lambda v: None if v and all(isinstance(g, list) and all(isinstance(x, str) and x for x in g)
                                                      and len(set(g)) == len(g) for g in v) else "行の名の組の一覧（1 組以上）")
-        for k in ("重", "中", "軽")
+        for k in WEIGHTS
     }),
     "subagents": (False, {                             # 副の数の合計と、副のモデルの版
         "opus": F(int, True, _count), "sonnet": F(int, True, _count), "fable": F(int, True, _count),
@@ -305,8 +306,8 @@ def _team_errors(d: dict) -> list[str]:
     if any("duties" in role for role in d["roles"].values()):      # 受け持ちを書く設定では、全部の受け持ちに今の役が要る
         held = {x for role in d["roles"].values() for x in role.get("duties", [])}
         errors += [f"roles.*.duties: {x} の役が居ない" for x in sorted(DUTIES - held)]
-    if any({"review_math", "review_quality"} <= set(role.get("duties", [])) for role in d["roles"].values()) and set(d.get("verdicts") or {}) != {"重", "中", "軽"}:
-        errors.append("verdicts: 監修が 1 役の体制では、重・中・軽の行の組が要る")
+    if any({"review_math", "review_quality"} <= set(role.get("duties", [])) for role in d["roles"].values()) and set(d.get("verdicts") or {}) != set(WEIGHTS):
+        errors.append(f"verdicts: 監修が 1 役の体制では、{'、'.join(WEIGHTS)} の行の組が要る")
     for k in ("opus", "sonnet", "fable"):
         total = (d.get("subagents") or {}).get(k)
         if total is not None and sum((role.get("subagents") or {}).get(k, 0) for role in d["roles"].values()) > total:

@@ -92,6 +92,13 @@ class TeamTests(Base):
 
 
 class SchemaTests(Base):
+    def test_one_reviewer_needs_the_weights(self):
+        text = re.sub(r"(?ms)^\[verdicts\]\n.*?^(?=\[former\])", "", open(FIVE, encoding="utf-8").read())
+        p = profile(self.d, text)
+        self.assertIn("verdicts: 監修が 1 役の体制では", "\n".join(config.validate(tomllib.load(open(p, "rb")))))
+        with self.assertRaises(ValueError):
+            tools(p, "verdict")
+
     def check(self, **swap):
         return "\n".join(config.validate(tomllib.load(open(profile(self.d, **swap), "rb"))))
 
@@ -103,7 +110,6 @@ class SchemaTests(Base):
                            ("[former.roles.a]", "[former.roles.n]", "former.roles.n: 今の役と同じ字"),
                            ("\nopus = 4\n", "\nopus = 3\n", "subagents.opus: 役ごとの数の和が、合計を超える"),
                            ('"中" = [["独立"]]\n', "", "verdicts.中: 必須の項目が無い"),
-                           ("[verdicts]\n\"重\" = [[\"独立\", \"通し\", \"最終\"], [\"一人目\", \"独立\"]]\n\"中\" = [[\"独立\"]]\n\"軽\" = [[]]\n", "", "verdicts: 監修が 1 役の体制では"),
                            ('"中" = [["独立"]]', '"中" = []', "verdicts.中"),
                            ('fable = "claude-fable-5-2" }', 'fable = "fable" }', "subagents.models")):
             self.assertIn(word, self.check(x=(a, b)))
@@ -141,10 +147,12 @@ class VerdictTests(Base):
         return ok, "\n".join(lines)
 
     def test_heavy_needs_all_three(self):
-        self.assertTrue(self.judge(verdict_body("重", "独立", "通し", "最終"))[0])
-        self.assertTrue(self.judge(verdict_body("重", "一人目", "独立"))[0])
-        for names in (("独立", "通し"), ("独立",), (), ("通し", "最終"), ("一人目",)):
-            self.assertFalse(self.judge(verdict_body("重", *names))[0], names)
+        self.assertTrue(self.judge(verdict_body("重・定理", "独立", "通し", "最終"))[0])
+        self.assertTrue(self.judge(verdict_body("重・測り", "一人目", "独立"))[0])
+        for names in (("独立", "通し"), ("独立",), (), ("通し", "最終"), ("一人目",), ("一人目", "独立")):      # 定理は、測りの組で通らない
+            self.assertFalse(self.judge(verdict_body("重・定理", *names))[0], names)
+        self.assertFalse(self.judge(verdict_body("重・測り", "独立"))[0])
+        self.assertFalse(self.judge(verdict_body("重", "独立", "通し", "最終"))[0])                       # どちらか分からない重さ
 
     def test_middle_and_light(self):
         self.assertTrue(self.judge(verdict_body("中", "独立"))[0])
@@ -159,7 +167,7 @@ class VerdictTests(Base):
             self.assertFalse(self.judge(b)[0], b)
 
     def test_two_results_must_be_two(self):
-        full = verdict_body("重", "独立", "通し", "最終")
+        full = verdict_body("重・定理", "独立", "通し", "最終")
         for change, word in ((dict(sub="v-885-DOKURITSU"), "副が同じ"), (dict(branch="v/885-dokuritsu"), "枝が同じ"),
                              (dict(before=""), "先に見た物 の欄が無い"), (dict(branch="t/885-lemma-n"), "書き手の物"),
                              (dict(sub="T-885-lemma-n"), "書き手の物")):
