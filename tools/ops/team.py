@@ -9,8 +9,8 @@
     python3 -I tools/ops/team.py models <場所>         # 会話と副の、実際に動いたモデルの版と深さ（読むだけ。版が固定と違えば終了 1）
 
 置く物：`.arh-team`（印）・`CLAUDE.md`（版の写し）・`HOST.md`（ホストに固有の注意。公開しない。版に無い）・`.claude/settings.json`
-（この場所の会話だけ：自動の記憶を切る・照らしの hook。深さはここに書かない：モデルごとの
-深さを書くと、違うモデルの主が起こした副にも効く。実物で確かめた）・`.claude/agents/*.md`（副の定義。モデルは番号で固定）・
+（この場所の会話だけ：自動の記憶を切る・主のモデルごとの始めの深さ・照らしの hook。
+深さは、深さの無い副にも効くので、副の深さが全部決まっている時だけ書く）・`.claude/agents/*.md`（副の定義。モデルは番号で固定）・
 `session-<ID>/handover/`。--clones で、役ごとのクローンと push の前の門（restore.py と同じ作り）。
 今までの作業の場所の中には作らない（上の階の古い CLAUDE.md も読み込まれるため）。既に在る物は上書きしない。
 作る途中の名は <場所>.half で、クローンまで全部そろった時だけ <場所> になる。途中で止まれば、もう 1 度 build を流す。
@@ -58,7 +58,8 @@ def files(team: _roles.Team, place: str) -> dict[str, bytes]:
     if rules is None:
         raise Stop("版に CLAUDE.md が無い（体制の文書がまだ main に無い）")
     gate = os.path.join(HERE, "hooks", "team_gate.py")
-    settings = {"autoMemoryEnabled": False,
+    deep = {m: {"effortLevel": e} for m, e in team.main_efforts().items()}
+    settings = {"autoMemoryEnabled": False, **({"modelSettings": deep} if deep else {}),
                 "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
                     {"type": "command", "command": f"python3 -I {shlex.quote(gate)} {shlex.quote(place)}", "timeout": 10, "onFailure": "block"}]}]}}
     out = {_roles.MARK: (PROFILE_NAME + "\n").encode(), "CLAUDE.md": rules,
