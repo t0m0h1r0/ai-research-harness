@@ -169,6 +169,29 @@ class LastNightTests(Base):
         self.assertIn("リセットの時の余りは 6 %", idle)
 
 
+class BriefTests(Base):
+    def lines(self, role, *items):
+        self.state["items"][R] = list(items)
+        return PL.brief(self.state, PL.plan(self.state, self.team, self.cfg), self.team, role)
+
+    def problem(self, n, scope, *labels, owner="k"):
+        return dict(number=n, title="型の名", labels=[{"name": x} for x in ("owner:" + owner, *(labels or ("問題",)))], body=f"**何が起きたか**：x\n**止める範囲**：{scope}\n")
+
+    def test_three_and_three(self):
+        many = [self.problem(n, "docs/notes/x.md") for n in range(10, 15)] + [it(n, "owner:t") for n in range(1, 6)]
+        got = self.lines("t", *many)                                       # docs/notes/ は T 理論の書く場所
+        self.assertEqual([len([x for x in got if x.startswith(w)]) for w in ("- 問題（", "- 問題はほかに 2 件", "- 始める")], [3, 1, 3])
+        self.assertEqual(len(self.lines("", *many)), 7)
+
+    def test_only_what_touches_the_role(self):
+        p = self.problem(10, "crest/step/a.py")
+        self.assertIn("止めている", self.lines("n", p)[0])                  # 書く場所に当たる
+        self.assertIn("止めている", self.lines("k", p)[0])                  # 担当
+        self.assertEqual(self.lines("p", p), ["- 関わる「問題」の票は無い", "- 始められる票は無い（訳は plan.py）"])
+        self.assertIn("追跡中", self.lines("n", self.problem(10, "crest/", "問題：追跡"))[0])
+        self.assertIn("読めない（どの PR も止まる）", self.lines("k", self.problem(10, "ぜんぶ"))[0])
+
+
 class InputTests(Base):
     def test_running_helpers_are_counted_without_names(self):
         with tempfile.TemporaryDirectory() as d:

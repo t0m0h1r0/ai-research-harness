@@ -294,18 +294,49 @@ class GateTests(Base):
 
 
 class StartTextTests(Base):
-    def test_the_new_place_gets_the_new_text(self):
+    def setUp(self):
+        super().setUp()
         self.build()
-        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "ARH_TOOL": self.tool}
+        self.fake("print('- 問題（止めている）：x#1 a'); print('- 始める：x#2 b ' + ' '.join(sys.argv[1:]))")
 
-        def text(cwd):
-            p = subprocess.run([sys.executable, "-I", os.path.join(self.tool, "tools", "ops", "hooks", "session_start.py")],
-                               input=json.dumps({"cwd": cwd}), capture_output=True, text=True, env=env)
-            return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
-        new = text(self.place)
+    def fake(self, body):
+        self.write(os.path.join(self.tool, "tools", "ops", "plan.py"), "import sys\n" + body + "\n")
+
+    def text(self, cwd, **d):
+        p = subprocess.run([sys.executable, "-I", os.path.join(self.tool, "tools", "ops", "hooks", "session_start.py")],
+                           input=json.dumps({"cwd": cwd, **d}), capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "HOME": self.home, "ARH_TOOL": self.tool})
+        return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def test_the_new_place_gets_the_new_text_and_the_board(self):
+        new = self.text(self.place)
         self.assertIn(os.path.join(self.prof, "rules.md"), new)
         self.assertNotIn("docs/operations.md", new)
-        self.assertIn("docs/operations.md", text(self.home))
+        self.assertIn("- 問題（止めている）：x#1 a\n- 始める：x#2 b --brief", new)
+        self.assertNotIn("次の作業", new)
+        old = self.text(self.home)
+        self.assertIn("docs/operations.md", old)
+        self.assertNotIn("問題と、始める票", old)
+
+    def test_the_role_comes_from_the_place_or_the_title(self):
+        for cwd, title, want in ((os.path.join(self.place, "session-v"), "【K 整備】", "--role v"), (self.place, "【K 整備】", "--role k"), (self.place, "[V 検証]", "--role v"),
+                                 (self.place, "T 理論", "--role t")):
+            self.assertIn(want, self.text(cwd, session_title=title), title)
+        for title in ("CREST の仕事", "", None):
+            self.assertNotIn("--role", self.text(self.place, session_title=title))
+
+    def test_an_unreadable_board_says_so(self):
+        for body in ("sys.exit(2)", "", "import time; time.sleep(9)"):
+            self.fake(body)
+            got = self.text(self.place)
+            self.assertIn("確かめられなかった", got)
+            self.assertIn("無い、とは読まない", got)
+
+    def test_resume_is_registered_here_only(self):
+        """利用者の設定の hook は startup・clear・compact で働く。「再開」はこの場所の設定だけ：二重に出ない。"""
+        h = json.load(open(os.path.join(self.place, ".claude", "settings.json")))["hooks"]["SessionStart"]
+        self.assertEqual([x["matcher"] for x in h], ["resume"])
+        self.assertIn("session_start.py", h[0]["hooks"][0]["command"])
 
 
 if __name__ == "__main__":

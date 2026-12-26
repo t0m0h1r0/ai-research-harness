@@ -39,12 +39,13 @@ class SessionStartHookTests(unittest.TestCase):
         self.assertIn("additionalContext", json.loads(p.stdout)["hookSpecificOutput"])
 
     def test_reads_and_writes_nothing_itself(self):
-        """その 97＋#272 の順 4：hook が呼ぶのは waits.py の table と next（読むだけ）の 2 つだけ。hook 自身はファイル・網を開かない。"""
+        """その 97＋#272 の順 4：hook が呼ぶのは waits.py の table・next と plan.py --brief（どれも読むだけ）の 3 つだけ。hook 自身はファイル・網を開かない。"""
         with open(HOOK) as f:
             src = f.read()
         for bad in ("open(", "os.system", "urllib", "socket", "Popen", "shell=True", '"take"', '"done"', '"set"', '"clear"'):
             self.assertNotIn(bad, src)
-        self.assertEqual(src.count("run(["), 2)
+        self.assertEqual(src.count("run(["), 3)
+        self.assertIn('tool, "--brief", *(["--role", role]', src)
         self.assertIn('"table", role]', src)
         self.assertIn('"next", role, "--json"]', src)
 
