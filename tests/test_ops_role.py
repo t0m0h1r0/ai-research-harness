@@ -1,5 +1,8 @@
 """tools/ops/role.py（v0.2.0-2：役割を名指して起こす・止める・状態）の試験。tmux は本物（試験だけの -L の場所）、claude は
 偽（引数を書いて、名を claude にして眠るだけ）。/proc は、試験の処理だけを並べた偽の場所を渡す（このホストのほかの処理を見ない）。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import datetime as dt
 import importlib.util
 import io
@@ -324,7 +327,7 @@ class RoleTests(unittest.TestCase):
         self.assertFalse(os.path.exists(os.path.join(self.work, ".arh-roles", "a.json")))
 
     def test_bad_arguments(self):
-        for args, word in ((["start", "h"], "a〜g"), (["start", "ab"], "a〜g"), (["stop", "x"], "a〜g"),
+        for args, word in ((["start", "h"], "の 1 文字"), (["start", "ab"], "の 1 文字"), (["stop", "x"], "の 1 文字"),
                            (["start", "a", "--task", "20"], "owner/repo#番号"),
                            (["start", "a", "--task", "o/r#x"], "owner/repo#番号")):
             code, out = self.main(*args)

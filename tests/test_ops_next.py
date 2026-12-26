@@ -3,6 +3,9 @@
 偽の gh の形は gh api の実物の鍵：issues の number・labels[].name、comments の id・body・created_at・updated_at・author_association。
 再生（B 7881428376 の条件 4 の組）：12-20 05:07〜05:45 の D・C（READY が在るのに作業が見えなかった）と、全てが WAITING・FROZEN の対照。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import io
 import json
 import os

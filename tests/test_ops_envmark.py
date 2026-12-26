@@ -1,5 +1,8 @@
 """tools/ops/envmark.py（v0.3.1：「いま書いてよい環境」の印）の試験。gh は偽（応答の形は gh api の実物から：無い時は終了 1 で
 本文に "status":"404"、在る時は content〔base64〕と sha）。本物の gh は呼ばない（run を差し替える）。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import base64
 import datetime as dt
 import importlib.util

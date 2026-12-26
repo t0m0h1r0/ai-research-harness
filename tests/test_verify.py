@@ -18,7 +18,7 @@ from arh import config
 from arh import verify as vf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(HERE, "fixtures", "project_former.toml")
 MODEL = "claude-opus-5-5"
 _nets = []
 

@@ -24,9 +24,16 @@ import re
 import subprocess
 import sys
 import datetime as _dt
+import os
 import urllib.error
 import urllib.request
 from typing import Any, Callable
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    import roles as _roles  # noqa: E402
+except ImportError:                          # 空のホストの入口（deploy_entry.sh）は、このファイル 1 つだけを取って流す
+    _roles = None
 
 REPO = "t0m0h1r0/ai-research-harness"
 URL = f"https://github.com/{REPO}.git"
@@ -84,16 +91,27 @@ def tag_commit(run: Callable[..., Any], tag: str) -> str:
     return sha
 
 
+ALONE = ("【K", "【F")                      # 1 つだけで流す時の、マージの役の頭（project.toml が無い。役を替えたら、ここと deploy_entry.sh の SHA-256 も）
+
+
+def heads() -> tuple[str, ...]:
+    """承認の記録を書く役の頭：マージの役（前の役の、過去のリリースの承認も読む）。"""
+    if _roles is None:
+        return ALONE
+    t = _roles.load(env=False)
+    return t.heads(t.duty("merge", t.known))
+
+
 def approval(comments: list[dict], tag: str, commit: str) -> int:
     """#1 の承認の記録を照らし、コメントの番号を返す。"""
     form = f"**{tag} のリリースの承認。**"
     mine = []
     for c in comments:
         line = (c.get("body") or "").lstrip().split("\n", 1)[0]
-        if line.startswith("【F") and form in line and c.get("author_association") in TRUSTED:
+        if line.startswith(heads()) and form in line and c.get("author_association") in TRUSTED:
             mine.append((c, set(SHA40.findall(line))))
     if not mine:
-        raise Stop(f"#1 に {tag} の承認の記録（1 行目が固定の形の、F のコメント）が無い")
+        raise Stop(f"#1 に {tag} の承認の記録（1 行目が固定の形の、マージの役のコメント）が無い")
     named = {s for _, shas in mine for s in shas}
     if len(named) > 1:
         raise Stop(f"#1 の {tag} の承認が、違う commit を名指す物を含む（タグを動かした形）：止まる")

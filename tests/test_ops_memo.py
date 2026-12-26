@@ -1,4 +1,7 @@
 """tools/ops/memo.py（v0.5 の作業の紙の雛形と確かめ）・role.py start の添え・preserve の許す一覧の 1 行の試験。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import importlib.util
 import io
 import json
@@ -77,7 +80,7 @@ class MemoTests(unittest.TestCase):
         os.symlink(other, self.p)
         code, r, _ = self.main("check", "g")
         self.assertEqual((code, r["作業の紙"]), (1, "読めない（リンクか）"))
-        self.assertIn("a〜g", self.main("check", "x")[2])
+        self.assertIn("の 1 文字", self.main("check", "x")[2])
 
     def test_too_big_is_not_read(self):
         with open(self.p, "wb") as f:

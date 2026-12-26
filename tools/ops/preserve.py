@@ -359,7 +359,7 @@ def unpushed(run: Callable[..., Any], work: str) -> list[tuple[str, int | None, 
     読めない所は None（0 で埋めない）。場所は作業の場所からの相対。"""
     rows = []
     cands = [os.path.join(work, "basilisk-cupy")] + sorted(
-        os.path.join(work, d, r) for d in os.listdir(work) if re.fullmatch(r"session-[a-g]", d)
+        os.path.join(work, d, r) for d in os.listdir(work) if re.fullmatch(r"session-[a-z]", d)
         and os.path.isdir(os.path.join(work, d)) for r in os.listdir(os.path.join(work, d)))
     for c in cands:
         if not os.path.isdir(os.path.join(c, ".git")) or os.path.islink(c):

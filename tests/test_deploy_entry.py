@@ -2,6 +2,9 @@
 本文は新しい空の入れ物でだけ流す物なので、ここでは流さない。流さずに見られる守り：最初の命令がホストの検査・照らしの道具の
 SHA-256 が同じ版の release_check.py と同じ・照らした commit だけを取り HEAD を読む・REV にその commit を渡す・消すのは自分の
 一時の場所だけ。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import hashlib
 import os
 import re

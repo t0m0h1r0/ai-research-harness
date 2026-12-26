@@ -21,7 +21,7 @@ from arh import config  # noqa: E402
 from arh import dispatch as dp  # noqa: E402
 from tests_helpers_token import MARK, fake_token_file  # noqa: E402
 
-PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(HERE, "fixtures", "project_former.toml")
 ROOT = os.geteuid() == 0
 
 

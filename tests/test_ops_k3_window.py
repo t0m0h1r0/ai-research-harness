@@ -1,4 +1,7 @@
 """tools/ops/k3_window.py（K3 の区間の和の比べ）の試験。gh は偽の run で受ける（本物の GitHub に触れない）。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import importlib.util
 import io
 import json
@@ -12,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("k3_window", os.path.join(HERE, "..", "tools", "ops", "k3_window.py"))
 KW = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(KW)
-PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(HERE, "fixtures", "project_former.toml")
 
 
 def ev(event, t, label=None):

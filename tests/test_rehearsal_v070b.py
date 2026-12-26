@@ -4,6 +4,9 @@
 偽の gh が本物の gh を呼ばない・REV が手元の履歴に在り resume を持つ）と、(2) 最初のホストの確かめと場所の名だけを一時の場所に
 替え、取得の先を手元のリポジトリにして、本文を手元で端から端まで流す（GitHub に繋がない。偽の gh だけを通す）。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import os
 import re
 import shutil

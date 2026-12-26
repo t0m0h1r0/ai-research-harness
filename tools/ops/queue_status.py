@@ -6,8 +6,8 @@
 開いている Issue・PR を 1 行ずつ出す（PR が先）。PR は、C・E の判定（tools/ops/verdict.py の読み。手の道具と同じ 7 字以上）と、
 次の印を付ける。判断は F に残す（この道具はマージしない・ラベルを変えない）。
 - `マージ可`：C・E の最新の判定が今の head を名指す OK で、`needs:` が無く、base が main。
-- `ラベル：needs:c が残るが C は OK` など：判定とラベルが食い違う（外し忘れ・付け忘れ）。
-- `ラベル：owner が 0／2 以上`、`status:review なのに needs が無い`、`C・E とも今の head で OK なのに owner:f・status:decision でない`。
+- `ラベル：needs:<役> が残るが <役> は OK`：判定とラベルが食い違う（外し忘れ・付け忘れ）。
+- `ラベル：owner が 0／2 以上`、`status:review なのに needs が無い`、監修の役が今の head で OK なのに、マージの役の owner・status:decision でない。
 - `止まっている（H 時間）`：最後の更新から --stale-hours（既定 6）より長い。
 """
 
@@ -21,10 +21,10 @@ import time
 from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from verdict import REVIEWERS, judge, verdict  # noqa: E402
+from verdict import DESK, HANDOVER as HAND, api_reader, judge, verdict  # noqa: E402
 
 
-HANDOVER = "ラベル：C・E とも今の head で OK なのに owner:f・status:decision でない（最後に OK を出した側が付け替える）"
+HANDOVER = "ラベル：" + HAND
 
 
 def gh_api(path: str) -> object:
@@ -39,7 +39,7 @@ def _age_hours(ts: str, now: float) -> float:
 
 
 def marks(item: dict, labels: list[str], now: float, stale_h: float, pr: dict | None = None,
-          comments: list[dict] | None = None) -> list[str]:
+          comments: list[dict] | None = None, reader=None) -> list[str]:
     out = []
     owners = [l for l in labels if l.startswith("owner:")]
     needs = [l for l in labels if l.startswith("needs:")]
@@ -49,18 +49,18 @@ def marks(item: dict, labels: list[str], now: float, stale_h: float, pr: dict | 
         out.append("ラベル：status:review なのに needs が無い")
     if pr is not None:
         head = pr["head"]["sha"]
-        ok, _ = judge(pr, comments or [])
+        ok, _ = judge(pr, comments or [], reader=reader)
         if ok:
             out.append("マージ可")
-        for who, prefix in REVIEWERS.items():
+        for who, prefix in DESK.reviewers.items():
             good, _ = verdict(comments or [], prefix, head)
-            lab = f"needs:{who.lower()}"
-            if good and lab in needs:
-                out.append(f"ラベル：{lab} が残るが {who} は OK")
-        both = all(verdict(comments or [], p, head)[0] for p in REVIEWERS.values())
+            for r in DESK.members[who] if good else "":
+                if f"needs:{r}" in needs and f"ラベル：needs:{r} が残るが {who} は OK" not in out:
+                    out.append(f"ラベル：needs:{r} が残るが {who} は OK")
+        both = all(verdict(comments or [], p, head)[0] for p in DESK.reviewers.values())
         if both and not needs and not ok:
-            out.append("C・E は OK だがマージ可でない（base・状態を見る）")
-        if both and not ("owner:f" in labels and "status:decision" in labels):
+            out.append(f"{'・'.join(DESK.reviewers)} は OK だがマージ可でない（base・状態を見る）")
+        if both and not (any(f"owner:{r}" in labels for r in DESK.team.duty("merge")) and "status:decision" in labels):
             out.append(HANDOVER)                                 # #1 G 7527691127 の 2（12-08 に #232・#233 で 2 回）
     age = _age_hours(item.get("updated_at") or item.get("created_at"), now)
     if age > stale_h:
@@ -90,7 +90,7 @@ def main(argv: list[str], api=None, now: float | None = None) -> int:
             except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired) as e:
                 print(f"{kind} #{it['number']}：読めない（{e}）")
                 continue
-        m = marks(it, labels, now, stale_h, pr, comments)
+        m = marks(it, labels, now, stale_h, pr, comments, api_reader(api, repo))
         lab = ",".join(l for l in labels if l.split(":")[0] in ("owner", "status", "needs"))
         print(f"{kind} #{it['number']} [{lab}] {it.get('title', '')[:50]}" + (f" → {'；'.join(m)}" if m else ""))
     return 0

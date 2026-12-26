@@ -5,6 +5,9 @@
 触れない）／v0.7.4 から v0.7.6 で、門（arh/）と、研究のホストに置く hook の本体（session_start.py・no_wait.py）が変わらない（文の「替えないもの」の根拠）／
 **混ざる期間**（#1 の F の決め）：替える前後で、古い版（v0.7.4）と新しい版の waits.py が、互いの待ちの記録を読める。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import os
 import re
 import subprocess

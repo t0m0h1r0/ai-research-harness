@@ -4,6 +4,9 @@
 `arh_env.py update --tag <版>` を 1 回呼び、確かめが外れた時は何も呼ばない（偽の arh_env.py で、呼ばれた引数を読む。本物の /opt に
 触れない）／v0.7.4 から v0.7.5 で、門（arh/）と、研究のホストに置く hook の本体（session_start.py・no_wait.py）が変わらない（文の「替えないもの」の根拠）。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import os
 import re
 import subprocess

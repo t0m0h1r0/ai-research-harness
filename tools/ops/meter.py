@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """v0.4 Meter（ai-research-harness #200、B 7488613737）：役割が、命令 1 つで自分の今の状態を読む計測。読むだけ。
 
-    python3 -I tools/ops/meter.py [--role <a〜g>] [--work <作業の場所>] [--since <時刻>] [--until <時刻>] [--refs <owner/repo#番号> …]
+    python3 -I tools/ops/meter.py [--role <役割>] [--work <作業の場所>] [--since <時刻>] [--until <時刻>] [--refs <owner/repo#番号> …]
 
 課題の始めと終わりの差（v0.4、#1 B 7492107839 の 4）：--since・--until（UTC の ISO の時刻。--until の既定は今）を渡すと、会話の
   記録と待ちの記録を、その間の物だけで数える（会話の全体の累積ではなく、その課題のために増えた分）。--refs は、その課題の成果・
@@ -32,7 +32,7 @@ import sys
 from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from waits import ROLES, history  # noqa: E402
+from waits import ROLES, TEAM, history  # noqa: E402
 
 GAP = 300                      # 「動いていた時間」：記録の間隔が 5 分未満の区間の和（5 分以上の間は動いていないと数える）
 WATCH = 3                      # 「見張り」：同じ Bash の命令（同じ文字列）を 3 回以上流した物
@@ -115,7 +115,7 @@ def main(argv: list[str] | None = None, out=sys.stdout, env: dict | None = None,
     env = os.environ if env is None else env
     home = home or os.path.expanduser("~")
     if a.role is not None and (len(a.role) != 1 or a.role not in ROLES):
-        print("=== METER STOP：役割は a〜g の 1 文字 ===", file=out)
+        print(f"=== METER STOP：役割は {TEAM.words()} の 1 文字 ===", file=out)
         return 1
     if a.self and a.role is None:
         print("=== METER STOP：--self は --role と一緒に（--role を付けなければ、この会話の記録だけを読む） ===", file=out)

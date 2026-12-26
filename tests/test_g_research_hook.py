@@ -4,6 +4,9 @@ arh_env.py status --role g の確かめ（フックが版と同じか）の試�
 本物の git と一時の bare のリポジトリだけを使う（GitHub・本物の作業の場所・本物の漏えいの検査は使わない：漏えいの検査は、
 入力を読んで 0 で終わる偽に替える）。既知の答えの行：許す場所は通り、`design/`・main・削除・巻き戻し・枝の場所の外は止まる。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import io
 import os
 import shutil

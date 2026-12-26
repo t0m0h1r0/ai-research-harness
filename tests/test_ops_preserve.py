@@ -1,4 +1,7 @@
 """tools/ops/preserve.py（v0.1 の保全）の試験。gh は偽、置き先の遠くは手元の bare のリポジトリ（本物の git）。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import datetime as dt
 import importlib.util
 import io
