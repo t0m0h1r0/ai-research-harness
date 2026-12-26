@@ -1,0 +1,193 @@
+"""tools/ops/plan.py（始められる票の並べ方）と usage_now.py の試験。GitHub・Claude・台帳は呼ばない。"""
+import datetime
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import tomllib
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import old_team  # noqa: E402,F401
+import plan as PL  # noqa: E402
+import roles  # noqa: E402
+import usage_now as UN  # noqa: E402
+
+FIVE = os.path.join(HERE, "fixtures", "project_five.toml")
+R, H = PL.REPOS
+T0 = datetime.datetime(2026, 12, 26, 16, 0, tzinfo=datetime.timezone.utc).timestamp()
+RESET = 1798333200                                                   # 2026-12-27 01:00 UTC（実物の出力）
+OK = dict(dep="無し", weight="軽", model="Sonnet", end="表が 1 枚", limit="副 1 体・2 時間")
+
+
+def it(n, *labels, title="仕事", **f):
+    f = {**OK, **f}
+    names = dict(dep="依存", weight="重さ", model="モデルと理由", end="終わりの条件", limit="上限")
+    return dict(number=n, title=title, labels=[{"name": x} for x in labels],
+                body="".join(f"**{names[k]}**：{v}\n" for k, v in f.items() if v is not None))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.team = roles.load(FIVE)
+        with open(FIVE, "rb") as f:
+            self.cfg = tomllib.load(f)["plan"]
+        self.state = dict(now=T0, items={R: [], H: []}, helpers=[], usage=None, ledger=None, machine=None)
+
+    def run_(self, *items, **state):
+        self.state["items"][R] = list(items)
+        res = PL.plan({**self.state, **state}, self.team, self.cfg)
+        num = lambda t: int(t["id"].split("#")[1])                                                # noqa: E731
+        return [num(t) for t, _ in res["start"]], {num(t): w for t, w in res["held"]}, res
+
+    def usage(self, used, left_h, five=None):
+        u = {"seven_day": {"used": used, "resets_at": T0 + left_h * 3600}}
+        if five is not None:
+            u["five_hour"] = {"used": five, "resets_at": T0 + 3600}
+        return u
+
+
+class RemoveTests(Base):
+    def test_reasons(self):
+        start, held, _ = self.run_(
+            it(1, "owner:t"), it(2, "owner:t", dep="#1"), it(3, "owner:t", dep="#99（閉じた票）"), it(4, "owner:t", "status:backlog"), it(5, "owner:t", end=None),
+            it(6, "owner:t", dep=None), it(7, "owner:t", "status:doing"), it(8, "owner:t", "needs-user"), it(9, "owner:t", "status:review"), it(10, "owner:t", dep="あれが済んだら"))
+        self.assertEqual(start, [1, 3])
+        for n, w in {2: "依存が終わっていない：" + R + "#1", 4: "backlog", 5: "終わりの条件が無い", 6: "依存の欄が無い", 7: "進行中", 8: "ユーザーの答え", 9: "判定か決め", 10: "依存の欄が無い"}.items():
+            self.assertIn(w, held[n])
+
+    def test_fields_of_real_tickets(self):
+        """1 行に 2 つ以上の欄（研究 #892）、「無し」の後の説明に番号が在る形（基盤 #305）。"""
+        f = PL.fields("**効く物**：成果物 2。　**依存**：無し（確かめは済み）。　**重さ**：重・定理。\n**問い（1 文）**：何か\n\n## 次\n本文")
+        self.assertEqual((f["重さ"], f["依存"], f["問い"]), ("重・定理。", "無し（確かめは済み）。", "何か"))
+        t = PL.ticket(H, it(305, "owner:g", dep="無し。票の欄の書き方は、#306 の字と同じ。", limit="副 1 体・半日・3.5 コア時間・4.2 GB"), self.team)
+        self.assertEqual((t["deps"], t["dep_known"], t["owner"], t["hours"], t["core"], t["gb"]), ([], True, "k", 12.0, 3.5, 4.2))
+        self.assertEqual(PL.ticket(R, it(1, dep=f"#5（未確認）、{H}#6"), self.team)["deps"], [(R + "#5", True), (H + "#6", False)])
+
+    def test_two_or_no_owners_are_shown_apart(self):
+        _, _, res = self.run_(it(1), it(2, "owner:t", "owner:n"))
+        out = io.StringIO()
+        PL.show(res, self.team, "", out)
+        self.assertIn("担当が無いか、2 つ以上在る票（ラベルを直す）\n- ccd-two-phase#1・ccd-two-phase#2", out.getvalue())
+
+
+class OrderTests(Base):
+    def test_order_is_by_steps_not_points(self):
+        start, _, _ = self.run_(
+            it(1, "owner:t", "priority:p1", limit="1 時間"), it(2, "owner:t", "priority:p0", limit="9 日"), it(3, "owner:t", "問題", limit="9 日"),
+            it(4, "owner:t", "priority:p1", limit="9 日"), it(5, "owner:t", dep="#4"), it(6, "owner:t", dep="#4"), it(7, "owner:t", "priority:p1", dep="#1（未確認）", limit="1 分"))
+        self.assertEqual(start, [3, 2, 4, 1, 7])                      # 問題 → p0 → 後ろで 2 件待つ 4 → 1 → 未確認の依存が在る 7
+
+    def test_small_ones_fill_only_what_the_upper_does_not_wait_for(self):
+        busy = [{"model": "opus"}] * 4
+        start, held, _ = self.run_(it(1, "owner:t", "priority:p0", model="Opus"), it(2, "owner:t", "priority:p1", model="Opus"), it(3, "owner:t", "priority:p2"), helpers=busy)
+        self.assertEqual(start, [3])
+        self.assertIn("Opus の副の空き", held[1])
+        led = dict(limit=96.0, line=95.5, limit_GB=24.0, used=85.0, GB=10.0, reserved={"x": [8.0, 6.0, 14.0]})
+        start, held, _ = self.run_(it(1, "owner:n", "priority:p0", limit="30 コア時間・4 GB"), it(2, "owner:n", limit="1 コア時間・4 GB"), it(3, "owner:n", limit="副 1 体"), ledger=led)
+        self.assertEqual(start, [3])                                   # 30 × .38 = 11.4 > 8.5。小さい計算 2 は、上の 1 が待つ物を使う
+        self.assertIn("上の票が待っている資源", held[2])
+        self.assertEqual(self.run_(it(1, "owner:n", limit="20 コア時間・4 GB"), ledger=led)[0], [1])     # 20 × .38 = 7.6
+
+    def test_many_checks_stop_what_adds_checks(self):
+        wait = [it(n, "owner:k", "needs:v", "status:review") for n in (90, 91, 92)]
+        items = [it(1, "owner:t", weight="中"), it(2, "owner:t", weight="軽"), it(3, "owner:t", weight="重・定理", title="収支の 3.5 次の欠け"), it(4, "owner:v", weight="重・測り")]
+        self.assertEqual(self.run_(*items, *wait)[0], [2, 3, 4])
+        self.assertEqual(self.run_(*items, *wait[:2])[0], [1, 2, 3, 4])
+
+
+class UsageTests(Base):
+    def cap(self, u, *items):
+        start, held, res = self.run_(*items or [it(1, "owner:t")], usage=u)
+        return start, "\n".join(res["idle"])
+
+    def test_table_of_the_week(self):
+        for used, left, word, start in ((30, 84, "枠の上限まで並べる", [1]), (45, 84, "経過 50 %", [1]), (65, 84, "本線と確かめだけ", []), (91, 84, "途中を保存", []),
+                                        (70, 12, "Opus の副は 8 体まで", [1])):
+            got, idle = self.cap(self.usage(used, left))
+            self.assertIn(word, idle)
+            self.assertEqual(got, start, used)
+        self.assertEqual(self.cap(self.usage(65, 84), it(1, "owner:t"), it(2, "owner:t", "priority:p0"), it(3, "owner:v"))[0], [2, 3])
+        self.assertNotIn("8 体", self.cap(self.usage(91, 12))[1])                                  # 90 % 以上が勝つ
+        self.assertNotIn("8 体", self.cap(self.usage(85, 12))[1])                                  # 余りが 15 % に届かない
+
+    def test_five_hours_fable_and_unknown(self):
+        self.assertEqual(self.cap(self.usage(45, 84, 82))[0], [])
+        self.assertIn("不明（普段の上限で動く）", self.cap(None)[1])
+        self.assertIn("不明（普段の上限で動く）", self.cap(self.usage(50, -1))[1])                  # 過ぎたリセットの数字は使わない
+        self.assertEqual(self.cap(None)[0], [1])
+        u = {"fable": {"left": 18, "at": "2026-12-27"}}
+        got, idle = self.cap(u, it(1, "owner:t", model="Fable", weight="重・定理"), it(2, "owner:t", model="Fable", title="次数の欠け"))
+        self.assertEqual(got, [2])
+        self.assertIn("推定", idle)
+
+
+class LastNightTests(Base):
+    """親 #303 の 6 節の 3：昨夜（2026-12-26）の記録で、3 つを言い当てる。票の形は記録から組み直した物（当時は票の欄が無かった）。"""
+
+    def test_the_proof_reading_had_no_open_dependency(self):
+        """研究 #842 8096293223・#145 8096292792：#885 の頭からの通しは「切り替えの後」に置かれ、札は blocked。前提の票は無かった。"""
+        start, _, res = self.run_(it(885, "owner:v", "status:blocked", "priority:p0", title="収束の定理の通し", weight="重・定理", model="Opus", limit="副 2 体・1 日"))
+        self.assertEqual(start, [885])
+        self.assertIn("札は blocked だが、開いた依存は無い", res["start"][0][1])
+
+    def test_the_computation_was_held_by_the_limit_not_the_machine(self):
+        """台帳の show の実物（12:20 UTC。上限 24 GB）と、ユーザーが #145 8096897196 に書いた計算機の空き。"""
+        led = {"limit": 96.0, "line": 95.5, "limit_GB": 24.0, "used": 60.3, "GB": 14.1, "reserved": {
+            "A-g7_1e-3": [2.2, 0.0, 1.4], "A-g7_1e-6": [2.2, 0.0, 1.4], "r1000_60": [8.0, 3.708, 4.6], "r1000_60g114": [4.0, 0.0, 4.6],
+            "box_r.py": [2.5, 1.056, 2.4], "r1000_60g76": [4.0, 0.0, 4.6]}}
+        idle = "\n".join(self.run_(ledger=led, machine=dict(cores=32, busy=3, mem=64, used=12))[2]["idle"])
+        self.assertIn("計算を止めているのは、機械でなく枠の上限", idle)
+        full = "\n".join(self.run_(ledger=led, machine=dict(cores=32, busy=30, mem=64, used=60))[2]["idle"])
+        self.assertNotIn("機械でなく枠", full)
+
+    def test_some_of_the_week_was_left_over(self):
+        """利用枠の実物（16:13 UTC の出力：89 %、リセット 01:00 UTC）。余りは出るが、15 % には届かない。"""
+        now = datetime.datetime(2026, 12, 26, 16, 13, tzinfo=datetime.timezone.utc).timestamp()
+        idle = "\n".join(self.run_(now=now, usage={"seven_day": {"used": 89.0, "resets_at": RESET}})[2]["idle"])
+        self.assertIn("リセットの時の余りは 6 %", idle)
+
+
+class InputTests(Base):
+    def test_running_helpers_are_counted_without_names(self):
+        with tempfile.TemporaryDirectory() as d:
+            sub = os.path.join(d, ".claude", "projects", "p", "s", "subagents")
+            os.makedirs(sub)
+            for name, meta, age in (("a", {"model": "claude-opus-5-6"}, 0), ("b", {"model": "opus", "finished": True}, 0), ("c", {"model": "claude-sonnet-5-6"}, 4000), ("d", {"model": "claude-haiku-5-5"}, 0)):
+                for ext, text in ((".meta.json", json.dumps(meta)), (".jsonl", "")):
+                    p = os.path.join(sub, f"agent-{name}{ext}")
+                    with open(p, "w") as f:
+                        f.write(text)
+                    os.utime(p, (T0 - age, T0 - age))
+            self.assertEqual(PL.helpers(d, T0), [{"model": "opus"}])
+
+    def test_an_unreadable_input_is_not_an_empty_plan(self):
+        out = io.StringIO()
+        self.assertEqual(PL.main(["--state", "/nonexistent", "--profile", FIVE], out=out), 2)
+        self.assertIn("始める票が無い、とは読まない", out.getvalue())
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "s.json")
+            self.state["items"][H] = [it(1, "owner:g")]
+            with open(p, "w") as f:
+                json.dump(self.state, f)
+            out = io.StringIO()
+            self.assertEqual(PL.main(["--state", p, "--profile", FIVE], out=out), 0)
+            self.assertIn("## K 整備\n- 始める：ai-research-harness#1 仕事", out.getvalue())
+
+    def test_usage_from_the_real_event(self):
+        ev = {"type": "rate_limit_event", "rate_limit_info": {"status": "allowed_warning", "resetsAt": RESET, "rateLimitType": "seven_day", "utilization": 0.89,
+              "unifiedWindows": {"seven_day": {"utilization": 0.89, "resetsAt": RESET, "status": "allowed_warning"}}}}
+        out = io.StringIO()
+        run = lambda cmd, **k: subprocess.CompletedProcess(cmd, 0, "x\n" + json.dumps(ev) + "\n", "")    # noqa: E731
+        self.assertEqual(UN.main(run=run, out=out, now=lambda: 5.0), 0)
+        self.assertEqual(json.loads(out.getvalue()), {"at": 5.0, "seven_day": {"used": 89.0, "resets_at": RESET}})
+        self.assertEqual(UN.windows([json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 9, "rateLimitType": "five_hour"}})]),
+                         {"five_hour": {"used": None, "resets_at": 9}})                                    # 割合が出ない時は不明のまま
+        self.assertEqual(UN.main(run=lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, "", ""), out=io.StringIO()), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -10,7 +10,8 @@
   1 外す：依存が終わっていない／凍結（backlog）／ほかの札で始められない／終わりの条件が無い／資源が足りない。
   2 順：安全と問題の票 → 優先度 → 後ろで待つ票の数 → 未確認の依存が少ない → 短い。
   3 埋める：上の票が待っている資源を使わない票だけを、空きに入れる。
-  4 確かめ待ちが [plan].checks 件以上なら、確かめを増やす票を始めない（本線の欠けは除く）。
+  4 確かめの依頼（needs:）が [plan].checks 件以上なら、確かめを増やす票（重・中で、検証の役の物でない）を始めない。本線の欠け
+    （題に「欠け」）は除く。
 依存の欄：`無し` か番号。`#12（未確認）` は、終わっていなくても外さず、順だけを下げる。札が blocked でも、開いた依存が無ければ「始められる」と出す。
 """
 
@@ -65,7 +66,7 @@ def hours(text: str) -> float | None:
     return None
 
 
-def ticket(repo: str, it: dict) -> dict:
+def ticket(repo: str, it: dict, team: _roles.Team) -> dict:
     f, labels = fields(it.get("body") or ""), [x["name"] if isinstance(x, dict) else x for x in it.get("labels") or []]
     dep, limit = f.get("依存"), f.get("上限") or ""
     deps = []
@@ -74,10 +75,13 @@ def ticket(repo: str, it: dict) -> dict:
             deps.append((f"{m.group(1) or repo}#{m.group(2)}", bool(m.group(3))))
     model = next((x for x in re.findall(r"fable|opus|sonnet", (f.get("モデルと理由") or f.get("モデル") or "").lower())), None)
     owners = [n.split(":", 1)[1] for n in labels if n.startswith("owner:")]
-    return dict(id=f"{repo}#{it['number']}", title=(it.get("title") or "")[:60], labels=labels, owner=owners[0] if len(owners) == 1 else "",
+    who = owners[0] if len(owners) == 1 else ""
+    if who in tuple(team.past):                                 # 移す間：前の役の票は、引き継いだ役の列に出す
+        who = team.heirs(who)[1:2]
+    return dict(id=f"{repo}#{it['number']}", title=(it.get("title") or "")[:60], labels=labels, owner=who,
                 deps=deps, dep_known=dep is not None and (dep.startswith("無し") or bool(deps)), end=bool(f.get("終わりの条件")),
                 weight=(f.get("重さ") or "")[:4], model=model, core=number(limit, "コア時間"), gb=number(limit, "GB"), hours=hours(limit),
-                gap="本線の欠け" in (it.get("body") or "") + (it.get("title") or ""),
+                gap="欠け" in (it.get("title") or "") or "本線の欠け" in (it.get("body") or ""),
                 problem=problems.LABEL in labels, safety="安全" in (it.get("title") or ""), pr="pull_request" in it)
 
 
@@ -124,7 +128,7 @@ def usage_state(u: dict | None, cfg: dict, caps: dict, now: float) -> dict:
 
 def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
     now = state["now"]
-    ts = [ticket(r, it) for r, items in state["items"].items() for it in items]
+    ts = [ticket(r, it, team) for r, items in state["items"].items() for it in items]
     open_ = {t["id"]: t for t in ts}
     use = usage_state(state.get("usage"), cfg, {k: team.caps.get(k, 0) for k in FAMILIES}, now)
     run: dict[str, int] = {k: 0 for k in FAMILIES}
@@ -136,8 +140,8 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
     gb = led["limit_GB"] - max(led["GB"], sum(r[2] for r in led["reserved"].values())) if led and led.get("limit_GB") else None
     ratio = float(cfg.get("estimate_ratio", 1.0))
     waiting = lambda i: sum(1 for t in ts if any(d == i for d, _ in t["deps"]))        # noqa: E731
-    checks = [t["id"] for t in ts if any(n.startswith("needs:") for n in t["labels"]) or "status:review" in t["labels"]]
-    held, can = [], []
+    checks = [t["id"] for t in ts if any(n.startswith("needs:") for n in t["labels"])]           # 確かめの依頼の札が在る物
+    held, can, judges = [], [], tuple(team.duty("review_math", team.current))
     for t in ts:
         L, notes = set(t["labels"]), []
         wait = [d for d, soft in t["deps"] if d in open_ and not soft]
@@ -158,9 +162,9 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
             why = "依存が終わっていない：" + "・".join(wait)
         elif not t["end"]:
             why = "終わりの条件が無い"
-        elif use["only"] and not (t["gap"] or t["problem"] or "priority:p0" in L or t["owner"] in tuple(team.duty("review_math", team.current))):
+        elif use["only"] and not (t["gap"] or t["problem"] or "priority:p0" in L or t["owner"] in judges):
             why = "利用枠の使いが速い：本線と確かめだけ"
-        elif len(checks) >= cfg["checks"] and t["weight"].startswith(CHECKING) and not t["gap"]:
+        elif len(checks) >= cfg["checks"] and t["weight"].startswith(CHECKING) and not t["gap"] and t["owner"] not in judges:
             why = f"確かめ待ちが {len(checks)} 件（{cfg['checks']} 件以上）：確かめを増やす票を始めない"
         elif t["model"] == "fable" and use.get("fable_gap_only") and not t["gap"]:
             why = "Fable の残りが少ない：証明の欠けだけ"
@@ -202,7 +206,7 @@ def idle(state: dict, use: dict, free: dict, core, gb, start) -> list[str]:
     out = list(use["why"])
     out.append("副の空き：" + "・".join(f"{k.capitalize()} {max(v, 0)}（上限 {use['cap'].get(k, 0)}）" for k, v in free.items()))
     if any(v > 0 for v in free.values()):
-        out.append("副が空いている訳：" + ("始められる票が無い" if not start else "始められる票を全部入れても余る") if True else "")
+        out.append("副が空いている訳：" + ("始められる票が無い" if not start else "始められる票を全部入れても余る"))
     led, m = state.get("ledger"), state.get("machine")
     if led:
         out.append(f"計算の枠：今日 {led['used']:.0f} / {led['limit']:.0f} コア時間、メモリ {led['GB']:.0f} / {led.get('limit_GB') or 0:.0f} GB。"
@@ -212,8 +216,9 @@ def idle(state: dict, use: dict, free: dict, core, gb, start) -> list[str]:
     if m:
         cores, mem = m["cores"] - m["busy"], m["mem"] - m["used"]
         out.append(f"計算機：{m['cores']} コア中 {m['busy']:.0f}、メモリ {m['mem']:.0f} GB 中 {m['used']:.0f} GB を使用")
-        if led and cores >= m["cores"] / 2 and mem > max(gb or 0, 0) + 4 and (core < 1 or (gb or 0) < 4):
-            out.append("**計算が止まっているのは、機械でなく枠の上限**（機械は空いている）。上限はユーザーが決める：P 統括から 1 行")
+        if led and cores >= m["cores"] / 2 and (core < 1 or (gb is not None and gb < mem / 4)):
+            out.append(f"**計算を止めているのは、機械でなく枠の上限**：機械は {cores:.0f} コア・{mem:.0f} GB 空いているが、枠で入れられるのは "
+                       f"{max(core, 0):.0f} コア時間・{max(gb or 0, 0):.0f} GB。上限はユーザーが決める（P 統括から 1 行）")
     else:
         out.append("計算機の空き：不明")
     return out
@@ -281,7 +286,7 @@ def show(res: dict, team: _roles.Team, only: str, out) -> None:
             print(f"- 始めない：{t['id']} {t['title']}：{why}", file=out)
     lost = [x[0]["id"] for x in res["start"] + res["held"] if x[0]["owner"] not in tuple(team.current)]
     if lost and not only:
-        print("## 担当が今の役でない票（ラベルを直す）\n- " + "・".join(lost), file=out)
+        print("## 担当が無いか、2 つ以上在る票（ラベルを直す）\n- " + "・".join(lost), file=out)
     print("## 空いている資源と理由\n" + "\n".join("- " + x for x in res["idle"] if x), file=out)
 
 
