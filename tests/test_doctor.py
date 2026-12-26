@@ -15,7 +15,7 @@ from arh import doctor as dr
 from arh.__main__ import main
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(HERE, "fixtures", "project_former.toml")
 SECRET_EMAIL = "someone" + "@" + "example.org"   # 合成の値は実行時に組み立てる
 SECRET_ACCOUNT = "secret-account-name"
 SECRET_TOKEN = "gh" + "o_" + "Z" * 36

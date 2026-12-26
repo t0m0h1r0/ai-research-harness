@@ -122,6 +122,15 @@ ROLE = {
     "allow": F(list, False, _list_of(str, _str(ALLOW_RULE, "Bash(<語> <語>…:*)"))),
 }
 
+# 受け持ち（#294 の【11】）。運用の道具（tools/ops/roles.py）は、役割の文字を決め打ちせず、ここから読む
+DUTIES = {"direct", "user", "merge", "tools", "compute", "theory", "review_math", "review_quality"}
+_duties = _list_of(str, _enum(DUTIES))
+_count = lambda v: None if not isinstance(v, bool) and v >= 0 else "0 以上の数"
+ROLE["former"] = F(list, False, _list_of(str, _str(ROLE_KEY, "役割の 1 字")))   # 前の役（[former.roles] のキー）
+ROLE["duties"] = F(list, False, _duties)
+ROLE["subagents"] = F(dict, False, lambda v: None if set(v) <= {"opus", "sonnet", "fable"} and all(
+    isinstance(x, int) and _count(x) is None for x in v.values()) else "opus・sonnet・fable の 0 以上の数")   # 同時の副の数
+
 RUNTIME = {
     "kind": F(str, True, _enum({"venv", "none"})),
     "requirements": F(str, False),                     # 版を固定した依存の一覧（研究のリポジトリの中のパス）
@@ -219,6 +228,20 @@ SCHEMA = {
         "triggers": F(list, True, _list_of(str, _enum(AUDIT_TRIGGERS))),
     }),
     "roles": (True, "map", ROLE),
+    "former": (False, {                                # 前の役。過去の記録を読むため。accept = true の間は、起動・待ち・判定も受ける
+        "accept": F(bool, True),
+        "roles": F(dict, True),
+    }),
+    "verdicts": (False, {                              # 判定の重さごとに要る行の組（どれか 1 組）。空の組は「行は要らない」
+        k: F(list, True, lambda v: None if v and all(isinstance(g, list) and all(isinstance(x, str) and x for x in g)
+                                                     and len(set(g)) == len(g) for g in v) else "行の名の組の一覧（1 組以上）")
+        for k in ("重", "中", "軽")
+    }),
+    "subagents": (False, {                             # 副の数の合計と、副のモデルの版
+        "opus": F(int, True, _count), "sonnet": F(int, True, _count), "fable": F(int, True, _count),
+        "models": F(dict, True, lambda v: next((e for k, x in v.items() for e in [
+            "opus・sonnet・fable のどれか" if k not in ("opus", "sonnet", "fable") else "文字でない" if not isinstance(x, str) else _model(x)] if e), None)),
+    }),
     "verification": (False, "sections", VERIFICATION),
 }
 
@@ -266,6 +289,29 @@ def leak_findings(d: Any, allow_home_paths: bool = False) -> list[str]:
             if rx.search(s):
                 out.append(f"{path}: {what}らしい値")
     return out
+
+
+def _team_errors(d: dict) -> list[str]:
+    """前の役・受け持ち・副の数の、互いの参照。"""
+    errors, past = [], (d.get("former") or {}).get("roles") or {}
+    for r, row in past.items():
+        if not ROLE_KEY.match(r):
+            errors.append(f"former.roles.{r}: 役割のキーは英小文字 1 字")
+        _check_fields(f"former.roles.{r}", row, {"title": F(str, True), "duties": F(list, True, _duties)}, errors)
+        if r in d["roles"]:
+            errors.append(f"former.roles.{r}: 今の役と同じ字（前の字を使い回さない）")
+    for r, role in d["roles"].items():
+        errors += [f"roles.{r}.former: {x} が former.roles に無い" for x in role.get("former", []) if x not in past]
+    if any("duties" in role for role in d["roles"].values()):      # 受け持ちを書く設定では、全部の受け持ちに今の役が要る
+        held = {x for role in d["roles"].values() for x in role.get("duties", [])}
+        errors += [f"roles.*.duties: {x} の役が居ない" for x in sorted(DUTIES - held)]
+    if any({"review_math", "review_quality"} <= set(role.get("duties", [])) for role in d["roles"].values()) and set(d.get("verdicts") or {}) != {"重", "中", "軽"}:
+        errors.append("verdicts: 監修が 1 役の体制では、重・中・軽の行の組が要る")
+    for k in ("opus", "sonnet", "fable"):
+        total = (d.get("subagents") or {}).get(k)
+        if total is not None and sum((role.get("subagents") or {}).get(k, 0) for role in d["roles"].values()) > total:
+            errors.append(f"subagents.{k}: 役ごとの数の和が、合計を超える")
+    return errors
 
 
 def validate(d: dict, public: bool = True) -> list[str]:
@@ -328,6 +374,7 @@ def validate(d: dict, public: bool = True) -> list[str]:
     for r in d["roles"]:
         if not ROLE_KEY.match(r):
             errors.append(f"roles.{r}: 役割のキーは英小文字 1 字")
+    errors += _team_errors(d)
     for r, role in d["roles"].items():
         if role["runtime"] not in d["runtimes"]:
             errors.append(f"roles.{r}.runtime: runtimes に無い")

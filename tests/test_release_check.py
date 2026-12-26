@@ -1,5 +1,8 @@
 """tools/ops/release_check.py（承認済みのリリースの検証：#1 B 7528598112 の S3、F の決め直し）の試験。
 GitHub の API と git ls-remote は偽（届かない）。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import importlib.util
 import io
 import os

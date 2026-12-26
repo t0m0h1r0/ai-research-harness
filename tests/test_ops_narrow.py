@@ -1,4 +1,7 @@
 """tools/ops/ghview.py（出力を絞る）と tools/ops/queue_status.py（F の定型の確かめ）の試験。偽の API（GitHub に届かない）。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import contextlib
 import importlib.util
 import io

@@ -32,7 +32,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from verdict import HEX, JUDGE, NG_RE, OK_RE, REVIEWERS, TRUSTED, approvals, changed_paths, first_line, judge, verdict, word  # noqa: E402,F401,E501
+from verdict import DESK, HANDOVER, HEX, JUDGE, NG_RE, OK_RE, REVIEWERS, TRUSTED, api_reader, approvals, changed_paths, first_line, judge, verdict, word  # noqa: E402,F401,E501
 # 読みの規則は verdict.py の 1 つの実装（CI と同じ。B その 34 の 4：2 つの実装を作らない）
 
 
@@ -66,20 +66,20 @@ def main(argv: list[str], gh=None, run=None) -> int:
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, KeyError, TypeError) as e:
             print(f"PR {n}：文のファイルが読めない（{type(e).__name__}）")
             return 1
-        ok, lines = approvals(comments, sha, fsha)
+        ok, lines = approvals(comments, sha, fsha, str((pr.get('head') or {}).get('ref') or ''))
         for l in lines:
             print(f"PR {n}：{l}")
-        print(f"PR {n}：{'C・E・F が同じ本文（SHA-256 の全桁）を名指す' if ok else 'そろっていない（流さない・渡さない）'}")
+        print(f"PR {n}：{'・'.join([*DESK.reviewers, '/'.join(DESK.team.duty('merge').upper())]) + ' が同じ本文（SHA-256 の全桁）を名指す' if ok else 'そろっていない（流さない・渡さない）'}")
         return 0 if ok else 1
-    ok, lines = judge(pr, comments, files=files, env=dict(os.environ))
+    ok, lines = judge(pr, comments, files=files, env=dict(os.environ), reader=api_reader(gh, repo))
     sha = (pr.get("head") or {}).get("sha") or ""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         ok = False
         lines.append("head の完全な SHA が読めない")
     names = [l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)]
-    if all(verdict(comments, p, sha)[0] for p in REVIEWERS.values()) and not (
-            "owner:f" in names and "status:decision" in names):     # 判定を書いた役割が、その場で見る（#1 G 7527691127 の 2）
-        lines.append("C・E とも今の head で OK なのに owner:f・status:decision でない（最後に OK を出した側が付け替える）")
+    if all(verdict(comments, p, sha)[0] for p in DESK.reviewers.values()) and not (
+            any(f"owner:{r}" in names for r in DESK.team.duty("merge")) and "status:decision" in names):     # 判定を書いた役割が、その場で見る（#1 G 7527691127 の 2）
+        lines.append(HANDOVER)
     for l in lines:
         print(f"PR {n}：{l}")
     print(f"PR {n}：確かめた head（完全な SHA）：{sha}")

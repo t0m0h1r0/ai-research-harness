@@ -15,7 +15,7 @@ from arh import doctor as dr
 from arh.__main__ import main
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(HERE, "fixtures", "project_former.toml")
 
 
 def tree(root: str) -> dict[str, tuple[int, int, bytes | None]]:

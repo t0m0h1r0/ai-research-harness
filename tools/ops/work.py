@@ -4,11 +4,11 @@
 正本は GitHub の Issue のコメントの行（手元の台帳は作らない）。命令は `waits.py next <役割>`（このモジュールは読みの本体）。
 
 行の形（コメントの中の 1 行。行の 1 字目から始まる行だけ。字下げの行・``` と ~~~ の囲みの中の行は例として読まない）：
-    定め：  [作業] <担当 a〜g> <主|次|予備> <状態> <G/K の行（空白を含まない）> requires=<id,…> 完了=<短い条件> 止め=<短い条件>
+    定め：  [作業] <担当の役割の字> <主|次|予備> <状態> <G/K の行（空白を含まない）> requires=<id,…> 完了=<短い条件> 止め=<短い条件>
     替え：  [作業] id=<id> <状態> [by=<役割>] [requires=<承認のコメントの ID>]
 - id は `<repo>#<Issue>/<コメントの ID>.<そのコメントの中の定めの行の番号（1 から）>`。
 - 状態：READY・RUNNING・COMPUTING・WAITING・REVIEW・BLOCKED・FROZEN・DONE・REJECTED（B の 2 節）。最後の有効な行が今の状態。
-- 書き手は、コメントの 1 行目の役割の頭（【X】・【X 何か】：A〜G の 1 字の直後が空白か】）で読む（全ての役割が同じ GitHub の
+- 書き手は、コメントの 1 行目の役割の頭（【X】・【X 何か】：役割の 1 字の直後が空白か】）で読む（全ての役割が同じ GitHub の
   利用者：今の限りと同じ）。【Frozen】のような語は役割の頭と読まない。書き手の限りは
   author_association が OWNER・MEMBER・COLLABORATOR の物だけ。
 - 有効な書き手：定め・替えは B・F・その作業の担当。FROZEN・REJECTED（定めでも替えでも）は B・F だけ。凍結の解除（FROZEN から
@@ -27,10 +27,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import roles as _roles  # noqa: E402
+
+TEAM = _roles.load()
+BOSS = tuple(dict.fromkeys(TEAM.duty("direct", TEAM.known) + TEAM.duty("merge", TEAM.known)))   # 誰の作業の行も書ける役（過去の記録も読む）
 STATES = ("READY", "RUNNING", "COMPUTING", "WAITING", "REVIEW", "BLOCKED", "FROZEN", "DONE", "REJECTED")
 PRIO = {"主": 0, "次": 1, "予備": 2}
 ONLY_BF = ("FROZEN", "REJECTED")
@@ -39,11 +46,12 @@ OWNER = "t0m0h1r0"
 READ_AS = {"basilisk-cupy": "ccd-two-phase", "ccd-two-phase": "ccd-two-phase", "ai-research-harness": "ai-research-harness"}
 TARGET = re.compile(r"(basilisk-cupy|ccd-two-phase|ai-research-harness)#([0-9]+)")
 LINE = re.compile(r"^\[作業\][ \t]+(.+?)[ \t]*$")
-HEAD = re.compile(r"\s*【([A-G])(?=[\s】])")
+HEAD = re.compile(r"\s*【([A-Z])(?=[\s】])")
 FENCE = re.compile(r"^ {0,3}(```|~~~)")
 _ST = "|".join(STATES)
-DEF = re.compile(rf"^([a-g])\s+(主|次|予備)\s+({_ST})\s+(\S+)(.*)$")
+DEF = re.compile(rf"^([{TEAM.known}])\s+(主|次|予備)\s+({_ST})\s+(\S+)(.*)$")
 CHG = re.compile(rf"^id=(\S+)\s+({_ST})(.*)$")
+_BOSS = "・".join(BOSS).upper()
 MAX_PARALLEL = 8                     # 読む所のコメントを並んで読む数の上限（GitHub の二次の上限に当てない）
 WID = re.compile(r"^(ccd-two-phase|ai-research-harness)#([0-9]+)/([0-9]+)\.([0-9]+)$")
 
@@ -61,7 +69,7 @@ def writer(c: dict) -> str | None:
     if c.get("author_association") not in TRUSTED:
         return None
     m = HEAD.match(c.get("body") or "")
-    return m.group(1).lower() if m else None
+    return m.group(1).lower() if m and m.group(1).lower() in TEAM.known else None
 
 
 def lines_of(body: str) -> list[str]:
@@ -171,7 +179,7 @@ def collect(run: Callable[..., Any], places: list[str]) -> tuple[dict[str, dict]
                     k += 1
                     wid = f"{place}/{c['id']}.{k}"
                     owner_, prio, st, goal, rest = m.groups()
-                    if w is None or (w not in ("b", "f", owner_)) or (st in ONLY_BF and w not in ("b", "f")):
+                    if w is None or (w not in (*BOSS, owner_)) or (st in ONLY_BF and w not in BOSS):
                         bad.append(f"{wid}：書き手が定められない（{(w or '不明').upper()}）")
                         continue
                     req = [x for x in _field(rest, "requires", ("完了", "止め")).split(",") if x]
@@ -201,18 +209,18 @@ def resolve(items: dict[str, dict], changes: list[dict], bad: list[str],
             bad.append(f"{ch['where']}：定めの無い id（{ch['id']}）")
             continue
         w, st = ch["w"], ch["state"]
-        if w is None or w not in ("b", "f", it["owner"]):
+        if w is None or w not in (*BOSS, it["owner"]):
             bad.append(f"{ch['where']}：書き手が替えられない（{(w or '不明').upper()}）")
             continue
-        if st in ONLY_BF and w not in ("b", "f"):
-            bad.append(f"{ch['where']}：{st} は B・F の行だけ")
+        if st in ONLY_BF and w not in BOSS:
+            bad.append(f"{ch['where']}：{st} は {_BOSS} の行だけ")
             continue
         if st == "RUNNING" and it["state"] == "RUNNING":
             bad.append(f"{ch['where']}：既に RUNNING（先の取得 {it['since'][1]} が在る）")
             continue
         if it["state"] == "FROZEN" and st != "FROZEN":
-            if w not in ("b", "f"):
-                bad.append(f"{ch['where']}：凍結の解除は B・F の行だけ")
+            if w not in BOSS:
+                bad.append(f"{ch['where']}：凍結の解除は {_BOSS} の行だけ")
                 continue
             why = approval(run, ch["requires"], ch["when"]) if run is not None else "承認を読めない"
             if why:

@@ -1,6 +1,9 @@
 """tools/ops/meter.py（v0.4 Meter：役割が読む計測）の試験。会話の記録の偽物は、Claude Code 2.1.332 の実物の記録の鍵の形
 （type・timestamp・isSidechain・message.id・message.usage の 4 つの数・message.content の tool_use の name・input.command・
 isCompactSummary）から作った。1 つの応答が複数の行に分かれる形も実物のとおり。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import datetime as dt
 import importlib.util
 import io
@@ -127,7 +130,7 @@ class MeterTests(unittest.TestCase):
         code, r, out = self.main("--role", "g")
         self.assertEqual(r["待ちの時間（時間）"], "0.5、今も開いている待ち 1.0 時間")
         self.assertIn("clear の前に次の set で上書きされた待ちは入らない", out)                 # #1 E 7524568879 の Minor 2
-        self.assertIn("a〜g", self.main("--role", "x")[2])
+        self.assertIn("の 1 文字", self.main("--role", "x")[2])
 
     def test_role_of_another_conversation_is_unmeasured(self):
         """#65 F 7504600566：--role c・e が、呼んだ会話（F）の記録を出した。--self が無ければ、会話の記録の行は未計測。"""

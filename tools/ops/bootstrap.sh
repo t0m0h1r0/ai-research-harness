@@ -2,17 +2,17 @@
 # v0.1 の立ち上げ（ai-research-harness #1、B 7454506851 の順 2、F 7456233572）。新しい LXC（Debian 13）の root の端末で 1 回。
 # 人の操作は 2 回（LXC を作る・この台本を流す文を 1 回貼る）、時刻の条件なし。待ち（取得・展開・ログイン）は台本が持つ。
 #
-#   REV=<基盤のコミット 40 桁> bash bootstrap.sh            本番：ログインし、最後に試しの役割（既定 g）の会話を開く
+#   REV=<基盤のコミット 40 桁> bash bootstrap.sh            本番：ログインし、最後に試しの役割（既定は基盤の道具の役）の会話を開く
 #   REV=<…> ARH_REHEARSAL=1 bash bootstrap.sh               通し稽古（試験用の LXC）：場所を /var/tmp/arh-rehearsal の下に、
 #                                                            ログイン・会話・venv をしない。写しは --from-archive の書庫のファイル
 # 段：0 ホストの検査 → 1 apt → 2 Claude Code（版を固定） → 3 gh のログイン → 4 基盤の道具を REV で取る → 5 restore.py → 6 会話
 set -eu
 CLAUDE_VERSION=2.1.332
-ROLE=${ROLE:-g}
+ROLE=${ROLE:-}                                                    # 省けば、段 4 で基盤の道具の役（project.toml）
 REV=${REV:?REV（基盤のコミット 40 桁）が要る}
 stop() { echo "=== BOOTSTRAP ABORT step=$1 ==="; exit 1; }
 [[ "$REV" =~ ^[0-9a-f]{40}$ ]] || stop "rev（40 桁でない）"
-[[ "$ROLE" =~ ^[a-g]$ ]] || stop "role（a〜g の 1 文字）"
+[[ "$ROLE" =~ ^[a-z]?$ ]] || stop "role（1 文字）"
 [ "$(id -u)" = 0 ] || stop "root（root で流す）"
 if [ "${ARH_REHEARSAL:-0}" = 1 ]; then
   BASE=/var/tmp/arh-rehearsal; WORK=$BASE/work; RHOME=$BASE/home; OPT=$BASE/opt
@@ -52,6 +52,8 @@ T=$(mktemp -d /var/tmp/arh-bootstrap-XXXXXX)
 trap 'rm -rf "$T"' EXIT
 git clone -q https://github.com/t0m0h1r0/ai-research-harness.git "$T/h" && git -C "$T/h" checkout -q "$REV" \
   && [ "$(git -C "$T/h" rev-parse HEAD)" = "$REV" ] || stop "harness-rev"
+ROLE=${ROLE:-$(PYTHONPATH="$T/h/tools/ops" python3 -c "import roles; print(roles.load(env=False).lead('tools'))")} || stop "role（project.toml から読めない）"
+[[ "$ROLE" =~ ^[a-z]$ ]] || stop "role（project.toml から読めない）"
 echo "== 4 基盤の道具：$(git -C "$T/h" rev-parse --short HEAD)"
 # 5：復元（写しを戻し、道具・hook・作業の場所・venv を作る。既に在る物は上書きしない）
 if [ "${ARH_REHEARSAL:-0}" = 1 ]; then
@@ -70,6 +72,7 @@ cd "$WORK/session-$ROLE"
 trap - EXIT
 rm -rf "$T"                                                     # exec の後は trap が走らないので先に消す（E 7456326040 の軽微 1）
 # 復元の確かめの会話は読むだけ（F 7456233572：読むだけの範囲。今の環境の同じ役割と並んで書かないため）。ARH_TRIAL=0 で外す
+READ=$(PYTHONPATH="$OPT/arh-tool/tools/ops" python3 -c "import roles, sys; print(roles.load(env=False).reading(sys.argv[1]))" "$ROLE") || stop "role（読む物）"
 NOTE=""
 [ "${ARH_TRIAL:-1}" = 1 ] && NOTE="これは新しい環境への復元の後の確かめです。GitHub に書かないでください（コメント・ラベル・Issue・PR・push をしない）。自分のキューを読み、未完了の仕事を 1 つ選び、何から再開するかを答えるだけにしてください。"
-exec claude "あなたは役割 $(echo "$ROLE" | tr a-g A-G)。$WORK/CLAUDE.md と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の自分の行を読み、自分のキュー（GitHub の owner:$ROLE・needs:$ROLE、PR を含む）から始めてください。$NOTE"
+exec claude "あなたは役割 $(echo "$ROLE" | tr a-z A-Z)。$WORK/CLAUDE.md と、${READ}読み、自分のキュー（GitHub の owner:$ROLE・needs:$ROLE、PR を含む）から始めてください。$NOTE"

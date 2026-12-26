@@ -5,6 +5,9 @@ v0.6.0 の文の試験と同じ作り：文の本体を文書から取り出し�
 確かめてから流す）。見る物：文の後に push の前の門の本体が終了 0 で通る事・hook が照らした中身で、決まった文を出す事。通らない時は、
 3 つとも替える前に戻して止まる事。戻す文は、替える文と 1 行目の向きだけが違う事。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import hashlib
 import os
 import re

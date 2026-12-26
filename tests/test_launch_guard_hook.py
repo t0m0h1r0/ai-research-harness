@@ -1,4 +1,7 @@
 """tools/ops/hooks/launch_guard.py（起動の道具の中身を実行の直前に照らす hook。ARH48 の版 2）の試験。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import hashlib
 import importlib.util
 import json

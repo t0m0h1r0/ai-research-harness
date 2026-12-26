@@ -3,7 +3,7 @@
 F の harness #65）。規約・研究の目的・いまのタスク・未解決の事項・承認の事項・安全の制約を、圧縮や会話の記憶に頼らず、
 正本から読み直させる。決まった文に、**その役割の待ちの今の状態の短い表**を足す（ユーザーの指示その 97、#1 B 7529504915：
 始めの hook から、共通の待ちの確かめ〔waits.py table：会話の更新・統合のコマンド・K3 と同じ 1 つの判定〕を呼ぶ）。
-- 役割は、入力の cwd（無ければ今の場所）の中の `session-<a〜g>` で読む。分からなければ、表を足さない（文だけ）。
+- 役割は、入力の cwd（無ければ今の場所）の中の `session-<役割の 1 字>` で読む。分からなければ、表を足さない（文だけ）。
 - 呼ぶのは `python3 -I <共有の道具>/tools/ops/waits.py --work <作業の場所> table <役割>` の 1 つだけ。**待ちが無い時は、
   GitHub を読まずに終わる**（table の作り）。書く物は無い。
 - **異常の時も立ち上がりを止めない**：決めた時間（TIMEOUT 秒。Claude の設定の hook の上限 SETTINGS_TIMEOUT より 2 秒以上短い：v0.6.3）で打ち切り、GitHub に繋がらない・回数の上限・認証・命令の
@@ -45,10 +45,10 @@ NOTE = ("- 状態が「まだ」「分からない」の待ちに依る作業・
 
 
 def role_of(cwd: str) -> tuple[str, str] | None:
-    """cwd の中の session-<a〜g> から (役割, 作業の場所)。無ければ None。"""
+    """cwd の中の session-<役割の 1 字> から (役割, 作業の場所)。無ければ None。"""
     parts = os.path.abspath(cwd or ".").split(os.sep)
     for i in range(len(parts) - 1, -1, -1):
-        m = re.fullmatch(r"session-([a-g])", parts[i])
+        m = re.fullmatch(r"session-([a-z])", parts[i])
         if m:
             return m.group(1), os.sep.join(parts[:i]) or os.sep
     return None

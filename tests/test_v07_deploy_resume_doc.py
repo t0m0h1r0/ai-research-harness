@@ -3,6 +3,9 @@
 見る物：文書が名指す基盤のファイルが在る事（研究のリポジトリの物は除く）・再開の段の印（`mark <段>`）が arh_env.py の
 RESUME_STEPS と同じ並び・`resume` の `--old` の値が arh_env.py の選びと同じ・`claim` の引数が envmark.py に在る事。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import os
 import re
 import sys

@@ -15,7 +15,7 @@ from arh import admin as ad
 from arh import deploy as dp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(HERE, "fixtures", "project_former.toml")
 
 
 class User:

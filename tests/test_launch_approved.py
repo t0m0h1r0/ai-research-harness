@@ -1,6 +1,9 @@
 """tools/ops/launch_approved.py（研究用の計算の起動だけを通す道具。ユーザーの判断その 61 の 3）の試験。
 GitHub は偽の API（木と許可のコメント）で受け、作業の場所は普通のファイルで作る。git も実の gh も使わない。
 起動は偽の run で受け、何も流さない。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import contextlib
 import hashlib
 import importlib.util

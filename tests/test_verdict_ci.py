@@ -1,4 +1,7 @@
 """tools/ops/verdict.py の CI の入口と、CI だけの規則（完全な SHA・編集・守る場所）の試験。GitHub に届かない偽物の http。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import importlib.util
 import json
 import os
@@ -248,7 +251,7 @@ class WorkflowTextTests(unittest.TestCase):
         self.assertNotIn("\n  pull_request:", self.t)                     # PR の定義で走る出来事を使わない
         self.assertNotIn("ref:", self.t)                                   # checkout は既定の枝（PR の head を取らない）
         self.assertNotIn("github.event.pull_request.head", self.t)
-        self.assertIn("sparse-checkout: tools/ops/verdict.py", self.t)
+        self.assertIn("sparse-checkout: |\n            /tools/ops/verdict.py\n            /tools/ops/roles.py\n            /profiles/basilisk-cupy/project.toml\n", self.t)
 
     def test_minimal_permissions(self):
         block = self.t.split("permissions:", 1)[1].split("concurrency:", 1)[0]

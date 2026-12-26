@@ -1,5 +1,8 @@
 """tools/ops/waits.py（v0.3.0：待ちの理由の記録と止まりの検出）の試験。gh は偽（鍵の名は gh api の実物の出力から：
 issues の state・pull_request、pulls の merged、comments の body・created_at・updated_at・author_association）。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import datetime as dt
 import importlib.util
 import io
@@ -95,7 +98,7 @@ class WaitsTests(unittest.TestCase):
             self.assertEqual(len(f.readlines()), 2)                               # 履歴は足すだけ
 
     def test_set_refuses_bad_input(self):
-        for args, word in ((["set", "h", "merge", "basilisk-cupy#1"], "a〜g"),
+        for args, word in ((["set", "h", "merge", "basilisk-cupy#1"], "の 1 文字"),
                            (["set", "g", "wait", "basilisk-cupy#1"], "種類は"),
                            (["set", "g", "merge", "other-repo#1"], "相手は"),
                            (["set", "g", "merge", "file:/x"], "相手は"),
@@ -299,7 +302,7 @@ class WaitsTests(unittest.TestCase):
         lines = out.splitlines()
         self.assertIn("c\tGitHub のキューを確認：basilisk-cupy#518（待っていたマージが済んだ。waits.py clear c の後に続きを）", lines)
         self.assertIn("d\t（キューが空：B が先の仕事を足す）", lines)
-        self.assertIn("b\t（キューが空：F が先の仕事を足す）", lines)
+        self.assertIn("b\t（キューが空：B が先の仕事を足す）", lines)
         self.assertFalse([x for x in lines if x.startswith(("g\t", "a\t"))])      # 待っている・キューあり は出さない
         with self.assertRaises(SystemExit):                                       # 2 つの出し方は同時に選べない
             self.main("check", "--lines", "--json")
@@ -357,7 +360,7 @@ class WaitsTests(unittest.TestCase):
         for bad in ("ab", "../x", "h"):
             code, out = self.main("notified", bad)
             self.assertEqual(code, 1, bad)
-            self.assertIn("a〜g", out)
+            self.assertIn("の 1 文字", out)
         self.assertEqual(self.main("notified", "c", at=T0 + dt.timedelta(minutes=5))[0], 0)
         with open(os.path.join(self.work, ".arh-waits", "c.log")) as f:
             lines = [json.loads(x) for x in f]

@@ -3,6 +3,9 @@
 偽の gh の形は gh api の実物の鍵（読み：test_ops_next.py と同じ。書き：POST の答えのコメントの id・body・created_at）。
 二重の取得は、偽の gh の POST の時に、別の取得の行を先か後に差し込んで再生する。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import io
 import json
 import os

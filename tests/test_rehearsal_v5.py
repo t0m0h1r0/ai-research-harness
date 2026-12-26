@@ -1,6 +1,9 @@
 """tools/ops/rehearsal_v5.sh（利用者の文の版 5〔起こし役〕の稽古の本文）の、流さずに見られる守りの試験。
 本文は試験用のホストでだけ流す。ここで見る物：構文・ホストの確かめが最初・消すのは稽古の場所だけ・起こし役と照らしの道具の
 SHA-256 が版 5 の文と起こし役の値と同じ・照らした commit を REV にして、v0.6.1 の稽古と同じ段（s2 以後）を流す事。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import hashlib
 import os
 import re

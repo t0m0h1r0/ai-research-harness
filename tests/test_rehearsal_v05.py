@@ -5,6 +5,9 @@
 その版の bootstrap.sh・restore.py・preserve.py が本文の使う形（--check-gates・稽古の場所）を持つ事、MANIFEST の形が
 G の手元の本物の形の写し（rehearsal の expect）と同じ鍵を持つ事。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import os
 import re
 import subprocess

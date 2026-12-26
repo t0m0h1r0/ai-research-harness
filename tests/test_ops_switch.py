@@ -1,5 +1,8 @@
 """tools/ops/switch.py（v0.3.2：切り替えの手順の確かめ、読むだけ）の試験。gh・tmux は偽（応答の形は gh api の実物から：contents の
 一覧は name の配列、無い時は終了 1 で本文に "status":"404"）。/proc は試験の処理だけを並べた偽の場所。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import base64
 import datetime as dt
 import importlib.util

@@ -1,5 +1,8 @@
 """tools/ops/hooks/no_wait.py（前面の待ち・見張りを拒む hook。ユーザーの判断その 40 の 2）の試験。止める形・通す形の表と、
 連打の数え方（置き換えの防ぎ）、hook の入出力の形。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import importlib.util
 import json
 import os

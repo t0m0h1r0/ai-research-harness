@@ -6,6 +6,9 @@
   - 新しいクローン（init.templateDir）・復元（restore.py の門の置き方）・版上げ（写しと pin を替える）の後も、門が働く。
 偽の置き場・偽の禁止の値・手元の bare だけを使う。本物の /opt・利用者の git の設定は読まない。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import importlib.util
 import os
 import shutil

@@ -2,7 +2,7 @@
 """v0.1 の復元（ai-research-harness #1、B 7454506851 の順 2、F 7456233572）：新しい LXC で、保全の写しから今の運用を戻す。
 
     python3 -I tools/ops/restore.py [--from-archive <書庫のファイル>] [--work <作業の場所>] [--home <ホーム>]
-                                    [--opt <道具の置き場の親>] [--roles abcdefg] [--no-clone] [--no-venv] [--dry-run]
+                                    [--opt <道具の置き場の親>] [--roles <役割の字の並び。既定は今の役の全部>] [--no-clone] [--no-venv] [--dry-run]
 
 前提：bootstrap.sh が apt・Claude Code・gh のログインを済ませた後に流す（root で）。
 写しの取り先：既定は保全の置き先（tools/ops/preserve.py の DEST、非公開）の最新の snapshots/<日時>/。--from-archive は
@@ -64,11 +64,13 @@ import tempfile
 from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import roles as _roles  # noqa: E402
 import preserve as _pv  # noqa: E402  DEST・slug・GIT_AUTH を同じ物に
 
 RESEARCH = "https://github.com/t0m0h1r0/ccd-two-phase.git"   # 名称の変更の段 2。ローカルのディレクトリ名は段 3 まで basilisk-cupy
 HARNESS = "https://github.com/t0m0h1r0/ai-research-harness.git"
-HARNESS_ROLES = set("cefg")
+TEAM = _roles.load()
+HARNESS_ROLES = {r for d in ("review_math", "review_quality", "merge", "tools") for r in TEAM.duty(d)}   # 基盤のクローンも作る役
 HOOKS = ("session_start.py", "no_wait.py")
 NO_UPDATE = ("claude/settings.json",)          # 差の戻しで書かない物（許可の設定）
 
@@ -396,7 +398,7 @@ def check_gates(run, work: str, opt: str, out) -> int:
         g_tmpl = None
     rows, bad = [], 0
     places = [("共通", work)] + [(n[len("session-"):].upper(), os.path.join(work, n))
-                                  for n in sorted(os.listdir(work)) if re.fullmatch(r"session-[a-g]", n)]
+                                  for n in sorted(os.listdir(work)) if re.fullmatch(r"session-[a-z]", n)]
     for owner, base in places:
         for repo in sorted(os.listdir(base)) if os.path.isdir(base) else []:
             c = os.path.join(base, repo)
@@ -412,7 +414,7 @@ def check_gates(run, work: str, opt: str, out) -> int:
                 with open(h, encoding="utf-8", errors="replace") as f:
                     body = f.read()
                 state = "ひな形と同じ" if tmpl is not None and body == tmpl else "中身が違う（読む人が確かめる）"
-                if state != "ひな形と同じ" and owner == "G" and g_tmpl is not None and body == g_tmpl \
+                if state != "ひな形と同じ" and owner.lower() in TEAM.duty("tools", TEAM.known) and g_tmpl is not None and body == g_tmpl \
                         and not os.path.islink(h) and RESEARCH_ORIGIN.search(origin_url(run, c)):
                     state = "G のフック（版と同じ。最後に門を呼ぶ）"
             bad += state in ("無い", "core.hooksPath で使われない")
@@ -440,7 +442,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
     ap.add_argument("--home", default=os.path.expanduser("~"))
     ap.add_argument("--opt", default="/opt")
-    ap.add_argument("--roles", default="abcdefg")
+    ap.add_argument("--roles", default=TEAM.current)
     ap.add_argument("--no-clone", action="store_true")
     ap.add_argument("--no-venv", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
@@ -452,8 +454,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     a = ap.parse_args(argv)
     if a.check_gates:
         return check_gates(run, a.work, a.opt, out)
-    if not re.fullmatch(r"[a-g]+", a.roles):
-        print("=== RESTORE STOP：--roles は a〜g の文字 ===", file=out)
+    if not a.roles or set(a.roles) - set(TEAM.active):
+        print(f"=== RESTORE STOP：--roles は {TEAM.words()} の文字 ===", file=out)
         return 1
     if a.update or a.snapshot or a.expect_base:
         return update(a, run, out)

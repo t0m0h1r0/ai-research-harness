@@ -16,7 +16,7 @@ from arh import dispatch as dp
 from arh import queue as q
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(HERE, "fixtures", "project_former.toml")
 NOW = q._parse_ts("2026-01-10T12:00:00Z")
 
 FAKE = f"""#!{sys.executable}
