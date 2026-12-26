@@ -230,6 +230,7 @@ class GateTests(Base):
         opus, sonnet = self.talk(OPUS), None
         self.assertEqual(self.hook(effort=e("high"), transcript_path=opus), "")
         self.assertIn("主の深さが medium、固定は high", self.hook(effort=e("medium"), transcript_path=opus))
+        self.talk(OPUS, agent="q9")
         self.assertEqual(self.hook(effort=e("medium"), transcript_path=opus, agent_id="q9"), "")            # 副の深さは見ない
         self.assertEqual(self.hook(transcript_path=opus), "")                                               # 入力に無ければ何もしない
         sonnet = self.talk(SONNET)
@@ -237,6 +238,12 @@ class GateTests(Base):
         self.assertIn("固定は medium", self.hook(effort=e("high"), transcript_path=sonnet))
         v = os.path.join(self.place, "session-v")
         self.assertIn("【V 検証】の主の深さが xhigh、固定は medium", self.hook(v, effort=e("xhigh"), transcript_path=sonnet))
+        toml = os.path.join(self.prof, "project.toml")                                                      # V だけ上げた時：役の場所の中では V の値だけ
+        a, b = open(toml).read().split("[roles.v]")
+        self.write(toml, a + "[roles.v]" + b.replace('effort = "medium"', 'effort = "high"', 1))
+        self.assertEqual(self.hook(v, effort=e("high"), transcript_path=sonnet), "")
+        self.assertIn("【V 検証】の主の深さが medium、固定は high", self.hook(v, effort=e("medium"), transcript_path=sonnet))
+        self.assertEqual(self.hook(effort=e("medium"), transcript_path=sonnet), "")
 
     def test_the_first_record_is_waited_for(self):
         t = self.sid + ".jsonl"
