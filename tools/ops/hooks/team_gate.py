@@ -5,10 +5,12 @@
   1. 親の場所の CLAUDE.md が、体制の正本の版（profiles の CLAUDE.md）と違う・無い。
   2. 動いているモデルの版が、project.toml の固定と違う。モデルは、入力の `model`（新しい版の Claude Code）か、会話の記録の最後の応答で
      読む。opus・sonnet・fable の系の物は [subagents].models の版だけ。役の場所（session-<ID>）では、主はその役の model だけ。
-     まだ応答の記録が無い時は、次の道具の前に照らす。ほかの系（検索の取り次ぎなど、固定の無い物）には何もしない。
-  3. 副が副を起こす。副を、モデルの名の引数で起こす（名では版が決まらない。副の定義 opus・sonnet・fable を使う）。
+     始めの 1 回は、応答の記録が書かれるのを少し（2 秒まで）待つ。それでも無ければ、次の道具の前に照らす。ほかの系（検索の取り次ぎなど、固定の無い物）には何もしない。
+  3. 主の深さが、project.toml の役の effort と違う（入力の `effort.level` で読む。主だけ。副の深さは、副の定義に書いた時だけ決まる）。
+  4. 副が副を起こす。副を、モデルの名の引数で起こす（名では版が決まらない。副の定義 opus・sonnet・fable を使う）。
 project.toml が読めない時も拒む（照らせないまま流さない）。直すのは人：`team.py fix`（拒む文に出る）。
-限り：この hook の登録を消せば働かない（team.py check で見える）。会話の記録は少し遅れて書かれるので、替わった直後の 1 回は通り得る。
+限り：この hook の登録を消せば働かない（team.py check で見える）。会話の途中でモデルが替わった直後の 1 回は、記録が前の版のままで
+通り得る。親の場所でなく、その下の場所で起こした会話には、設定が読まれず掛からない。
 """
 
 from __future__ import annotations
@@ -17,12 +19,14 @@ import json
 import os
 import re
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import roles as _roles  # noqa: E402
 
 TAIL = 1 << 20
+WAIT = 20                      # 0.1 秒ずつ
 FAMILY = re.compile(r"claude-(opus|sonnet|fable)-")
 
 
@@ -52,7 +56,12 @@ def model_of(p: dict) -> str:
     path = str(p.get("transcript_path") or "")
     if p.get("agent_id"):
         path = os.path.join(path[:-len(".jsonl")] if path.endswith(".jsonl") else path, "subagents", f"agent-{p['agent_id']}.jsonl")
-    return last_model(path) if path else ""
+    for _ in range(WAIT if path else 0):                          # 始めの 1 回：応答の記録が書かれるのを少しだけ待つ
+        got = last_model(path)
+        if got:
+            return got
+        time.sleep(0.1)
+    return ""
 
 
 def why_model(got: str, team: _roles.Team, role: str) -> str:
@@ -69,6 +78,18 @@ def why_model(got: str, team: _roles.Team, role: str) -> str:
     return ""
 
 
+def why_effort(p: dict, model: str, team: _roles.Team, role: str) -> str:
+    """主の深さが、project.toml の役の effort と違えば理由。役が分からない時は、そのモデルを使う役のどれかと合うかだけ。
+    深さが入力に無い時（深さの無いモデルなど）は何もしない。"""
+    got = (p.get("effort") or {}).get("level") if isinstance(p.get("effort"), dict) else None
+    ids = role or "".join(r for r in team.current if team.rows[r].get("model") == re.sub(r"\[[^\]]*\]$", "", model))
+    want = {str(team.rows[r].get("effort")) for r in ids}
+    if not got or not want or got in want:
+        return ""
+    who = f"【{team.title(role)}】の" if role else ""
+    return f"{who}主の深さが {got}、固定は {'か '.join(sorted(want))}"
+
+
 def decide(p: object, place: str) -> dict | None:
     """place は、登録の命令が渡す親の場所（会話がほかの場所へ移っても、照らしは外れない）。"""
     p = p if isinstance(p, dict) else {}
@@ -79,10 +100,11 @@ def decide(p: object, place: str) -> dict | None:
         want = _roles.read(os.path.join(team.place, "CLAUDE.md"))
         if want is None or _roles.read(os.path.join(place, "CLAUDE.md")) != want:
             return deny(f"親の場所の CLAUDE.md が、体制の正本の版と違う（どちらかが無い時も）。{fix}")
-        role = "" if p.get("agent_id") else _roles.role_in(cwd, place)
-        why = why_model(model_of(p), team, role if role in tuple(team.current) else "")
+        role, model = "" if p.get("agent_id") else _roles.role_in(cwd, place), model_of(p)
+        role = role if role in tuple(team.current) else ""
+        why = why_model(model, team, role) or ("" if p.get("agent_id") else why_effort(p, model, team, role))
         if why:
-            return deny(f"{why}。仕事を続けず、この事だけをユーザーに 1 行で知らせる（モデルを選び直すのは人）。")
+            return deny(f"{why}。仕事を続けず、この事だけをユーザーに 1 行で知らせる（モデルと深さを選び直すのは人）。")
     except Exception as e:                                       # noqa: BLE001
         return deny(f"体制の正本（project.toml）を照らせない（{type(e).__name__}）。{fix}")
     if p.get("tool_name") in ("Agent", "Task"):

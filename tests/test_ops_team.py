@@ -178,7 +178,7 @@ class GateTests(Base):
     def talk(self, *models, agent=None):
         path = os.path.join(self.sid, "subagents", f"agent-{agent}.jsonl") if agent else self.sid + ".jsonl"
         rows = [{"type": "user", "timestamp": "2026-12-27T01:00:00Z", "message": {"content": "x"}}]
-        rows += [{"type": "assistant", "message": {"model": m}} for m in models] + [{"type": "assistant", "message": {"model": "<synthetic>"}}]
+        rows += [{"type": "assistant", "effort": "high", "message": {"model": m}} for m in models] + [{"type": "assistant", "message": {"model": "<synthetic>"}}]
         self.write(path, "".join(json.dumps(r) + "\n" for r in rows))
         return self.sid + ".jsonl"
 
@@ -224,6 +224,46 @@ class GateTests(Base):
         self.talk(OPUS, agent="q1")
         self.assertEqual(self.hook(v, transcript_path=t, agent_id="q1"), "")             # 副は、主の役のモデルに縛られない
 
+    def test_effort_of_the_main_talk(self):
+        """project.toml の深さ：Opus の役は high、Sonnet の役は medium（B 8095689098）。"""
+        e = lambda x: {"level": x}
+        opus, sonnet = self.talk(OPUS), None
+        self.assertEqual(self.hook(effort=e("high"), transcript_path=opus), "")
+        self.assertIn("主の深さが medium、固定は high", self.hook(effort=e("medium"), transcript_path=opus))
+        self.talk(OPUS, agent="q9")
+        self.assertEqual(self.hook(effort=e("medium"), transcript_path=opus, agent_id="q9"), "")            # 副の深さは見ない
+        self.assertEqual(self.hook(transcript_path=opus), "")                                               # 入力に無ければ何もしない
+        sonnet = self.talk(SONNET)
+        self.assertEqual(self.hook(effort=e("medium"), transcript_path=sonnet), "")
+        self.assertIn("固定は medium", self.hook(effort=e("high"), transcript_path=sonnet))
+        v = os.path.join(self.place, "session-v")
+        self.assertIn("【V 検証】の主の深さが xhigh、固定は medium", self.hook(v, effort=e("xhigh"), transcript_path=sonnet))
+        toml = os.path.join(self.prof, "project.toml")                                                      # V だけ上げた時：役の場所の中では V の値だけ
+        a, b = open(toml).read().split("[roles.v]")
+        self.write(toml, a + "[roles.v]" + b.replace('effort = "medium"', 'effort = "high"', 1))
+        self.assertEqual(self.hook(v, effort=e("high"), transcript_path=sonnet), "")
+        self.assertIn("【V 検証】の主の深さが medium、固定は high", self.hook(v, effort=e("medium"), transcript_path=sonnet))
+        self.assertEqual(self.hook(effort=e("medium"), transcript_path=sonnet), "")
+
+    def test_the_first_record_is_waited_for(self):
+        t = self.sid + ".jsonl"
+        late = subprocess.Popen([sys.executable, "-c", "import sys, time, os; time.sleep(.7); os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True); "
+                                 "open(sys.argv[1] + '.t', 'w').write(sys.argv[2] + chr(10)); os.rename(sys.argv[1] + '.t', sys.argv[1])", t,
+                                 json.dumps({"type": "assistant", "message": {"model": "claude-opus-5-5"}})])
+        got = self.hook(transcript_path=t)
+        late.wait()
+        self.assertIn("固定は claude-opus-5-6", got)
+
+    def test_effort_of_a_helper_is_written_only_when_decided(self):
+        p = os.path.join(self.place, ".claude", "agents", "opus.md")
+        self.assertNotIn("effort", open(p).read().split("---")[1])
+        toml = os.path.join(self.prof, "project.toml")
+        s = open(toml).read()
+        self.write(toml, s.replace("[subagents]\n", '[subagents]\nefforts = { opus = "high" }\n'))
+        self.assertIn("違う\t.claude/agents/opus.md", self.team("check", self.place)[1])
+        self.team("fix", self.place)
+        self.assertIn("\neffort: high\n---\n", open(p).read())
+
     def test_how_helpers_are_started(self):
         ok = {"subagent_type": "opus", "prompt": "x"}
         self.assertEqual(self.hook(tool_name="Agent", tool_input=ok), "")
@@ -237,7 +277,7 @@ class GateTests(Base):
         self.write(os.path.join(self.sid, "subagents", "agent-q1.meta.json"), json.dumps({"agentType": "sonnet"}))
         code, out = self.team("models", self.place)
         self.assertEqual(code, 0, out)
-        self.assertIn(f"| 2026-12-27T01:00:00 | 副 sonnet | {SONNET}（1） | 同じ |", out)
+        self.assertIn(f"| 2026-12-27T01:00:00 | 副 sonnet | {SONNET}（1） | high（1） | 同じ |", out)
         self.assertNotIn("s1", out)
         self.talk(OPUS, "claude-fable-5-1")
         self.assertEqual(self.team("models", self.place)[0], 1)

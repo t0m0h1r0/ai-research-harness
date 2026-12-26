@@ -240,6 +240,8 @@ SCHEMA = {
     }),
     "subagents": (False, {                             # 副の数の合計と、副のモデルの版
         "opus": F(int, True, _count), "sonnet": F(int, True, _count), "fable": F(int, True, _count),
+        "efforts": F(dict, False, lambda v: None if set(v) <= {"opus", "sonnet", "fable"} and set(map(str, v.values())) <= EFFORTS
+                     else "opus・sonnet・fable の深さ（省いた系は決めない）"),
         "models": F(dict, True, lambda v: next((e for k, x in v.items() for e in [
             "opus・sonnet・fable のどれか" if k not in ("opus", "sonnet", "fable") else "文字でない" if not isinstance(x, str) else _model(x)] if e), None)),
     }),
