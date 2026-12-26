@@ -58,7 +58,9 @@ class ScopeTests(Base):
         self.assertEqual(self.stops("docs/notes/187_x.md", "tools/a.py"), [])                 # 範囲の外
         self.assertEqual(self.stops("docs/notes/192_local_balance_theorem.md", body="直し\n\n対策：#893\n"), [])
         self.assertEqual(self.stops("docs/notes/192_local_balance_theorem.md", repo=H), [])   # 別のリポジトリの同じ道
-        for body in ("対策：#894", "#893 の対策です", "対策は #893", "対策：893"):               # 名指しの形は 1 つ
+        self.assertEqual(self.stops("formal/CrestFormal/BudgetChain.lean", body="- 対策：#12、#893"), [])
+        for body in ("対策：#894", "#893 の対策です", "対策は #893", "対策：893", "対策：まだ無い（#893 とは別の PR）", "対策：これは #893 の対策ではない",
+                     "対策：\n#893", "**対策**：\nまだ直していない。#893 が開いている", "対策：#893 ではない", "対策：#8931"):   # 行の全体が番号だけ
             self.assertEqual(len(self.stops("formal/CrestFormal/BudgetChain.lean", body=body)), 1, body)
 
     def test_forms_of_a_row(self):
@@ -68,6 +70,12 @@ class ScopeTests(Base):
             self.assertEqual(len(self.stops(*files)), hit, scope)
         self.t[R] = [ticket(f"{H}:tools/x.py")]
         self.assertEqual(len(self.stops("tools/x.py", repo=H)), 1)
+        for scope in ("crest/step", "crest/step/", "/crest/step/a.py", "./crest/step", "\n- x.md\n**crest/step/a.py**\n`y.md`", "\n**crest/step/**"):
+            self.t[R] = [ticket(scope)]                                                          # 書き方の違いで黙って外れない（C・E、#307）
+            self.assertEqual(len(self.stops("crest/step/a.py")), 1, scope)
+            self.assertEqual(self.stops("crest/stepper/a.py"), [], scope)
+        self.assertIn("範囲に当たる", P.stops("basilisk-cupy", 50, "", None, ["crest/step/a.py"], self.get, "P", NOW)[0])     # 旧い名
+        self.assertIn("照らせないリポジトリ", P.stops("other", 50, "", None, [], self.get, "P", NOW)[0])
 
     def test_numbers(self):
         self.t[R] = [ticket("\n#50\n#60")]
@@ -131,7 +139,7 @@ class LiftTests(Base):
 
     def test_safety_and_theorems_cannot_be_lifted(self):
         for t in (ticket("a.md", "安全の決まりが抜けた"), ticket("a.md", "本線の定理の条件が落ちた"), ticket("\na.md\nformal/"),
-                  ticket("\na.md\ndocs/notes/187_x.md"), dict(ticket(""), body="**止める範囲**：a.md\n")):
+                  ticket("\na.md\ndocs/notes/187_x.md"), ticket("\na.md\ndocs/notes/"), ticket("\na.md\ndocs/"), ticket("\na.md\ntools/ops"), dict(ticket(""), body="**止める範囲**：a.md\n")):
             self.t[R] = [t]
             self.assertFalse(self.lift(), t["body"])
             self.assertIn("外せない", self.stops("a.md")[0])
@@ -163,12 +171,17 @@ class MergeCheckTests(Base):
 
     def test_command_line(self):
         self.t[R] = [ticket("a.md")]
-        pr = {"body": "", "head": {"ref": "x"}}
+        pr, tree = {"body": "", "head": {"ref": "x"}}, {"tree": [{"path": "b/a.md"}]}
 
         def get(path):
-            return [{"filename": "a.md"}] if "/files" in path else pr if "/pulls/" in path else self.get(path)
+            return tree if "/git/trees/main" in path else [{"filename": "a.md"}] if "/files" in path else pr if "/pulls/" in path else self.get(path)
         out = io.StringIO()
         self.assertEqual(P.main(["list"], get=get, out=out), 0)
+        self.assertIn("a.md（**当たるファイルが main に無い**）", out.getvalue())                  # 打ち間違いに気づける
+        tree["tree"].append({"path": "a.md"})
+        out = io.StringIO()
+        P.main(["list"], get=get, out=out)
+        self.assertNotIn("当たるファイルが", out.getvalue())
         self.assertEqual([P.main([f"o/{R}", "50"], get=get, heads="P", out=out), P.main([f"o/{H}", "50"], get=get, heads="P", out=out)], [1, 0])
         self.broken = "/issues"
         self.assertEqual((P.main(["list"], get=get, out=out), P.main(["x"], get=get, out=out)), (2, 2))
