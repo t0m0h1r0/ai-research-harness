@@ -174,7 +174,7 @@ fallback = "none"
 workdir = "k"
 memory = "per-role"
 runtime = "none"
-write = ["docs/", "tools/ops/", "README.md"]
+write = ["docs/notes/", "docs/theory/", "docs/operations.md", "docs/figures/", "tools/ops/", "README.md"]   # now.md と decisions.md は P 統括だけ
 former = ["f", "g"]
 duties = ["merge", "tools"]
 subagents = { opus = 0, sonnet = 1 }
