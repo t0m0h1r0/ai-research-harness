@@ -3,6 +3,9 @@
 本物の git で偽の作業の場所を作り、5 つの判定ごとに木を 1 つずつ置く（既知の答えの行）。gh（PR の状態）と /proc（中の処理・
 ジョブの処理）だけを偽にする。本物の GitHub・本物の処理の表は読まない。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import io
 import json
 import os

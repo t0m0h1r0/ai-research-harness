@@ -16,7 +16,7 @@ from arh import config
 from arh.__main__ import main
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(HERE, "fixtures", "project_former.toml")
 
 
 def base() -> dict:

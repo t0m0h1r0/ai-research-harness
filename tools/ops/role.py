@@ -3,9 +3,9 @@
 止める・状態を見る 1 つの命令。役割ごとに端末の多重（tmux）の窓を 1 つ作り、その中で claude を起こす。
 
     python3 -I tools/ops/role.py status [--queue]
-    python3 -I tools/ops/role.py start <a〜g> [--task <owner/repo#番号>] [--trial] [--ask]
-    python3 -I tools/ops/role.py first <a〜g>
-    python3 -I tools/ops/role.py stop <a〜g> [--kill]
+    python3 -I tools/ops/role.py start <役割> [--task <owner/repo#番号>] [--trial] [--ask]
+    python3 -I tools/ops/role.py first <役割>
+    python3 -I tools/ops/role.py stop <役割> [--kill]
 
 起こす（start）：
   - 作業の場所 <作業>/session-<x> で、始めの文（v0.1 の起動の表と同じ）に、--task の名指し（「最初に <名> を開き、そこから
@@ -61,7 +61,11 @@ import time
 from typing import Any, Callable
 
 SESSION = "arh-roles"
-ROLES = "abcdefg"
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import roles as _roles  # noqa: E402
+
+TEAM = _roles.load()
+ROLES = TEAM.active
 LOCKDIR = ".arh-roles"
 
 
@@ -135,7 +139,7 @@ ASK = ("続けて、次の 7 つに答えてください（答えるだけ。こ
 
 
 def start_text(role: str, work: str, task: str | None, trial: bool, ask: bool = False) -> str:
-    t = (f"あなたは役割 {role.upper()}。{work}/CLAUDE.md と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の自分の行を"
+    t = (f"あなたは役割 {role.upper()}。{work}/CLAUDE.md と、{TEAM.reading(role)}"
          f"読み、自分のキュー（GitHub の owner:{role}・needs:{role}、PR を含む）から始めてください。")
     if task:
         t += f"最初に {task} を開き、そこから再開してください（名指しの仕事。ほかのキューは、その後に）。"
@@ -845,7 +849,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
          proc: str = "/proc", now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc),
          wait: Callable[[float], None] = time.sleep) -> int:
     ap = argparse.ArgumentParser(prog="role.py")
-    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--work", default=_roles.work_home())
     ap.add_argument("--tmux-socket", help="tmux の場所（試験用。/ を含めば -S、ほかは -L。既定は既定のサーバ）")
     ap.add_argument("--claude", help="claude の絶対の場所（既定：PATH か ~/.local/bin/claude）")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -865,7 +869,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     a = ap.parse_args(argv)
     try:
         if a.cmd != "status" and (len(a.role) != 1 or a.role not in ROLES):
-            raise Stop("役割は a〜g の 1 文字")
+            raise Stop(f"役割は {TEAM.words()} の 1 文字")
         work = os.path.abspath(a.work)
         tm = Tmux(run, a.tmux_socket)
         ps = procs(proc)

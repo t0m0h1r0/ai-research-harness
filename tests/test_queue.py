@@ -15,7 +15,7 @@ from arh import queue as q
 from arh.__main__ import main
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(HERE, "fixtures", "project_former.toml")
 NOW = q._parse_ts("2026-01-10T12:00:00Z")
 IDLE = {r: {"state": "idle"} for r in "abcdefg"}
 

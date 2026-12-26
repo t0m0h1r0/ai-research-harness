@@ -1,5 +1,8 @@
 """tools/ops/arh_env.py（R1 の読むだけの status・doctor：#1 G 7528243384・7528415004、F 7528277904）の試験。
 道具の呼び出しは偽（呼ばれた命令と、決めた終了の値・出力を返す）。git だけは、index を書かない事を見るために本物を一時の場所で。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import importlib.util
 import io
 import os
@@ -312,11 +315,11 @@ class ResumeTests(unittest.TestCase):
                 self.assertIn(text_, out)
         self.w.codes["envmark.py"] = 0
         code, out = self.resume()
-        self.assertIn("題「[B総監督]」・作業の場所 session-b", out)
+        self.assertIn("題「[B 研究総監督]」・作業の場所 session-b", out)
         self.assertIn("docs/v0.5-handover-questions.md の 7 つ", out)
         self.assertIn("印はこの環境が取っています", out)
-        self.assertLess(out.index("[B総監督]"), out.index("[F監督]"))             # B、次に F
-        self.assertLess(out.index("[F監督]"), min(out.index(f"[{n}]") for n in ("A実装", "C監修", "D設計", "E品質", "G基盤")))  # 残りは後（#255 E の 3a）
+        self.assertLess(out.index("[B 研究総監督]"), out.index("[F 研究執行]"))             # B、次に F
+        self.assertLess(out.index("[F 研究執行]"), min(out.index(f"[{n}]") for n in ("A 推進", "C 技術監修", "D 設計", "E 品質保証", "G 基盤開発")))  # 残りは後（#255 E の 3a）
         self.assertIn("機械の保証ではない", out)                                  # S2：指示だけの段は指示と書く
         self.assertFalse([c for c in self.w.calls if "claim" in c or "start" in c])   # 読むだけ：印を取らない・起こさない
 
@@ -377,5 +380,5 @@ class ResumeTests(unittest.TestCase):
         self.assertEqual(self.mark("other")[0], 1)
         self.w.codes["envmark.py"] = 0
         code, out = self.resume()
-        self.assertIn("[済み] roster（B）", out)
+        self.assertIn("[済み] roster（B 研究総監督）", out)
         self.assertIn("1/5（済み：roster）", out)

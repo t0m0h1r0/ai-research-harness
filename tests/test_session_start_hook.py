@@ -1,4 +1,7 @@
 """tools/ops/hooks/session_start.py（正本から立ち上がる SessionStart の hook）の試験。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import json
 import os
 import subprocess
@@ -130,7 +133,8 @@ class HookGapTests(unittest.TestCase):
         self.assertIn(SS.NOTE, t)                                                # 出力が None でも注まで出る
 
     def test_role_reading(self):
-        self.assertIsNone(SS.role_of(os.path.join(os.sep, "w", "session-h", "x")))      # a〜g の外
+        self.assertIsNone(SS.role_of(os.path.join(os.sep, "w", "session-G", "x")))      # 小文字 1 字でない
+        self.assertIsNone(SS.role_of(os.path.join(os.sep, "w", "session-g2", "x")))
         self.assertEqual(SS.role_of(os.path.join(os.sep, "a", "session-c", "b", "session-g", "c")),
                          ("g", os.path.join(os.sep, "a", "session-c", "b")))             # 一番内側の物
         self.assertIsNone(SS.role_of(os.path.join(os.sep, "w", "session-gg")))

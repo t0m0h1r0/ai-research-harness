@@ -6,6 +6,9 @@ background_tasks（実行中：{"id","type":"shell","status":"running","descript
 受け入れの組（B 7881428376 の条件 4）：12-20 05:07〜05:45 の D・C（READY が在るのに終えた回を止める）と、全てが WAITING・FROZEN の対照（通す）。
 起動の形の行：本物の hook の台本を、本物の waits.py と偽の gh（PATH の先頭・絶対の場所。本物の gh は認証の無い設定で失敗する）で流す。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import json
 import os
 import shutil

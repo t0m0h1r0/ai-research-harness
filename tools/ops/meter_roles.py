@@ -32,7 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from meter import _t  # noqa: E402
 
 KINDS = ("人", "ほかの役", "定期・予約", "背景の仕事", "副エージェント・ほかの相手", "ほか")
-MARK = re.compile(r"【役割 ([A-G]) の待ちの今の状態")
+MARK = re.compile(r"【役割 ([A-Z]) の待ちの今の状態")
 UNKNOWN = "分からない"
 
 

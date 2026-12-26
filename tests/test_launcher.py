@@ -11,7 +11,7 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 LAUNCHER = os.path.join(ROOT, "bin", "arh")
-PROFILE = os.path.join(ROOT, "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(ROOT, "tests", "fixtures", "project_former.toml")
 
 
 class LauncherTests(unittest.TestCase):

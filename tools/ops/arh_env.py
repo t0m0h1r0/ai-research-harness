@@ -8,8 +8,8 @@
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] [--opt <置き場>] update [--tag <タグ>]
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] [--opt <置き場>] resume [--old stopped|vanished|unreachable]
     python3 -I tools/ops/arh_env.py [--work <作業の場所>] mark <段>
-    python3 -I tools/ops/arh_env.py [--work <作業の場所>] status --role <a〜g>            （v0.7.3：作業の木の一覧も）
-    python3 -I tools/ops/arh_env.py [--work <作業の場所>] worktree-rm --role <a〜g> <木>   （v0.7.3：守りつきの消し）
+    python3 -I tools/ops/arh_env.py [--work <作業の場所>] status --role <役割>            （v0.7.3：作業の木の一覧も）
+    python3 -I tools/ops/arh_env.py [--work <作業の場所>] worktree-rm --role <役割> <木>   （v0.7.3：守りつきの消し）
     （status --role g は、G の研究のクローンの push の前のフックが版の物と同じかも出す：#266）
 
 status：環境の印（envmark.py status）・役割の状態（role.py status）・push の前の門と pin（restore.py --check-gates）・
@@ -38,7 +38,11 @@ import sys
 from typing import Any, Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-ROLES = "abcdefg"
+sys.path.insert(0, HERE)
+import roles as _roles  # noqa: E402
+
+TEAM = _roles.load()
+ROLES = TEAM.active
 RESUME_STEPS = ("old-triggers-off", "roster", "triggers", "notices", "first-work")   # 再開の段（G 7528415004 の 2）
 
 
@@ -217,7 +221,7 @@ def g_hook_rows(a: argparse.Namespace, run: Callable[..., Any], out) -> int:
     want = _sha_file(G_HOOK)
     print("== G の研究のクローンの push の前のフック（読むだけ。#266・研究 #427：枝ごとの場所・main・削除・巻き戻しを止める層）", file=out)
     bad = n = 0
-    for clone in role_clones(a.work, "g"):
+    for clone in [c for r in TEAM.duty("tools") for c in role_clones(a.work, r)]:
         code, url = call(run, ["git", "--no-optional-locks", "-C", clone, "config", "--get", "remote.origin.url"])
         if code != 0 or not RESEARCH_REPO.search(url.strip()):
             continue
@@ -278,7 +282,7 @@ def status(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     print(f"== 再開の段の印：{resume_marks(a.work)}", file=out)
     if getattr(a, "role", None):
         tree_rows(a, run, out)
-        if a.role == "g":
+        if a.role in TEAM.duty("tools"):
             g_hook_rows(a, run, out)
     return 1 if unread else 0
 
@@ -345,7 +349,7 @@ def readers(work: str) -> tuple[list[str], list[str]]:
         return [], [f"作業の場所が読めない（{os.path.basename(work)}）"]
     places = [os.path.join(work, "basilisk-cupy")] + sorted(
         os.path.join(work, d, r) for d in (os.listdir(work) if os.path.isdir(work) else [])
-        if re.fullmatch(r"session-[a-g]", d) and os.path.isdir(os.path.join(work, d)) for r in os.listdir(os.path.join(work, d)))
+        if re.fullmatch(r"session-[a-z]", d) and os.path.isdir(os.path.join(work, d)) for r in os.listdir(os.path.join(work, d)))
     for c in places:
         for h in ("pre-push", "pre-commit"):
             p = os.path.join(c, ".git", "hooks", h)
@@ -470,19 +474,20 @@ def update(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     return 1
 
 
-STEP_WHO = {"old-triggers-off": ("B か F", "**印を取る前に**、古い環境の定期の起動を無効にする（会話の中の道具。印の前の会話は、これのほかは読み取りだけ）"),
-             "roster": ("B", "会話の識別の表（記憶の session-id-roster）を、新しい会話の識別に替える"),
-             "triggers": ("F", "定期の起動を、保全の写しの一覧（triggers.json）から作り直す"),
-             "notices": ("F", "役割の間の知らせ：新しい識別へ 1 行ずつ送り、届いた事を読む"),
-             "first-work": ("F", "各役割の最初の作業の妥当さ：新しい会話の 7 つの答えを、その時刻の GitHub と照らす")}
-ROLE_NAMES = {"a": "A実装", "b": "B総監督", "c": "C監修", "d": "D設計", "e": "E品質", "f": "F監督", "g": "G基盤"}
+_B = TEAM.lead("user")
+_P, _K = TEAM.title(TEAM.lead("user")), TEAM.title(TEAM.lead("merge"))
+STEP_WHO = {"old-triggers-off": (f"{_P} か {_K}", "**印を取る前に**、古い環境の定期の起動を無効にする（会話の中の道具。印の前の会話は、これのほかは読み取りだけ）"),
+             "roster": (_P, "会話の識別の表（記憶の session-id-roster）を、新しい会話の識別に替える"),
+             "triggers": (_K, "定期の起動を、保全の写しの一覧（triggers.json）から作り直す"),
+             "notices": (_K, "役割の間の知らせ：新しい識別へ 1 行ずつ送り、届いた事を読む"),
+             "first-work": (_K, "各役割の最初の作業の妥当さ：新しい会話の 7 つの答えを、その時刻の GitHub と照らす")}
 
 
 def start_text(role: str, claimed: bool = True) -> str:
     """claimed：印がこの環境を指すか（#255 C 7535702644 の 2：印の前の会話に「印を取った後」と言わない）。"""
     x = role.upper()
-    head = (f"あなたは役割 {x}。作業の場所の共通の決まり（CLAUDE.md）と、研究のリポジトリの docs/operations.md の 2 節の先頭の表の"
-            f"自分の行を読み、自分の記憶と作業の紙を読み、自分のキュー（GitHub の owner:{role}・needs:{role}、PR を含む）を確かめ、"
+    head = (f"あなたは役割 {x}。作業の場所の共通の決まり（CLAUDE.md）と、{TEAM.reading(role)}"
+            f"読み、自分の記憶と作業の紙を読み、自分のキュー（GitHub の owner:{role}・needs:{role}、PR を含む）を確かめ、"
             "基盤のリポジトリの docs/v0.5-handover-questions.md の 7 つに、最初の応答で番号を付けて答えてください。")
     if claimed:
         return head + "これは環境の再開の後の最初の会話で、印はこの環境が取っています。答えた後、7 の 1 手から仕事を続けてください。"
@@ -557,9 +562,9 @@ def resume(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
         # #255 C 7535702644 の 1：claim の申告（--old-stopped＝古い環境の役割を止め、定期の起動を無効にした）の前に、
         # 古い定期の起動の無効化を済ませる（B 7528598112 の S2 の順）。済むまでは claim の命令を示さない
         if "old-triggers-off" not in done:
-            print("== 次（印の前）：B か F の会話を 1 つ開き（下の始めの文。読み取りだけ）、古い環境の定期の起動を無効にしてもらう。"
+            print(f"== 次（印の前）：{_P} か {_K} の会話を 1 つ開き（下の始めの文。読み取りだけ）、古い環境の定期の起動を無効にしてもらう。"
                   f"済んだら python3 -I {HERE}/arh_env.py --work {a.work} mark old-triggers-off を流し、resume を流し直す", file=out)
-            print(f"   - 題「[{ROLE_NAMES['b']}]」・作業の場所 session-b・始めの文：{start_text('b', False)}", file=out)
+            print(f"   - 題「[{_P}]」・作業の場所 session-{_B}・始めの文：{start_text(_B, False)}", file=out)
             print("=== 待つ：古い定期の起動の無効化（old-triggers-off）の印が無い ===", file=out)
             return 0
         frm = "<上の行の前の環境の名>" if code == 2 else "none"
@@ -574,11 +579,11 @@ def resume(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     if cg != 0:
         print(f"=== 止めた：門か pin がそろわない。python3 -I {HERE}/arh_env.py --work {a.work} doctor で外れを読む ===", file=out)
         return 1
-    print("== 3 claude.ai で開く会話（B、次に F。残りは B・F が起こすか、人が 1 つずつ開く。開いたら、最初の答えを見てから次へ）",
+    print(f"== 3 claude.ai で開く会話（{_P}、次に {_K}。残りはこの 2 役が起こすか、人が 1 つずつ開く。開いたら、最初の答えを見てから次へ）",
           file=out)
-    for r in "bfacdeg":
-        print(f"   - 題「[{ROLE_NAMES[r]}]」・作業の場所 session-{r}・始めの文：{start_text(r, claimed)}", file=out)
-    print("== 4 再開の段（新しい B・F の会話が行い、済んだら arh_env.py mark <段>。印を取るまでは読み取りだけ：始めの文の指示で、"
+    for r in TEAM.start_order():
+        print(f"   - 題「[{TEAM.title(r)}]」・作業の場所 session-{r}・始めの文：{start_text(r, claimed)}", file=out)
+    print(f"== 4 再開の段（新しい {_P}・{_K} の会話が行い、済んだら arh_env.py mark <段>。印を取るまでは読み取りだけ：始めの文の指示で、"
           "機械の保証ではない）", file=out)
     for st in RESUME_STEPS:
         who, what = STEP_WHO[st]
@@ -612,13 +617,13 @@ def worktree_rm(a: argparse.Namespace, run: Callable[..., Any], out, home: str, 
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout,
          home: str | None = None) -> int:
     ap = argparse.ArgumentParser(prog="arh_env.py")
-    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--work", default=_roles.work_home())
     ap.add_argument("--opt", default="/opt")
     sub = ap.add_subparsers(dest="cmd", required=True)
     stp = sub.add_parser("status", help="環境の状態を段ごとに並べる（読むだけ）")
-    stp.add_argument("--role", choices=tuple("abcdefg"), help="その役割の作業の木の一覧も出す（v0.7.3）")
+    stp.add_argument("--role", choices=tuple(ROLES), help="その役割の作業の木の一覧も出す（v0.7.3）")
     wr = sub.add_parser("worktree-rm", help="守りつきの作業の木の消し（自分の木だけ。5 つの判定のどれかが当たれば断る）")
-    wr.add_argument("--role", required=True, choices=tuple("abcdefg"))
+    wr.add_argument("--role", required=True, choices=tuple(ROLES))
     wr.add_argument("path")
     sub.add_parser("doctor", help="前提の確かめと、外れた所の次の命令（読むだけ）")
     bk = sub.add_parser("backup", help="手で保全を取る（preserve.py を呼ぶだけ）")

@@ -2,7 +2,7 @@
 """v0.5「Memory と安全な移し」（ai-research-harness #1 G 7489020594・F 7489029389）：役割ごとの作業の紙の、雛形と確かめ。
 
     python3 -I tools/ops/memo.py template
-    python3 -I tools/ops/memo.py [--work <作業の場所>] check <a〜g>
+    python3 -I tools/ops/memo.py [--work <作業の場所>] check <役割>
     python3 -I tools/ops/memo.py [--work <作業の場所>] moved <前の索引> [--memory <記憶の場所>]   （索引の削りの照らし）
 
 作業の紙：<作業>/session-<x>/handover/now.md（このホストの中。GitHub には書かない。保全は写す：非公開の置き先、認証の形の門）。
@@ -22,8 +22,9 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import roles as _roles  # noqa: E402
 from preserve import MAX_FILE, gate_bytes, slug  # noqa: E402
-from role import ROLES, LOCKDIR  # noqa: E402
+from role import ROLES, LOCKDIR, TEAM  # noqa: E402
 
 MAX_LINES = 40
 HEADINGS = ("# 今の仕事", "# 次の具体の 1 手", "# 実験の状態", "# 途中の考え")
@@ -152,7 +153,7 @@ def moved(before: str, memdir: str) -> tuple[list[tuple[str, str]], int]:
 
 def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     ap = argparse.ArgumentParser(prog="memo.py")
-    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--work", default=_roles.work_home())
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("template")
     c = sub.add_parser("check")
@@ -178,7 +179,7 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
         print(f"== 前の索引から外れた行：{len(rows)}。同じ文で一覧に無い・リンク先が無い物が在れば終了 1", file=out)
         return code
     if len(a.role) != 1 or a.role not in ROLES:
-        print("=== MEMO STOP：役割は a〜g の 1 文字 ===", file=out)
+        print(f"=== MEMO STOP：役割は {TEAM.words()} の 1 文字 ===", file=out)
         return 1
     rows, code = check(os.path.abspath(a.work), a.role)
     print("| 項目 | 状態 |", file=out)

@@ -1,11 +1,11 @@
 # C・E の判定の確かめ（B の basilisk #145 その 34 の 4）。必須の確かめの名は arh-verdict（check run）。
 # - 定義は既定の枝（main）の物で走る：pull_request_target と issue_comment は、どちらも既定の枝の定義と既定の枝の
 #   コミットで走る（GitHub の文書）。PR の中でこのファイルや tools/ops/verdict.py を書き換えても、効かない。
-# - PR のコードは取らない・流さない（checkout は既定の枝の verdict.py だけ）。
+# - PR のコードは取らない・流さない（checkout は既定の枝の verdict.py・roles.py・project.toml だけ）。
 # - 結果は、PR の今の head の完全な SHA に check run として作る（GitHub Actions の発行。ほかのアプリ・人の
 #   トークンは check run を作れない）。push の後の新しい head には、新しい OK が出るまで success が無い。
 # - コメントの作成・編集・削除でも、評価し直す。同じ PR の評価は 1 つずつ順に（後から来た物が最新の状態を読む）。
-# 研究のリポジトリへは、このファイルと tools/ops/verdict.py を写すだけ。
+# 研究のリポジトリへは、このファイルと tools/ops/verdict.py・roles.py・project.toml を写すだけ。
 name: verdict
 on:
   pull_request_target:
@@ -29,7 +29,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2。既定の枝。PR のコードは取らない
         with:
           persist-credentials: false
-          sparse-checkout: tools/ops/verdict.py
+          sparse-checkout: |
+            /tools/ops/verdict.py
+            /tools/ops/roles.py
+            /profiles/basilisk-cupy/project.toml
           sparse-checkout-cone-mode: false
       - name: verdict
         run: python3 -I tools/ops/verdict.py ci

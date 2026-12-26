@@ -3,6 +3,9 @@
 旧い名を持ってよいのは、保全の置き先が公開でない事の照らし（preserve.py の PUBLIC：旧い名・新しい名の両方を公開の側に数える）だけ。
 ローカルのディレクトリ名（basilisk-cupy）は段 3 まで替えないので、ここでは数えない（所有者の付いた形だけを数える）。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import os
 import re
 import sys

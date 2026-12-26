@@ -1,0 +1,262 @@
+"""新しい体制の親の場所（team.py）と、その照らしの hook（team_gate.py）の試験。GitHub・Claude を呼ばない。"""
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import old_team  # noqa: E402,F401
+
+OPS = os.path.join(HERE, "..", "tools", "ops")
+FIVE = os.path.join(HERE, "fixtures", "project_five.toml")
+OPUS, SONNET = "claude-opus-5-6", "claude-sonnet-5-6"
+
+
+class Base(unittest.TestCase):
+    """道具の木を一時の場所に写し、そこの profiles に 5 役の体制の文書を置く（hook は別の処理で流す：本物の入口）。"""
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.d = os.path.realpath(t.name)
+        self.tool = os.path.join(self.d, "tool")
+        shutil.copytree(OPS, os.path.join(self.tool, "tools", "ops"), ignore=shutil.ignore_patterns("__pycache__"))
+        self.prof = os.path.join(self.tool, "profiles", "basilisk-cupy")
+        os.makedirs(self.prof)
+        shutil.copy(FIVE, os.path.join(self.prof, "project.toml"))
+        self.write(os.path.join(self.prof, "CLAUDE.md"), "# 決まり\n")
+        self.host = self.write(os.path.join(self.d, "host.md"), "ホストの注意\n")
+        self.home = os.path.join(self.d, "home")
+        self.place = os.path.join(self.home, "team")
+        os.mkdir(self.home)
+
+    def write(self, p, text):
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(text)
+        return p
+
+    def team(self, *args):
+        p = subprocess.run([sys.executable, "-I", os.path.join(self.tool, "tools", "ops", "team.py"), *args], capture_output=True, text=True,
+                           env={"PATH": getattr(self, "path", "/usr/bin:/bin"), "HOME": self.home, "ARH_PROFILE": getattr(self, "profile", old_team.OLD)})
+        self.assertEqual(p.stderr, "")
+        return p.returncode, p.stdout
+
+    def build(self, *more):
+        code, out = self.team("build", self.place, "--host-file", self.host, *more)
+        self.assertEqual(code, 0, out)
+        return out
+
+    def hook(self, cwd=None, raw=None, **p):
+        h = json.load(open(os.path.join(self.place, ".claude", "settings.json")))["hooks"]["PreToolUse"][0]["hooks"][0]
+        r = subprocess.run(h["command"].replace("python3", sys.executable, 1).split(), input=json.dumps({"cwd": cwd or self.place, "tool_name": "Bash", **p}) if raw is None else raw,
+                           capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": self.home, "ARH_PROFILE": old_team.OLD})
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        if not r.stdout:
+            return ""
+        d = json.loads(r.stdout)["hookSpecificOutput"]
+        self.assertEqual((d["hookEventName"], d["permissionDecision"]), ("PreToolUse", "deny"))
+        return d["permissionDecisionReason"]
+
+
+class PlaceTests(Base):
+    def test_build_check_and_fix(self):
+        self.assertIn("作る：", self.build("--dry-run"))
+        self.assertFalse(os.path.exists(self.place))
+        self.build()
+        s = json.load(open(os.path.join(self.place, ".claude", "settings.json")))
+        self.assertIs(s["autoMemoryEnabled"], False)
+        h = s["hooks"]["PreToolUse"][0]
+        self.assertEqual((h["matcher"], h["hooks"][0]["onFailure"]), ("*", "block"))
+        self.assertIn(f"\nmodel: {OPUS}\n", open(os.path.join(self.place, ".claude", "agents", "opus.md")).read())
+        self.assertEqual(sorted(n for n in os.listdir(self.place) if n.startswith("session-")), [f"session-{r}" for r in "knptv"])
+        self.assertEqual(self.team("check", self.place)[0], 0)
+        self.write(os.path.join(self.place, "CLAUDE.md"), "別の字\n")
+        self.write(os.path.join(self.place, ".claude", "settings.local.json"), "{}")
+        os.remove(os.path.join(self.place, ".claude", "agents", "fable.md"))
+        code, out = self.team("check", self.place)
+        self.assertEqual(code, 1)
+        for w in ("違う\tCLAUDE.md", "無い\t.claude/agents/fable.md", "余り（版に無い）\t.claude/settings.local.json"):
+            self.assertIn(w, out)
+        code, out = self.team("fix", self.place)
+        self.assertEqual(code, 1)                                                         # 余りは人が見る
+        self.assertEqual(open(os.path.join(self.place, "CLAUDE.md.before-1")).read(), "別の字\n")
+        os.remove(os.path.join(self.place, ".claude", "settings.local.json"))
+        self.assertEqual(self.team("check", self.place)[0], 0)
+
+    def test_a_failed_clone_is_not_a_place(self):
+        """E（#296）：クローンの途中で落ちた物を、もう 1 度貼った時に「できた」と読まない。"""
+        bin_ = os.path.join(self.d, "bin")
+        git = self.write(os.path.join(bin_, "git"), "#!/bin/sh\n"
+                         f'case " $* " in *" clone "*) echo x >> {self.d}/n; [ "$(wc -l < {self.d}/n)" -eq 3 ] && exit 1; '
+                         'for x; do :; done; mkdir -p "$x/.git/hooks"; exit 0;; *core.hooksPath*) exit 1;; esac\nexit 0\n')
+        os.chmod(git, 0o755)
+        self.write(os.path.join(self.d, "opt", "arh-tool", "arh", "hooks", "pre-push"),
+                   'ARH_TOOL="${ARH_TOOL:-/opt/arh-tool}"\nARH_TOOL_LOCAL="${ARH_TOOL_LOCAL:-/opt/arh-tool-local}"\n')
+        args = ("build", self.place, "--host-file", self.host, "--clones", "--opt", os.path.join(self.d, "opt"))
+        self.path, self.profile = bin_ + ":/usr/bin:/bin", FIVE
+        code, out = self.team(*args)
+        self.assertEqual((code, os.path.exists(self.place)), (1, False), out)
+        code, out = self.team(*args)
+        self.assertEqual(code, 0, out)
+        self.assertIn(".half-1", out)
+        self.assertTrue(os.path.isfile(os.path.join(self.place, "session-v", "ai-research-harness", ".git", "hooks", "pre-push")))
+        self.assertEqual((os.path.exists(self.place + ".half"), self.team("check", self.place)[0]), (False, 0))
+
+    def test_build_refuses(self):
+        self.build()
+        self.assertIn("既に在る", self.team("build", self.place, "--host-file", self.host)[1])
+        self.assertIn("一緒に読み込まれる", self.team("build", os.path.join(self.place, "x"), "--host-file", self.host)[1])
+        self.write(os.path.join(self.d, "old", "CLAUDE.md"), "古い\n")
+        self.assertIn("一緒に読み込まれる", self.team("build", os.path.join(self.d, "old", "y"), "--host-file", self.host)[1])
+        other = os.path.join(self.home, "z")
+        self.assertIn("--host-file", self.team("build", other, "--host-file", self.write(os.path.join(self.d, "e"), " \n"))[1])
+        os.remove(os.path.join(self.prof, "CLAUDE.md"))
+        self.assertIn("版に CLAUDE.md が無い", self.team("build", other, "--host-file", self.host)[1])
+        self.assertFalse(os.path.exists(other))
+        self.assertEqual(self.team("fix", self.home)[0], 1)
+        self.assertFalse(os.path.exists(os.path.join(self.home, "CLAUDE.md")))
+
+    def test_default_work_place_of_the_tools(self):
+        self.build()
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "PYTHONPATH": os.path.join(self.tool, "tools", "ops")}
+        for cwd, want in ((os.path.join(self.place, "session-v"), self.place), (self.home, os.path.join(self.home, "work"))):
+            p = subprocess.run([sys.executable, "-c", "import roles; print(roles.work_home())"], cwd=cwd, env=env, capture_output=True, text=True)
+            self.assertEqual(p.stdout.strip(), want)
+
+
+class HookAndOffTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.opt = os.path.join(self.d, "opt")
+        self.dst = self.write(os.path.join(self.opt, "arh-hooks", "session_start.py"), "# 前の物\n")
+        self.new = open(os.path.join(self.tool, "tools", "ops", "hooks", "session_start.py"), encoding="utf-8").read()
+
+    def text(self):
+        return open(self.dst, encoding="utf-8").read()
+
+    def test_hook_once_then_nothing(self):
+        self.assertEqual(self.team("hook", "--opt", self.opt)[0], 0)
+        self.assertEqual((self.text(), open(self.dst + ".before-team").read()), (self.new, "# 前の物\n"))
+        self.assertIn("何も替えていない", self.team("hook", "--opt", self.opt)[1])
+        self.write(self.dst, "# 誰かの手\n")
+        code, out = self.team("hook", "--opt", self.opt)
+        self.assertEqual((code, self.text()), (1, "# 誰かの手\n"), out)
+        os.remove(self.dst)
+        self.assertEqual(self.team("hook", "--opt", self.opt)[0], 1)
+
+    def test_off_puts_everything_back_and_deletes_nothing(self):
+        self.build()
+        self.team("hook", "--opt", self.opt)
+        live = subprocess.Popen(["sleep", "60"], cwd=os.path.join(self.place, "session-v"))
+        code, out = self.team("off", self.place, "--opt", self.opt)
+        live.kill()
+        live.wait()
+        self.assertEqual(code, 1)
+        self.assertIn(str(live.pid), out)
+        self.assertTrue(os.path.isdir(self.place))
+        self.assertEqual(self.text(), self.new)
+        self.assertEqual(self.team("off", self.place, "--opt", self.opt)[0], 0)
+        self.assertEqual((self.text(), os.path.exists(self.dst + ".before-team")), ("# 前の物\n", False))
+        self.assertTrue(os.path.isfile(os.path.join(self.place + ".off-1", "HOST.md")))
+        self.assertEqual(self.team("off", self.home, "--opt", self.opt)[0], 1)
+        self.team("hook", "--opt", self.opt)                                             # 場所を作る前に止まった時も、hook は戻る
+        self.assertEqual((self.team("off", self.place, "--opt", self.opt)[0], self.text()), (0, "# 前の物\n"))
+
+
+class GateTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.build()
+        self.sid = os.path.join(self.home, ".claude", "projects", self.place.replace("/", "-").replace("_", "-"), "s1")
+
+    def talk(self, *models, agent=None):
+        path = os.path.join(self.sid, "subagents", f"agent-{agent}.jsonl") if agent else self.sid + ".jsonl"
+        rows = [{"type": "user", "timestamp": "2026-12-27T01:00:00Z", "message": {"content": "x"}}]
+        rows += [{"type": "assistant", "message": {"model": m}} for m in models] + [{"type": "assistant", "message": {"model": "<synthetic>"}}]
+        self.write(path, "".join(json.dumps(r) + "\n" for r in rows))
+        return self.sid + ".jsonl"
+
+    def test_rules_text(self):
+        self.assertEqual(self.hook(), "")
+        self.write(os.path.join(self.place, "CLAUDE.md"), "別\n")
+        self.assertIn("CLAUDE.md が、体制の正本の版と違う", self.hook())
+        self.assertIn("team.py fix " + self.place, self.hook(os.path.join(self.place, "session-v")))
+        self.assertIn("CLAUDE.md が", self.hook(self.home))                              # 会話が外へ cd しても外れない
+        os.remove(os.path.join(self.place, "CLAUDE.md"))
+        self.assertIn("CLAUDE.md が", self.hook())
+        os.remove(os.path.join(self.prof, "CLAUDE.md"))                                  # 両方無い時も、同じと読まない
+        self.assertIn("CLAUDE.md が", self.hook())
+
+    def test_unreadable_input_is_still_checked(self):
+        self.assertEqual(self.hook(raw="x"), "")
+        self.write(os.path.join(self.place, "CLAUDE.md"), "別\n")
+        self.assertIn("CLAUDE.md が", self.hook(raw="x"))
+
+    def test_unreadable_profile_stops(self):
+        self.write(os.path.join(self.prof, "project.toml"), "x")
+        self.assertIn("照らせない", self.hook())
+        self.assertIn("照らせない", self.hook(self.home))
+
+    def test_models_of_the_main_talk(self):
+        self.assertEqual(self.hook(transcript_path=self.sid + ".jsonl"), "")             # まだ応答の記録が無い
+        for m, word in ((OPUS, ""), (SONNET, ""), ("claude-opus-5-5", "固定は claude-opus-5-6"), ("claude-haiku-5-5", "")):
+            t = self.talk("claude-opus-5-5", m)
+            got = self.hook(transcript_path=t)
+            self.assertTrue(word in got if word else got == "", (m, got))
+        self.assertIn("固定は", self.hook(self.home, transcript_path=self.talk("claude-opus-5-5")))
+        v = os.path.join(self.place, "session-v", "x")
+        os.makedirs(v)
+        self.assertIn("【V 検証】の主のモデルが claude-opus-5-6", self.hook(v, transcript_path=self.talk(OPUS)))
+        self.assertEqual(self.hook(v, transcript_path=self.talk(SONNET + "[1m]")), "")
+        self.assertIn("固定は", self.hook(model="claude-sonnet-5-5", transcript_path=self.talk(SONNET)))    # 入力に在ればそれを読む
+
+    def test_models_of_a_helper(self):
+        t = self.talk(SONNET)
+        self.talk("claude-opus-5-5", agent="q1")
+        v = os.path.join(self.place, "session-v")
+        self.assertIn("claude-opus-5-5、固定は claude-opus-5-6", self.hook(v, transcript_path=t, agent_id="q1"))
+        self.talk(OPUS, agent="q1")
+        self.assertEqual(self.hook(v, transcript_path=t, agent_id="q1"), "")             # 副は、主の役のモデルに縛られない
+
+    def test_how_helpers_are_started(self):
+        ok = {"subagent_type": "opus", "prompt": "x"}
+        self.assertEqual(self.hook(tool_name="Agent", tool_input=ok), "")
+        self.assertIn("副は副を起こさない", self.hook(tool_name="Agent", tool_input=ok, agent_id="q"))
+        self.assertIn("版が決まらない", self.hook(tool_name="Agent", tool_input=dict(ok, model="opus")))
+
+    def test_table_of_models(self):
+        self.assertEqual(self.team("models", self.place)[0], 1)                          # 記録が無ければ「同じ」と読まない
+        self.talk(OPUS)
+        self.talk(SONNET, agent="q1")
+        self.write(os.path.join(self.sid, "subagents", "agent-q1.meta.json"), json.dumps({"agentType": "sonnet"}))
+        code, out = self.team("models", self.place)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"| 2026-12-27T01:00:00 | 副 sonnet | {SONNET}（1） | 同じ |", out)
+        self.assertNotIn("s1", out)
+        self.talk(OPUS, "claude-fable-5-1")
+        self.assertEqual(self.team("models", self.place)[0], 1)
+
+
+class StartTextTests(Base):
+    def test_the_new_place_gets_the_new_text(self):
+        self.build()
+        env = {"PATH": "/usr/bin:/bin", "HOME": self.home, "ARH_TOOL": self.tool}
+
+        def text(cwd):
+            p = subprocess.run([sys.executable, "-I", os.path.join(self.tool, "tools", "ops", "hooks", "session_start.py")],
+                               input=json.dumps({"cwd": cwd}), capture_output=True, text=True, env=env)
+            return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+        new = text(self.place)
+        self.assertIn(os.path.join(self.prof, "rules.md"), new)
+        self.assertNotIn("docs/operations.md", new)
+        self.assertIn("docs/operations.md", text(self.home))
+
+
+if __name__ == "__main__":
+    unittest.main()

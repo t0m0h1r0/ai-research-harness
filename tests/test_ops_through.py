@@ -1,5 +1,8 @@
 """tools/ops/through.py（v0.5 の T4：通しの貼る文の本体）の試験。gh・既に在る命令（envmark・preserve・restore・role・switch）・
 tmux・/proc・信号・端末の問いは全て偽。本物の gh・本物のこのホストの処理には触れない。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import base64
 import datetime as dt
 import importlib.util

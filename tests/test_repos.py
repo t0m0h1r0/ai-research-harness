@@ -18,7 +18,7 @@ from arh import repos as rp
 from arh import verify as vf
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy", "project.toml")
+PROFILE = os.path.join(HERE, "fixtures", "project_former.toml")
 TOOL = os.path.dirname(HERE)
 AT = chr(64)                       # 合成の email は実行時に組み立てる（漏えいの検査の規則に当たらないように）
 NOREPLY_A = "12345+someone" + AT + "users.noreply.github.com"

@@ -3,7 +3,7 @@
 F の harness #65）。規約・研究の目的・いまのタスク・未解決の事項・承認の事項・安全の制約を、圧縮や会話の記憶に頼らず、
 正本から読み直させる。決まった文に、**その役割の待ちの今の状態の短い表**を足す（ユーザーの指示その 97、#1 B 7529504915：
 始めの hook から、共通の待ちの確かめ〔waits.py table：会話の更新・統合のコマンド・K3 と同じ 1 つの判定〕を呼ぶ）。
-- 役割は、入力の cwd（無ければ今の場所）の中の `session-<a〜g>` で読む。分からなければ、表を足さない（文だけ）。
+- 役割は、入力の cwd（無ければ今の場所）の中の `session-<役割の 1 字>` で読む。分からなければ、表を足さない（文だけ）。
 - 呼ぶのは `python3 -I <共有の道具>/tools/ops/waits.py --work <作業の場所> table <役割>` の 1 つだけ。**待ちが無い時は、
   GitHub を読まずに終わる**（table の作り）。書く物は無い。
 - **異常の時も立ち上がりを止めない**：決めた時間（TIMEOUT 秒。Claude の設定の hook の上限 SETTINGS_TIMEOUT より 2 秒以上短い：v0.6.3）で打ち切り、GitHub に繋がらない・回数の上限・認証・命令の
@@ -39,19 +39,37 @@ TEXT = """【正本から立ち上がる（基盤の hook。会話の始め・/c
 5. 大きい出力は、前もって絞って読む（基盤の tools/ops/ghview.py：要る欄と前回の後のコメントだけ）。"""
 
 
+TEXT_TEAM = """【正本から立ち上がる（基盤の hook。会話の始め・/clear・圧縮の後に毎回出す）】
+この会話は、始まったか、空になったか、要約で置き換わった。会話の中だけで言われた指示・約束は残っていない前提で、仕事の前に次の正本を読む。
+1. 研究のリポジトリの docs/now.md（目的・成果物・区切り）。ユーザーの承認は docs/decisions.md に在る物だけを数える。
+2. 体制の決まり {profile}/rules.md と、自分の役の札 {profile}/roles/<ID>.md（ID は会話の題の頭の字で、札が在る物だけ。分からなければ、何もせずにユーザーに 1 行で聞く）。
+3. 自分の列：gh api "repos/<owner>/<repo>/issues?labels=owner:<id>&state=open"（id は小文字。PR も出る）と、needs:<id> の票。
+4. 作業は {place}/session-<id> の中で行う（待ちの記録・モデルの照らしは、この場所の名で役を読む）。大きい出力は、前もって絞って読む（基盤の tools/ops/ghview.py）。"""
+
+
 NOTE = ("- 状態が「まだ」「分からない」の待ちに依る作業・マージ・承認済みと見た実行は、始めない（起こす事と、依存を満たさない作業を"
         "行う事を分ける）。「済み」は表の時刻の GitHub の状態で、その後に替わり得る。書き手は 1 行目の役割の頭で読む"
         "（全ての役割が同じ GitHub の利用者：承認者の真正さは保証しない）。")
 
 
 def role_of(cwd: str) -> tuple[str, str] | None:
-    """cwd の中の session-<a〜g> から (役割, 作業の場所)。無ければ None。"""
+    """cwd の中の session-<役割の 1 字> から (役割, 作業の場所)。無ければ None。"""
     parts = os.path.abspath(cwd or ".").split(os.sep)
     for i in range(len(parts) - 1, -1, -1):
-        m = re.fullmatch(r"session-([a-g])", parts[i])
+        m = re.fullmatch(r"session-([a-z])", parts[i])
         if m:
             return m.group(1), os.sep.join(parts[:i]) or os.sep
     return None
+
+
+def text_for(cwd: str) -> str:
+    """新しい体制の親の場所（.arh-team の印）の中なら、その文。ほかは今までの文。"""
+    d = os.path.abspath(cwd or ".")
+    while not os.path.isfile(os.path.join(d, ".arh-team")):
+        if os.path.dirname(d) == d:
+            return TEXT
+        d = os.path.dirname(d)
+    return TEXT_TEAM.format(place=d, profile=os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "profiles", "basilisk-cupy"))
 
 
 def waits_table(cwd: str, run=subprocess.run) -> str:
@@ -133,8 +151,8 @@ def sections(cwd: str) -> str:
         return a.result() + b.result()
 
 
-def output(extra: str = "") -> dict:
-    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": TEXT + extra}}
+def output(extra: str = "", text: str = TEXT) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text + extra}}
 
 
 def main() -> int:
@@ -147,7 +165,7 @@ def main() -> int:
         extra = sections(cwd)
     except Exception as e:                       # noqa: BLE001  どんな異常でも、立ち上がりを止めない
         extra = f"\n\n【待ちの今の状態】確かめられなかった（{type(e).__name__}）。待ちは全て「分からない」として扱う。\n" + NOTE
-    print(json.dumps(output(extra), ensure_ascii=False))
+    print(json.dumps(output(extra, text_for(cwd)), ensure_ascii=False))
     return 0
 
 

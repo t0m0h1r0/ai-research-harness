@@ -1,21 +1,21 @@
 #!/usr/bin/env python3
 """v0.3.0（ai-research-harness #1、B 7480854347）：待ちの理由の記録と、止まりの検出。
 
-    python3 -I tools/ops/waits.py set <a〜g> <種類> [<repo#番号> | file:<場所> ...] [--by c,e] [--note <短い文>]
-    python3 -I tools/ops/waits.py clear <a〜g>
+    python3 -I tools/ops/waits.py set <役割> <種類> [<repo#番号> | file:<場所> ...] [--by c,e] [--note <短い文>]
+    python3 -I tools/ops/waits.py clear <役割>
     python3 -I tools/ops/waits.py check [--json | --lines] [--record]
     python3 -I tools/ops/waits.py stats [--hours 72]
-    python3 -I tools/ops/waits.py set <a〜g> <種類> <相手…> --add [--sha <64 字>]   （待ちを足す。v0.6.2）
-    python3 -I tools/ops/waits.py clear <a〜g> --on <相手>                        （1 つの相手だけを外す）
-    python3 -I tools/ops/waits.py table <a〜g>                                    （全ての待ちの今の状態の表）
+    python3 -I tools/ops/waits.py set <役割> <種類> <相手…> --add [--sha <64 字>]   （待ちを足す。v0.6.2）
+    python3 -I tools/ops/waits.py clear <役割> --on <相手>                        （1 つの相手だけを外す）
+    python3 -I tools/ops/waits.py table <役割>                                    （全ての待ちの今の状態の表）
 
-    python3 -I tools/ops/waits.py set <a〜g> <種類> <相手 1 つ> --after <依頼のコメントの ID> [--decider <a〜g|user>]   （#272）
+    python3 -I tools/ops/waits.py set <役割> <種類> <相手 1 つ> --after <依頼のコメントの ID> [--decider <役割|user>]   （#272）
 
 #272 の P0（B 7880017471・F 7880018544）：
 - `--after`：相手の Issue・PR の依頼のコメントの ID。答え（判定・承認・頼みの答え・割り当て）は、待ちの始まりの時刻でなく、その ID より
   後のコメントで読む（結果が待ちの記録より前に出ても見落とさない）。依頼のコメントが相手に無ければ「読めない」。種類は
   verdict・approval・ask・assign、相手は 1 つだけ。PR の判定は今まで通り今の head を名指す物で読む。
-- `--decider`：結果を受けて判断する役割（a〜g か user）。省けば待ちを置いた役割（記録には書かない）。`check --lines` の済んだ行は判断者に宛てる。
+- `--decider`：結果を受けて判断する役割（役割の 1 文字か user）。省けば待ちを置いた役割（記録には書かない）。`check --lines` の済んだ行は判断者に宛てる。
 - `check` は全ての待ち（`--add` の物も：行の `more`）を読む。最初の待ちの行・`stats`・`--record` の済んだ時刻は今まで通り最初の待ちだけ。
 - 相互待ち・循環待ち：全ての役割の「待っている」待ちから、待つ役割 → 答える役割（verdict・ask は --by、approval・assign・merge は F）の
   辺を作り、閉路を出す（全ての辺が同じ相手なら「同じ相手」、違えば「別の相手：疑い」）。済んだ待ち・user・job・empty は辺にしない。
@@ -64,11 +64,18 @@ import sys
 from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from role import ROLES, queue_rows  # noqa: E402
-from verdict import HEX, REVIEWERS, TRUSTED, first_line, word  # noqa: E402
+import roles as _roles  # noqa: E402
+from role import ROLES, TEAM, queue_rows  # noqa: E402
+from verdict import HEX, TRUSTED, first_line, word  # noqa: E402
+
+JUDGES = "".join(dict.fromkeys(TEAM.duty("review_math") + TEAM.duty("review_quality")))          # 判定を待てる役（移す間は前の役も）
+JUDGES_NOW = "".join(dict.fromkeys(TEAM.lead("review_math") + TEAM.lead("review_quality")))       # 省いた時に待つ役
+BOTH = "".join(sorted(JUDGES_NOW))
+MERGER, _M = TEAM.duty("merge"), "/".join(TEAM.duty("merge").upper())                             # 承認・割り当て・マージの役と、その字
+_J = "・".join(JUDGES_NOW.upper())
 import work as workmod  # noqa: E402  （#272：作業の単位の行の読み。main の変数 work〔作業の場所〕と分ける）
 
-KINDS = {"verdict": "C・E の判定", "approval": "F の承認", "merge": "マージ", "job": "計算の終わり", "user": "ユーザー",
+KINDS = {"verdict": f"{_J} の判定", "approval": f"{_M} の承認", "merge": "マージ", "job": "計算の終わり", "user": "ユーザー",
          "empty": "キューが空", "ask": "ほかの役割への頼み", "assign": "割り当て"}
 SHA256 = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])")
 INTERIM_RE = re.compile(r"流す前の線")                    # 頼みの答えに数えない中間の投稿（#273 E の所見 2、B の指示）
@@ -83,7 +90,7 @@ DIR = ".arh-waits"
 DECIDERS = set(ROLES) | {"user"}                                # 判断者（#272 B 7880017471）：役割の 1 文字か、ユーザー
 AFTER_KINDS = ("verdict", "approval", "ask", "assign")         # 依頼のコメントの後を読む種類（#272 の P0-1）
 # 待つ役割 → 答える役割（#272 の P0-3：相互待ちの辺）。user・job・empty は役割を待たない
-ANSWERS = {"approval": "f", "assign": "f", "merge": "f"}
+ANSWERS = dict.fromkeys(("approval", "assign", "merge"), TEAM.lead("merge"))
 
 
 class Stop(Exception):
@@ -161,7 +168,7 @@ def table(work: str, run: Callable[..., Any], now: _dt.datetime, role: str) -> l
                 st, why = "分からない", "キューの読みは check で（表は相手の在る待ちだけ）"
             else:
                 try:
-                    d, why = target_done(run, w["kind"], t, w.get("since", ""), w.get("by", "ce"), None, w.get("sha", ""), role,
+                    d, why = target_done(run, w["kind"], t, w.get("since", ""), w.get("by", BOTH), None, w.get("sha", ""), role,
                                          w.get("after"))
                     st = "済み" if d is True else "まだ" if d is False else "分からない"
                 except Exception as e:                           # noqa: BLE001
@@ -174,8 +181,8 @@ def well_formed(d: dict[str, Any]) -> bool:
     """E の #182：型の壊れた記録（手の編集など）で check 全体を落とさない。"""
     return (d.get("kind") in KINDS and isinstance(d.get("since"), str) and isinstance(d.get("on", []), list)
             and all(isinstance(t, str) for t in d.get("on", [])) and isinstance(d.get("note", ""), str)
-            and isinstance(d.get("by", "ce"), str) and bool(d.get("by", "ce")) and not set(d.get("by", "ce")) - set(ROLES)
-            and (d.get("by", "ce") in ("c", "e", "ce") or d.get("kind") == "ask")
+            and isinstance(d.get("by", BOTH), str) and bool(d.get("by", BOTH)) and not set(d.get("by", BOTH)) - set(TEAM.known)
+            and (not set(d.get("by", BOTH)) - set(JUDGES) or d.get("kind") == "ask")
             and isinstance(d.get("sha", ""), str)
             and (d.get("after") is None or (type(d.get("after")) is int and d["after"] > 0 and len(d.get("on", [])) == 1))
             and (d.get("decider") is None or d.get("decider") in DECIDERS)
@@ -190,7 +197,7 @@ def gh(run: Callable[..., Any], path: str) -> Any:
     return json.loads(p.stdout)
 
 
-def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str = "ce",
+def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str = BOTH,
                 ats: list | None = None, sha: str = "", role: str = "", after: int | None = None,
                 pend: list | None = None) -> tuple[bool | None, str]:
     """1 つの相手が済んだか（True・False・None＝機械では読めない）と、その理由。済んでいれば、実際に済んだ時刻（マージ・閉じた・
@@ -235,11 +242,11 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
         cs = [c for c in every if c.get("created_at", "") >= since]
 
     def first_at(w: str, pool: list[dict], extra=lambda c: True) -> str | None:
-        hits = sorted(c.get("created_at", "") for c in pool if (c.get("body") or "").lstrip().startswith(REVIEWERS[w])
+        hits = sorted(c.get("created_at", "") for c in pool if (c.get("body") or "").lstrip().startswith(TEAM.heads(TEAM.heirs(w.lower())))
                       and word(c.get("body") or "") is not None and extra(c))
         return hits[0] if hits else None
     if kind == "verdict":
-        want = [w for w in ("C", "E") if w.lower() in by]
+        want = [w for w in JUDGES.upper() if w.lower() in by]
         if head:
             # その 74 の B：PR の判定は、1 行目が今の head を名指す物だけを数える（待ち始める前の物も：書く前に済んでいた時）
             def names_head(c: dict) -> bool:
@@ -259,14 +266,14 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
         # その 96 の 2（#1 G 7529331561、F の決め）：1 行目に「承認」の在る F のコメントのうち、編集されていない物で、
         # 対象の今の head（PR）か、待ちに書いた SHA-256 の全桁を名指す物だけを数える。後に 1 行目が「取り消」の F のコメントが
         # 在れば済みにしない。承認の後に head が変わった時は、古い head を名指す承認を数えない（既知の誤り）。
-        fs = [c for c in cs if (c.get("body") or "").lstrip().startswith("【F")]
+        fs = [c for c in cs if (c.get("body") or "").lstrip().startswith(TEAM.heads(MERGER))]
         # 承認の形は F の書き方だけ（「承認します」・「リリースの承認。」）。取り消し・否定・待ちの文は承認でない（#248 E の 1・2）
         retract = [c for c in fs if "取り消" in first_line(c.get("body") or "")]
         apps = [c for c in fs if c not in retract and APPROVE_RE.search(first_line(c.get("body") or ""))
                 and not NOT_APPROVE_RE.search(first_line(c.get("body") or ""))
                 and not (c.get("updated_at") and c.get("updated_at") != c.get("created_at"))]
         if not apps:
-            return False, "F の承認がまだ"
+            return False, f"{_M} の承認がまだ"
 
         def names(c: dict) -> bool:
             body = (c.get("body") or "").lower()
@@ -281,8 +288,8 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
                            else "承認が、待ちの SHA-256 を名指さない")
         last = max(good, key=lambda c: c.get("created_at", ""))
         if any(c.get("created_at", "") >= last.get("created_at", "") for c in retract):
-            return False, "承認の後に、F の取り消しが在る"
-        return done("F の承認が来た" + ("（head を名指す）" if head and not sha else "（SHA-256 を名指す）" if sha else ""),
+            return False, f"承認の後に、{_M} の取り消しが在る"
+        return done(f"{_M} の承認が来た" + ("（head を名指す）" if head and not sha else "（SHA-256 を名指す）" if sha else ""),
                     min(c.get("created_at", "") for c in good))         # 実際に済んだ時刻は最初の承認
     if kind == "ask":
         # 頼んだ相手の役割（by）の書き手の、待ち始めの後のコメント。書き手は 1 行目の役割の頭（【X）で読む：全ての役割が
@@ -293,7 +300,7 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
         req = re.compile(rf"(?<![0-9]){after}(?![0-9])") if after is not None else None
 
         def first_answer(w: str) -> str | None:
-            hits = sorted(c.get("created_at", "") for c in cs if (c.get("body") or "").lstrip().startswith("【" + w)
+            hits = sorted(c.get("created_at", "") for c in cs if (c.get("body") or "").lstrip().startswith(TEAM.heads(TEAM.heirs(w.lower())))
                           and (req is None or req.search(first_line(c.get("body") or "")))
                           and not INTERIM_RE.search(first_line(c.get("body") or "")))
             return hits[0] if hits else None
@@ -308,10 +315,10 @@ def target_done(run: Callable[..., Any], kind: str, t: str, since: str, by: str 
     if kind == "assign":
         # F のコメントの 1 行目が、待つ役割（その役割の 1 文字）と「割り当て・割り振」を名指せば済み。限りは ask と同じ。
         r_ = (role or "").upper()
-        hits = sorted(c.get("created_at", "") for c in cs if (c.get("body") or "").lstrip().startswith("【F")
+        hits = sorted(c.get("created_at", "") for c in cs if (c.get("body") or "").lstrip().startswith(TEAM.heads(MERGER))
                       and re.search(r"割り当て|割り振", first_line(c.get("body") or ""))
                       and re.search(rf"(?<![A-Za-z0-9]){r_}(?![A-Za-z0-9])", first_line(c.get("body") or "")))   # G2・D1 は名指しでない
-        return done(f"F の割り当て（1 行目が {r_} を名指す）", hits[0]) if r_ and hits else (False, "割り当てがまだ")
+        return done(f"{_M} の割り当て（1 行目が {r_} を名指す）", hits[0]) if r_ and hits else (False, "割り当てがまだ")
     return False, "まだ"
 
 
@@ -484,7 +491,7 @@ def judge(run: Callable[..., Any], rec: dict[str, Any], q: int | None,
         for t in rec.get("on", []):
             pend: list[str] = []
             try:
-                done.append(target_done(run, rec["kind"], t, since, rec.get("by", "ce"), ats, rec.get("sha", ""), role,
+                done.append(target_done(run, rec["kind"], t, since, rec.get("by", BOTH), ats, rec.get("sha", ""), role,
                                         rec.get("after"), pend))
             except Exception as e:                              # noqa: BLE001
                 done.append(("err", f"読めない（{type(e).__name__}）"))
@@ -513,7 +520,7 @@ def answerers(rec: dict[str, Any]) -> str:
     """待ちの相手の役割（#272 の P0-3 の辺）。verdict・ask は by、承認・割り当て・マージは F、ほかは役割を待たない。"""
     k = rec.get("kind")
     if k in ("verdict", "ask"):
-        return rec.get("by", "ce")
+        return rec.get("by", BOTH)
     return ANSWERS.get(k, "")
 
 
@@ -686,19 +693,19 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
          now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc), env: dict | None = None,
          home: str | None = None) -> int:
     ap = argparse.ArgumentParser(prog="waits.py")
-    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--work", default=_roles.work_home())
     sub = ap.add_subparsers(dest="cmd", required=True)
     s1 = sub.add_parser("set")
     s1.add_argument("role")
     s1.add_argument("kind")
     s1.add_argument("on", nargs="*")
     s1.add_argument("--note", default="")
-    s1.add_argument("--by", default="c,e", help="verdict で待つ担当（c・e・c,e）。ask は頼んだ役割（a〜g）")
+    s1.add_argument("--by", default=",".join(BOTH), help=f"verdict で待つ担当（{TEAM.words(JUDGES)}。, でつなぐ）。ask は頼んだ役割（{TEAM.words()}）")
     s1.add_argument("--add", action="store_true", help="今の待ちを残して足す（1 つの役割が複数の待ちを持つ。その 96 の 2）")
     s1.add_argument("--sha", default="", help="approval：承認が名指すはずの SHA-256 の全桁（利用者に渡す文など）")
     s1.add_argument("--after", default="", help="依頼のコメントの ID（相手の Issue の物）：その後の答えを読む（#272 の P0-1）")
     s1.add_argument("--due-hours", default="", help="待っている間の期限（時間。0 より大きく 720 まで）：超えたら答える役割に 1 回（#272 の P0-4）")
-    s1.add_argument("--decider", default="", help="結果を受けて判断する役割（a〜g か user）。省けば待ちを置いた役割（#272）")
+    s1.add_argument("--decider", default="", help=f"結果を受けて判断する役割（{TEAM.words()} か user）。省けば待ちを置いた役割（#272）")
     s2 = sub.add_parser("clear")
     s2.add_argument("role")
     s2.add_argument("--on", help="この相手の待ちだけを消す（無ければ全ての待ち）")
@@ -731,7 +738,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     work = os.path.abspath(a.work)
     try:
         if a.cmd in ("set", "clear", "notified", "table", "next", "take", "done") and (len(a.role) != 1 or a.role not in ROLES):
-            raise Stop("役割は a〜g の 1 文字")
+            raise Stop(f"役割は {TEAM.words()} の 1 文字")
         stamp = now().strftime("%Y-%m-%dT%H:%M:%SZ")
         if a.cmd == "set":
             if a.kind not in KINDS:
@@ -747,9 +754,9 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             by = "".join(sorted(set(a.by.replace(",", "").lower())))
             if a.kind == "ask":
                 if not by or set(by) - set(ROLES):
-                    raise Stop("ask の --by は頼んだ役割（a〜g）")
-            elif not by or set(by) - {"c", "e"}:
-                raise Stop("--by は c・e・c,e")
+                    raise Stop(f"ask の --by は頼んだ役割（{TEAM.words()}）")
+            elif not by or set(by) - set(JUDGES):
+                raise Stop(f"--by は {TEAM.words(JUDGES)}（2 つなら , でつなぐ）")
             if a.sha and (a.kind != "approval" or not re.fullmatch(r"[0-9a-f]{64}", a.sha)):
                 raise Stop("--sha は approval の時だけ、SHA-256 の全桁（64 字の小文字）")
             after = None
@@ -768,7 +775,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 if not 0 < due <= 720:
                     raise Stop("--due-hours は 0 より大きく 720 まで")
             if a.decider and a.decider not in DECIDERS:
-                raise Stop("--decider は a〜g の 1 文字か user")
+                raise Stop(f"--decider は {TEAM.words()} の 1 文字か user")
             rec = {"role": a.role, "kind": a.kind, "on": a.on, "since": stamp, "note": a.note}
             if a.decider:                                       # 省いた時は記録しない（読む側が待ちを置いた役割とする）
                 rec["decider"] = a.decider
@@ -903,8 +910,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                     on = "・".join(w.get("on") or []) or "自分のキュー"
                     rr, dec = w["role"], w.get("decider") or w["role"]
                     if dec == "user":                            # #273 E の所見 4：行の頭は役割の 1 文字。ユーザーの判断は B が上げる
-                        dec = "b"
-                        user_note = "判断者はユーザー（B が上げる）"
+                        dec = TEAM.lead("user")
+                        user_note = f"判断者はユーザー（{dec.upper()} が上げる）"
                     else:
                         user_note = ""
                     ph, over, hh = w.get("phase", w["state"]), w.get("overdue", False), w.get("phase_hours") or 0.0
@@ -936,7 +943,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                     emit.append((key, text))
                 if r["state"] == "記録なし・キューが空":
                     emit.append((f"{r['role']}|empty-queue",
-                                 f"{r['role']}\t（キューが空：{'B' if r['role'] == 'd' else 'F'} が先の仕事を足す）"))
+                                 f"{r['role']}\t（キューが空：{TEAM.lead('user').upper()} が先の仕事を足す）"))
             for kind_, text, who in meta.get("cycles", []):
                 emit.append((f"cycle|{text}", f"*\t相互待ち（{kind_}）：{text}。判断者 {who} に知らせる"))
             if meta.get("cycle_unreadable"):

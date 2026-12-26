@@ -5,6 +5,9 @@
 「変わる物・替えないもの」の節のとおり／古い版のクローンのフックは formal/ を止め、新しい版は通す。
 混ざる期間（古い版と新しい版の waits.py・始めの hook）の試験は、tests/test_shared_tool_v076_text.py が今の main の物で見ている。
 """
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import os
 import re
 import subprocess

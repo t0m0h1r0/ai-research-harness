@@ -1,5 +1,8 @@
 """tools/ops/meter_roles.py（全部の役割の利用の集計）の試験。偽の会話の記録は、実物の行の欄（turnOrigin・origin・fromAnotherSession・
 promptSource・isMeta・isCompactSummary、queue-operation の operation、attachment の hook）の形から作った。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import datetime as dt
 import importlib.util
 import io

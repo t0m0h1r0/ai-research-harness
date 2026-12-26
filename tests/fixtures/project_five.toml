@@ -1,0 +1,229 @@
+# 試験の材料：5 役（P・T・N・V・K）と前の役のプロファイル（#294 の下書きの形）。
+# basilisk-cupy のプロファイル（#6。形式は arh/config.py の SCHEMA、説明は docs/config.md）
+# public：一般化した値だけ。ホストの実際の値は、リポジトリの外のローカルの上書き（local.toml）に書く。
+# 体制の正本はこのディレクトリに 1 つ（R-CFG-6、2026-12-26 改）：役割とモデルはこのファイル、決まりは rules.md、役の札は roles/<ID>.md。
+
+schema_version = 1
+
+[project]
+name = "basilisk-cupy"
+rules_repo = "harness"
+rules_path = "profiles/basilisk-cupy/rules.md"
+dashboard_issue = 145
+
+[repositories.research]
+url = "https://github.com/t0m0h1r0/ccd-two-phase.git"   # 名称の変更の段 2（プロファイルの名・道は段 3 まで替えない）
+default_branch = "main"
+clone = true
+
+[repositories.harness]
+url = "https://github.com/t0m0h1r0/ai-research-harness.git"
+default_branch = "main"
+clone = false
+
+[deploy]
+root = "/srv/arh/basilisk-cupy"        # 役割の作業の場所の親（<root>/<workdir>）
+state = "/var/lib/arh/basilisk-cupy"
+config = "/etc/arh/basilisk-cupy"
+
+[dispatch]
+interval = "5min"
+lease_branch = "arh-lease"             # 稼働の権利（二重の稼働の防止。M4）
+anomaly_role = "k"                     # ラベルの不整合（担当なし・状態の欠けなど）を直す役割
+retry_max = 3                          # 失敗の後の再試行の上限（達したら起こさず K 整備に知らせる）
+retry_backoff = "10min"                # 再試行の最初の間隔（倍々）
+resume_after = "2h"                    # 変化が無くても status:doing の仕事を再開する間隔
+doing_stale = "48h"                    # status:doing のまま更新が無い場合の注意（p0 の 48 時間の上申の規約に合わせる）
+
+[resources]
+cpu_cores_max = 32                     # ホストに合わせてローカルで上書きする
+gpus = 1
+gpu_exclusive_for_perf = true
+
+[dependencies]
+python = "3.13"
+claude_code = "unpinned"               # 固定する版は M1 で決める
+reference_solver = { source = "unrecorded", rev = "unpinned" }  # 参照用の C 版のソルバー（取得元が未記録）
+
+# 実行の環境。監修・品質保証は、実装の役割の環境を借りない（R-SEC-3）。
+[runtimes.impl]
+kind = "venv"
+requirements = "requirements/gpu.lock"        # 研究のリポジトリの中のハッシュつきの固定の一覧（basilisk #307・#313。F の判断）
+extras = ["gpu", "dev"]
+[runtimes.audit]
+kind = "venv"
+requirements = "requirements/gpu.lock"        # 研究のリポジトリの中のハッシュつきの固定の一覧（basilisk #307・#313。F の判断）
+extras = ["gpu", "dev"]
+[runtimes.qa]
+kind = "venv"
+requirements = "requirements/gpu.lock"        # 研究のリポジトリの中のハッシュつきの固定の一覧（basilisk #307・#313。F の判断）
+extras = ["gpu", "dev"]
+[runtimes.design]
+kind = "venv"
+requirements = "requirements/cpu.lock"        # 研究のリポジトリの中のハッシュつきの固定の一覧（basilisk #307・#313。F の判断）
+extras = ["dev"]
+[runtimes.none]
+kind = "none"
+
+[secrets.claude]
+kind = "claude-oauth-token"
+file = "claude.env"
+[secrets.github]
+kind = "github-token"
+file = "github-<role>.env"
+
+# 戦略監査（P 統括）の時点。起動の判定の材料にする（R-ORC-3）
+[audits.strategic]
+role = "p"
+triggers = ["phase_transition", "adoption", "candidate_limit", "p0_stalled", "daily_dashboard"]
+
+# ---- 役割 ----（体制の正本。モデルの構成はここだけに書く。責務の文章は roles/<ID>.md）
+# ID は小文字 1 字。a〜g は永久欠番（過去の記録は下の [former] で読む）。文章では ID だけで書かず、title を添える。
+# queue：起こす条件のキュー（どれか 1 つに当たれば仕事がある）。状態による除外は判定の道具の規則。
+# subagents：同時に動かしてよい副の数。この内なら、主は許可なしで起こしてよい。合計を替えるのはユーザー。
+
+[roles.p]
+title = "P 統括"
+model = "claude-opus-5-6"
+effort = "high"
+fallback = "none"
+workdir = "p"
+memory = "per-role"
+runtime = "none"
+write = ["docs/now.md", "docs/decisions.md"]
+former = ["b"]
+duties = ["direct", "user"]
+subagents = { opus = 0, sonnet = 0 }
+queue = [
+  { repo = "research", labels_all = ["owner:p"] },
+  { repo = "research", labels_all = ["needs:p"] },
+  { repo = "harness", labels_all = ["owner:p"] },
+  { repo = "harness", labels_all = ["needs:p"] },
+]
+wake = ["queue", "manual"]
+priority = 1
+
+[roles.t]
+title = "T 理論"
+model = "claude-opus-5-6"
+effort = "high"
+fallback = "none"
+workdir = "t"
+memory = "per-role"
+runtime = "design"
+write = ["docs/notes/", "docs/theory/", "formal/", "design/"]
+former = ["d"]
+duties = ["theory"]
+subagents = { opus = 2, sonnet = 1 }
+queue = [
+  { repo = "research", labels_all = ["owner:t"] },
+  { repo = "research", labels_all = ["needs:t"] },
+  { repo = "harness", labels_all = ["owner:t"] },
+  { repo = "harness", labels_all = ["needs:t"] },
+]
+wake = ["queue", "resume_after_limit", "manual"]
+priority = 1
+
+[roles.n]
+title = "N 計算"
+model = "claude-sonnet-5-6"
+effort = "high"
+fallback = "none"
+workdir = "n"
+memory = "per-role"
+runtime = "impl"
+write = ["basilisk_cupy/", "crest/", "cases/", "tests/", "design/checks/"]
+former = ["a"]
+duties = ["compute"]
+subagents = { opus = 1, sonnet = 2 }
+queue = [
+  { repo = "research", labels_all = ["owner:n"] },
+  { repo = "research", labels_all = ["needs:n"] },
+  { repo = "harness", labels_all = ["owner:n"] },
+  { repo = "harness", labels_all = ["needs:n"] },
+]
+wake = ["queue", "job_done", "resume_after_limit", "manual"]
+priority = 2
+gpu = true
+
+[roles.v]
+title = "V 検証"
+model = "claude-sonnet-5-6"
+effort = "high"
+fallback = "none"
+workdir = "v"
+memory = "per-role"
+runtime = "audit"
+write = []
+former = ["c", "e"]
+duties = ["review_math", "review_quality"]
+subagents = { opus = 1, sonnet = 1 }
+queue = [
+  { repo = "research", labels_all = ["owner:v"] },
+  { repo = "research", labels_all = ["needs:v"] },
+  { repo = "harness", labels_all = ["owner:v"] },
+  { repo = "harness", labels_all = ["needs:v"] },
+]
+wake = ["queue", "job_done", "resume_after_limit", "manual"]
+priority = 1
+
+[roles.k]
+title = "K 整備"
+model = "claude-sonnet-5-6"
+effort = "high"
+fallback = "none"
+workdir = "k"
+memory = "per-role"
+runtime = "none"
+write = ["docs/", "tools/ops/", "README.md"]
+former = ["f", "g"]
+duties = ["merge", "tools"]
+subagents = { opus = 0, sonnet = 1 }
+queue = [
+  { repo = "research", labels_all = ["owner:k"] },
+  { repo = "research", labels_all = ["needs:k"] },
+  { repo = "harness", labels_all = ["owner:k"] },
+  { repo = "harness", labels_all = ["needs:k"] },
+]
+wake = ["queue", "resume_after_limit", "manual", "heartbeat"]
+heartbeat = "4h"
+priority = 1
+
+# 副の枠の合計と、Fable（全体で 1。P 統括の許可が要る）。副のモデルの版は、副の定義のファイルに番号で書いて固定する。
+[subagents]
+opus = 4
+sonnet = 5
+fable = 1
+models = { opus = "claude-opus-5-6", sonnet = "claude-sonnet-5-6", fable = "claude-fable-5-2" }
+
+# 判定（V 検証）の重さごとに要る根拠の行。1 役で 2 つの目を数える形（どの行も、別の副・別の枝・別の commit・「先に見た物」の欄つき。書き手は数えない）
+[verdicts]
+"重・定理" = [["独立", "通し", "最終"]]        # 最終（Fable）が尽きていても省かない
+"重・測り" = [["一人目", "独立"]]
+"中" = [["独立"]]
+"軽" = [[]]
+
+# 前の役（過去の記録を読むためだけ。新しい仕事には使わない）
+[former]
+accept = true                          # 移す間だけ true。全役が移ったら false：前の役では、新しい待ち・起動・判定を受けない
+[former.roles.a]
+title = "A 実装・実験"
+duties = ["compute"]
+[former.roles.b]
+title = "B 総監督"
+duties = ["direct", "user"]
+[former.roles.c]
+title = "C 監修"
+duties = ["review_math"]
+[former.roles.d]
+title = "D 設計"
+duties = ["theory"]
+[former.roles.e]
+title = "E 品質保証"
+duties = ["review_quality"]
+[former.roles.f]
+title = "F 研究執行"
+duties = ["merge"]
+[former.roles.g]
+title = "G 基盤開発"
+duties = ["tools"]

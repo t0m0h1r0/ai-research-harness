@@ -1,4 +1,7 @@
 """tools/ops/restore.py（v0.1 の復元）の試験。git・gh は偽（本物の GitHub に触れない）。書庫のファイルは試験の中で作る。"""
+import os as _os, sys as _sys  # noqa: E401
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import old_team  # noqa: E402,F401  前の役の文字の試験
 import hashlib
 import importlib.util
 import io
