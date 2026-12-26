@@ -64,12 +64,8 @@ def role_of(cwd: str) -> tuple[str, str] | None:
 
 def text_for(cwd: str) -> str:
     """新しい体制の親の場所（.arh-team の印）の中なら、その文。ほかは今までの文。"""
-    d = os.path.abspath(cwd or ".")
-    while not os.path.isfile(os.path.join(d, ".arh-team")):
-        if os.path.dirname(d) == d:
-            return TEXT
-        d = os.path.dirname(d)
-    return TEXT_TEAM.format(place=d, profile=os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "profiles", "basilisk-cupy"))
+    d = in_team(cwd)
+    return TEXT if not d else TEXT_TEAM.format(place=d, profile=os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "profiles", "basilisk-cupy"))
 
 
 def waits_table(cwd: str, run=subprocess.run) -> str:
@@ -137,8 +133,38 @@ def work_section(cwd: str, run=subprocess.run) -> str:
     return head + "\n".join(out)
 
 
-def sections(cwd: str) -> str:
-    """待ちの表と次の作業を並んで読む（それぞれの異常は、それぞれの節に閉じる）。"""
+def in_team(cwd: str) -> str:
+    """新しい体制の親の場所（.arh-team の印）の中なら、その場所。外なら ""。"""
+    d = os.path.abspath(cwd or ".")
+    while not os.path.isfile(os.path.join(d, ".arh-team")):
+        if os.path.dirname(d) == d:
+            return ""
+        d = os.path.dirname(d)
+    return d
+
+
+def board(cwd: str, title: str = "", run=subprocess.run) -> str:
+    """役に関わる「問題」と、始める票（plan.py --brief。#306）。役は、場所の名か会話の題の頭【V …】で読む。読めなければ全役の分。"""
+    who = role_of(cwd)
+    m = re.match(r"\s*[【\[(（]?\s*([A-Z])(?![A-Za-z])", title or "")
+    role = who[0] if who else m.group(1).lower() if m else ""
+    tool = os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "tools", "ops", "plan.py")
+    head = f"\n\n【{'役割 ' + role.upper() + ' の' if role else ''}問題と、始める票（基盤の hook：plan.py --brief）】\n"
+    bad = "。無い、とは読まない：手で plan.py を流す。"
+    try:
+        p = run([sys.executable, "-I", tool, "--brief", *(["--role", role] if role else [])], capture_output=True, text=True, timeout=TIMEOUT,
+                stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return head + f"確かめられなかった（{TIMEOUT} 秒で打ち切った）" + bad
+    except OSError as e:
+        return head + f"確かめられなかった（{type(e).__name__}）" + bad
+    if p.returncode != 0 or not (p.stdout or "").strip():
+        return head + f"確かめられなかった（終了 {p.returncode}）" + bad
+    return head + "\n".join(_cut(ln) for ln in p.stdout.strip().splitlines()[:8])
+
+
+def sections(cwd: str, title: str = "") -> str:
+    """待ちの表と次の作業を並んで読む（それぞれの異常は、それぞれの節に閉じる）。新しい体制の場所では、次の作業の代わりに board。"""
     def safe(fn, label):
         try:
             return fn(cwd)
@@ -147,7 +173,7 @@ def sections(cwd: str) -> str:
                                                                                  if label == "待ちの今の状態" else "作業が無い、とは読まない。")
     with ThreadPoolExecutor(max_workers=2) as ex:
         a = ex.submit(safe, waits_table, "待ちの今の状態")
-        b = ex.submit(safe, work_section, "次の作業")
+        b = ex.submit(safe, (lambda c: board(c, title)) if in_team(cwd) else work_section, "次の作業")
         return a.result() + b.result()
 
 
@@ -157,12 +183,13 @@ def output(extra: str = "", text: str = TEXT) -> dict:
 
 def main() -> int:
     try:
-        d = json.load(sys.stdin)                 # 使うのは cwd だけ（どの始まり方でも同じ文と表）
+        d = json.load(sys.stdin)                 # 使うのは cwd と題だけ（どの始まり方でも同じ文と表）
+        title = str(d.get("session_title") or "") if isinstance(d, dict) else ""
         cwd = d.get("cwd") if isinstance(d, dict) and isinstance(d.get("cwd"), str) else os.getcwd()
     except (ValueError, OSError):
-        cwd = os.getcwd()
+        cwd, title = os.getcwd(), ""
     try:
-        extra = sections(cwd)
+        extra = sections(cwd, title)
     except Exception as e:                       # noqa: BLE001  どんな異常でも、立ち上がりを止めない
         extra = f"\n\n【待ちの今の状態】確かめられなかった（{type(e).__name__}）。待ちは全て「分からない」として扱う。\n" + NOTE
     print(json.dumps(output(extra, text_for(cwd)), ensure_ascii=False))

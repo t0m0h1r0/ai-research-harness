@@ -290,6 +290,32 @@ def show(res: dict, team: _roles.Team, only: str, out) -> None:
     print("## 空いている資源と理由\n" + "\n".join("- " + x for x in res["idle"] if x), file=out)
 
 
+def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
+    """会話の始めに出す行（#306）：役に関わる「問題」を 3 行まで、始める票を 3 行まで。role が "" なら全役の分。
+    関わる＝票の担当か、止める範囲が、その役の書いてよい場所（project.toml の write）に掛かる。"""
+    out, n = [], 0
+    write = [w.rstrip("/") for w in (team.rows[role].get("write") or [])] if role else []
+    for repo, items in state["items"].items():
+        for x in items:
+            names = {y["name"] if isinstance(y, dict) else y for y in x.get("labels") or []}
+            if not names & {problems.LABEL, problems.LABEL + "：追跡"} or "pull_request" in x:
+                continue
+            try:
+                rows = [v if isinstance(v, str) else f"#{v}" for _, v in problems.scope(x.get("body") or "", repo)]
+            except problems.Unreadable:
+                rows = ["読めない（どの PR も止まる）"]
+            near = not role or ticket(repo, x, team)["owner"] == role or any(problems.covers(w, v) or problems.covers(v, w) for w in write for v in rows)
+            if near:
+                n += 1
+                if n <= 3:
+                    kind = "止めている" if problems.LABEL in names else "追跡中"
+                    out.append(f"- 問題（{kind}）：{repo}#{x['number']} {(x.get('title') or '')[:50]}｜範囲 {'・'.join(rows[:2])}{' ほか' if len(rows) > 2 else ''}")
+    out = out + ([f"- 問題はほかに {n - 3} 件"] if n > 3 else []) if n else ["- 関わる「問題」の票は無い"]
+    mine = [x for x in res["start"] if not role or x[0]["owner"] == role]
+    out += [f"- 始める：{t['id']} {t['title'][:50]}" + (f"（{'・'.join(notes)}）" if notes else "") for t, notes in mine[:3]]
+    return out if mine else out + ["- 始められる票は無い（訳は plan.py）"]
+
+
 def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     ap = argparse.ArgumentParser(prog="plan.py")
     ap.add_argument("--ledger", help="計算の台帳の show を出す命令（読むだけの物）")
@@ -299,6 +325,7 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     ap.add_argument("--profile", default=_roles.PROFILE)
     ap.add_argument("--role", default="")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--brief", action="store_true", help="会話の始めの短い行だけ（問題 3・始める票 3）")
     a = ap.parse_args(argv)
     try:
         team = _roles.load(a.profile, env=False)
@@ -310,6 +337,11 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
         else:
             state = collect(a)
         res = plan(state, team, cfg)
+        if a.role and a.role.lower() not in tuple(team.current):
+            raise ValueError(f"役の字は {team.words(team.current)}")
+        if a.brief:
+            print("\n".join(brief(state, res, team, a.role.lower())), file=out)
+            return 0
     except (OSError, ValueError, KeyError, problems.Unreadable) as e:
         print(f"=== PLAN STOP：読めない（{type(e).__name__}：{e}）。始める票が無い、とは読まない ===", file=out)
         return 2
