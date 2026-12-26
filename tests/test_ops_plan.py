@@ -78,8 +78,8 @@ class OrderTests(Base):
     def test_order_is_by_steps_not_points(self):
         start, _, _ = self.run_(
             it(1, "owner:t", "priority:p1", limit="1 時間"), it(2, "owner:t", "priority:p0", limit="9 日"), it(3, "owner:t", "問題", limit="9 日"),
-            it(4, "owner:t", "priority:p1", limit="9 日"), it(5, "owner:t", dep="#4"), it(6, "owner:t", dep="#4"), it(7, "owner:t", "priority:p1", dep="#1（未確認）", limit="1 分"))
-        self.assertEqual(start, [3, 2, 4, 1, 7])                      # 問題 → p0 → 後ろで 2 件待つ 4 → 1 → 未確認の依存が在る 7
+            it(4, "owner:t", "priority:p1", limit="9 日"), it(5, "owner:t", dep="#4"), it(6, "owner:t", dep="#4"), it(7, "owner:t", "priority:p1", dep="#5（未確認）", limit="1 分"))
+        self.assertEqual(start, [3, 2, 4, 1, 7])                      # 問題 → p0 → 後ろで 2 件待つ 4 → 1 → 未確認の依存が在る 7（短くても後）
 
     def test_small_ones_fill_only_what_the_upper_does_not_wait_for(self):
         busy = [{"model": "opus"}] * 4
@@ -141,8 +141,9 @@ class LastNightTests(Base):
             "box_r.py": [2.5, 1.056, 2.4], "r1000_60g76": [4.0, 0.0, 4.6]}}
         idle = "\n".join(self.run_(ledger=led, machine=dict(cores=32, busy=3, mem=64, used=12))[2]["idle"])
         self.assertIn("計算を止めているのは、機械でなく枠の上限", idle)
-        full = "\n".join(self.run_(ledger=led, machine=dict(cores=32, busy=30, mem=64, used=60))[2]["idle"])
-        self.assertNotIn("機械でなく枠", full)
+        for busy, used in ((30, 12), (3, 60)):
+            full = "\n".join(self.run_(ledger=led, machine=dict(cores=32, busy=busy, mem=64, used=used))[2]["idle"])
+            self.assertNotIn("機械でなく枠", full)
 
     def test_some_of_the_week_was_left_over(self):
         """利用枠の実物（16:13 UTC の出力：89 %、リセット 01:00 UTC）。余りは出るが、15 % には届かない。"""

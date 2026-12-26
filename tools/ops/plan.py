@@ -45,7 +45,7 @@ WEEK, FIVE = 7 * 24.0, 5.0
 
 def fields(body: str) -> dict[str, str]:
     """`**名**：値` の欄（1 行に 2 つ以上でもよい）。"""
-    s = re.sub(r"<!--.*?-->", "", body or "", flags=re.S)
+    s = re.sub(r"<!--.*?-->", "", body or "", flags=re.S).replace("\r", "")
     at = list(FIELD.finditer(s))
     return {m.group(1).strip(): s[m.end():(at[i + 1].start() if i + 1 < len(at) else len(s))].split("\n## ")[0].strip()
             for i, m in reversed(list(enumerate(at)))}
