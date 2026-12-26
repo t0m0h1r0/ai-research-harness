@@ -136,13 +136,16 @@ class VerdictTests(Base):
     def setUp(self):
         super().setUp()
         self.files = {(f"out/{n}.md", s): result(n) for n, s in SHA.items()}
-        self.off = set()
+        self.status = {}
         self.V, = tools(profile(self.d, **CLOSED), "verdict")
         self.W, = tools(FIVE, "verdict")
         self.pr = {"state": "open", "base": {"ref": "main"}, "labels": [], "head": {"sha": HEAD, "ref": "t/885-lemma-n"}}
 
+    def compare(self, base, sha):
+        return self.status.get((base, sha), "diverged" if re.fullmatch("[0-9a-f]{7,40}", base) else "behind")
+
     def judge(self, body, V=None, files=("docs/notes/187.md",), reader=True, more=()):
-        r = (lambda p, s: self.files[p, s], lambda b, s: (b, s) not in self.off) if reader else None
+        r = (lambda p, s: self.files[p, s], self.compare) if reader else None
         ok, lines = (V or self.V).judge(self.pr, [c(body), *more], files=list(files), reader=r)
         return ok, "\n".join(lines)
 
@@ -157,8 +160,13 @@ class VerdictTests(Base):
     def test_middle_and_light(self):
         self.assertTrue(self.judge(verdict_body("中", "独立"))[0])
         self.assertFalse(self.judge(verdict_body("中"))[0])
+        self.assertFalse(self.judge(verdict_body("中", "独立", "通し"))[0])                    # 別の重さの行が混ざる
         self.assertTrue(self.judge(verdict_body("軽"))[0])
         self.assertTrue(self.judge(verdict_body("軽"), reader=False)[0])
+        for files in (["tools/ops/verdict.py"], ["docs/a.md", "arh/x.py"], ["profiles/basilisk-cupy/CLAUDE.md"], ["docs/a.sh"], []):
+            self.assertFalse(self.judge(verdict_body("軽"), files=files)[0], files)            # 軽は字だけの場所だけ
+        self.assertFalse(self.judge(verdict_body("重・測り", "一人目", "独立"), files=["formal/a.lean"])[0])
+        self.assertTrue(self.judge(verdict_body("重・定理", "独立", "通し", "最終"), files=["formal/a.lean"])[0])
         self.assertFalse(self.judge(verdict_body("中", "独立"), reader=False)[0])          # 照らしていない物は通さない
 
     def test_words_and_heads(self):
@@ -169,21 +177,37 @@ class VerdictTests(Base):
     def test_two_results_must_be_two(self):
         full = verdict_body("重・定理", "独立", "通し", "最終")
         for change, word in ((dict(sub="v-885-DOKURITSU"), "副が同じ"), (dict(branch="v/885-dokuritsu"), "枝が同じ"),
-                             (dict(before=""), "先に見た物 の欄が無い"), (dict(branch="t/885-lemma-n"), "書き手の物"),
-                             (dict(sub="T-885-lemma-n"), "書き手の物")):
+                             (dict(before="\n次の行"), "先に見た物 の欄が無い"), (dict(branch="t/885-lemma-n"), "判定の役の副・枝の物でない"),
+                             (dict(sub="T-885-check"), "判定の役の副・枝の物でない"), (dict(branch="v/x...main"), "判定の役の副・枝の物でない")):
             self.files["out/通し.md", SHA["通し"]] = result("通し", **change)
             ok, out = self.judge(full)
             self.assertFalse(ok, change)
             self.assertIn(word, out)
         self.files["out/通し.md", SHA["通し"]] = result("通し")
-        self.off = {("v/885-tooshi", SHA["通し"])}
+        self.status = {("v/885-tooshi", SHA["通し"]): "ahead"}
         self.assertIn("枝 v/885-tooshi の上に無い", self.judge(full)[1])
-        self.off = set()
-        same = full.replace(SHA["通し"], SHA["独立"][:12])
-        self.files["out/通し.md", SHA["独立"][:12]] = result("通し")
-        self.assertIn("commitが同じ", self.judge(same)[1])
+        for word in ("identical", "ahead", "behind"):
+            self.status = {(SHA["独立"], SHA["通し"]): word}
+            self.assertIn("一方が他方を含む", self.judge(full)[1])
+        self.status = {}
+        self.files["out/通し.md", HEAD[:12]] = self.files["out/独立.md", SHA["通し"]] = result("通し")
+        self.assertIn("対象と同じ", self.judge(full.replace(SHA["通し"], HEAD[:12]))[1])
+        self.assertIn("ファイルが同じ", self.judge(full.replace("out/通し.md", "out/独立.md"))[1])
         del self.files["out/最終.md", SHA["最終"]]
         self.assertIn("読めない", self.judge(full)[1])
+
+    def test_the_writer_does_not_check(self):
+        for ref in ("v/9-x", "x", "", "z/9-x"):                                                 # 判定の役が書いた・書き手が読めない
+            self.pr["head"]["ref"] = ref
+            self.assertFalse(self.judge(verdict_body("中", "独立"))[0], ref)
+
+    def test_a_no_stays_until_the_same_role_takes_it_back(self):
+        no = c(f"【C 監修】{HEAD[:8]} **判定：要修正**", "2026-12-27T00:00:00Z")
+        ok, out = self.judge(verdict_body("中", "独立"), self.W, more=[no])
+        self.assertFalse(ok)
+        self.assertIn("V/C：C の、今の head への OK でない判定が残る", out)
+        self.assertTrue(self.judge(verdict_body("中", "独立"), self.W, more=[no, c(f"【C 監修】{HEAD[:8]} **判定：OK**", "2026-12-27T00:30:00Z")])[0])
+        self.assertTrue(self.judge(verdict_body("中", "独立"), self.W, more=[c(no["body"].replace("a", "b"), "2026-12-27T00:00:00Z")])[0])  # 前の head への否
 
     def test_while_moving_both_teams_count(self):
         self.assertIn("要る監修：V/C・V/E", self.judge(verdict_body("中", "独立"), self.W)[1])
@@ -212,9 +236,8 @@ class VerdictTests(Base):
             asked.append(path)
             return {"status": "behind"} if "/compare/" in path else {"content": base64.b64encode("副：x".encode()).decode()}
         text, there = self.V.api_reader(get, "o/r")
-        self.assertEqual((text("a b.md", "1" * 40), there("v/1-x", "1" * 40)), ("副：x", True))
+        self.assertEqual((text("a b.md", "1" * 40), there("v/1-x", "1" * 40)), ("副：x", "behind"))
         self.assertEqual(asked, ["repos/o/r/contents/a%20b.md?ref=" + "1" * 40, "repos/o/r/compare/v%2F1-x..." + "1" * 40])
-        self.assertFalse(self.V.api_reader(lambda p: {"status": "diverged"}, "o/r")[1]("v/1-x", "1" * 40))
 
     def test_handed_text_needs_the_two_who_did_not_write_it(self):
         f = "f" * 64
@@ -225,6 +248,8 @@ class VerdictTests(Base):
         self.assertTrue(ok([v, k], "p/294-text"))
         self.assertTrue(ok([k, p], "v/294-text"))
         self.assertTrue(ok([v, k], "n/294-text"))
+        self.assertFalse(ok([k, p], "n/294-text"))                                            # 検証の役が見ていない
+        self.assertFalse(ok([k, p], "t/294-text"))
         self.assertFalse(ok([v, p], "text"))                                                  # 書き手が読めなければ 3 役
         self.assertTrue(ok([v, k, p], "text"))
         self.assertFalse(ok([v, c(p["body"], edited=True)], "k/294-text"))

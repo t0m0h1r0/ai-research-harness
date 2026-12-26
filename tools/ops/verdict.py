@@ -84,7 +84,7 @@ def first_line(body: str) -> str:
 
 
 WEIGHED = re.compile(r"^【[^】\n]+】\s*(\S+)\s*[|｜]\s*対象\s*`?[0-9a-f]{40}`?\s*[|｜]\s*\**(成る|要修正|言えない)\**\s*(?:$|[（(。])")
-RESULT = re.compile(r"^\s*(?:-\s*)?(\S+?)[：:]\s*`?([^\s`]+)`?\s+`?([0-9a-f]{7,40})`?\s*$", re.M)      # 独立：<結果のファイル> <commit>
+RESULT = re.compile(r"^[ \t]*(?:-[ \t]*)?([^\s：:]+)[ \t]*[：:][ \t]*`?([^\s`]+)`?[ \t]+`?([0-9a-f]{7,40})`?[ \t]*$", re.M)      # 独立：<結果のファイル> <commit>
 
 
 def rows_of(body: str) -> dict[str, list[tuple[str, str]]]:
@@ -105,45 +105,73 @@ def weighed(body: str, need: dict) -> tuple[str, list[tuple[str, str, str]]]:
     if m.group(2) != "成る":
         return "ng", []
     rows = rows_of(body)
+    every = {n for groups in need.values() for g in groups for n in g}
     for names in need[m.group(1)]:                                # どれか 1 組の行がそろえばよい
-        if all(len(rows.get(n, [])) == 1 for n in names):
+        if all(len(rows.get(n, [])) == 1 for n in names) and not (set(rows) & every - set(names)):   # 別の組の行が混ざれば読めない
             return "ok", [(n, *rows[n][0]) for n in names]
     return "unread", []
 
 
-FIELD = {k: re.compile(rf"^\s*(?:[-*#]+\s*)?\**{k}\**\s*[：:]\s*(\S.*)$", re.M) for k in ("副", "枝", "先に見た物")}
+FIELD = {k: re.compile(rf"^[ \t]*(?:[-*#]+[ \t]*)?\**{k}\**[ \t]*[：:][ \t]*(\S.*)$", re.M) for k in ("副", "枝", "先に見た物")}   # 値は同じ行に
+LIGHT, LIGHT_PLACES = "軽", re.compile(r"(?:docs/.+|README)\.md")      # 軽（字だけ）で通る場所。ほかを変える PR は中以上
+THEOREM, HEAVY, PROOFS = "重・定理", "重", "formal/"                   # 証明を変える PR の重は、定理の形だけ
 
 
-def results_ok(rows: list[tuple[str, str, str]], pr: dict, text, on_branch) -> tuple[bool, str]:
-    """結果のファイルの照らし（ユーザーの決め、#294 8093127252 の 3）：どのファイルにも「副：」「枝：」「先に見た物：」の欄が在り、
-    副・枝・commit・ファイルの全部が互いに違い、その commit が名指した枝の上に在り、PR の書き手（PR の枝と、枝の名に当たる副）の物でない。
-    text(ファイル, commit) は文、on_branch(枝, commit) は真偽を返す（読めなければ例外）。"""
-    seen: dict[str, list[str]] = {"副": [], "枝": [], "commit": [], "ファイル": []}
-    head = str((pr.get("head") or {}).get("ref") or "")
-    writer = head.replace("/", "-").lower()                         # 枝 v/885-dokuritsu ↔ 副 V-885-dokuritsu（rules.md の 3 節）
+def results_ok(body: str, pr: dict, files: list[str] | None, reader) -> tuple[bool, str]:
+    """重さつきの判定の根拠の照らし（ユーザーの決め、#294 8093127252 の 3）。reader は (text, status)：text(ファイル, commit) は文、
+    status(もと, 先) は GitHub の比べの語（identical・behind・ahead・diverged）。読めない時は通さない。落とす物：
+    - 判定の役が書いた PR（PR の枝の頭の字）・書き手の役が読めない PR。
+    - 軽が、字だけの場所の外を変える PR。証明（formal/）を変える PR の重が、定理の形でない。
+    - 結果のファイルに「副：」「枝：」「先に見た物：」の欄（値は同じ行）が無い／副・枝・commit・ファイルのどれかが、ほかの行と同じ／
+      副か枝が、判定の役の物でない／commit が、名指した枝の上に無い・対象と同じ・ほかの行の commit を含むか含まれる。"""
+    judge_ = body.lstrip()[1:2].lower()                                # 判定の役の字
+    head = pr.get("head") or {}
+    ref, target = str(head.get("ref") or ""), str(head.get("sha") or "")
+    writer = ref.split("/")[0].lower() if "/" in ref else ""
+    if writer not in tuple(DESK.team.known) or writer == judge_:
+        return False, f"PR の書き手の役が読めないか、判定の役と同じ（枝 {ref or '不明'}）。書き手の確かめは数えない"
+    m = WEIGHED.match(first_line(body))
+    weight = m.group(1) if m else ""
+    if weight == LIGHT and not (files and all(LIGHT_PLACES.fullmatch(f) for f in files)):
+        return False, "軽は、docs/ の下と README の .md だけを変える PR に限る（中以上で確かめる）"
+    if weight.startswith(HEAVY) and weight != THEOREM and any(f.startswith(PROOFS) for f in files or []):
+        return False, f"証明（{PROOFS}）を変える PR の重は、{THEOREM} の形だけ"
+    rows, seen = weighed(body, DESK.team.verdicts)[1], []
+    if rows and reader is None:
+        return False, "結果のファイルを照らしていない"
     for name, path, sha in rows:
         try:
-            body = text(path, sha)
+            got = {k: rx.search(reader[0](path, sha)) for k, rx in FIELD.items()}
+            lack = [k for k, x in got.items() if not x]
+            if lack:
+                return False, f"「{name}」の結果のファイルに、{'・'.join(lack)} の欄が無い"
+            sub, branch = (got[k].group(1).strip().strip("`").strip() for k in ("副", "枝"))
+            if not re.fullmatch(rf"{judge_}/[\w./-]+", branch) or ".." in branch or not sub.lower().startswith(judge_ + "-"):
+                return False, f"「{name}」が、判定の役の副・枝の物でない（{sub}・{branch}）"
+            if target.startswith(sha):
+                return False, f"「{name}」の commit が、判定の対象と同じ"
+            if reader[1](branch, sha) not in ("identical", "behind"):
+                return False, f"「{name}」の commit {sha[:7]} が、名指した枝 {branch} の上に無い"
+            for other, *old in seen:
+                for k, a, b in zip(("副", "枝", "ファイル"), old, (sub.lower(), branch, path)):
+                    if a == b:
+                        return False, f"「{other}」と「{name}」の{k}が同じ（別の物だけを 2 つと数える）"
+                if reader[1](old[3], sha) != "diverged":
+                    return False, f"「{other}」と「{name}」の commit が同じか、一方が他方を含む（見ないで書いたと数えない）"
         except Exception as e:                                       # noqa: BLE001
-            return False, f"「{name}」の結果のファイルが読めない（{path}・{sha[:7]}：{type(e).__name__}）"
-        got = {k: rx.search(body) for k, rx in FIELD.items()}
-        lack = [k for k, m in got.items() if not m]
-        if lack:
-            return False, f"「{name}」の結果のファイルに、{'・'.join(lack)} の欄が無い"
-        sub, branch = (got[k].group(1).strip().strip("`") for k in ("副", "枝"))
-        if branch == head or sub.lower() == writer:
-            return False, f"「{name}」は書き手の物（{sub}・{branch}）。書き手の確かめは数えない"
-        try:
-            there = on_branch(branch, sha)
-        except Exception as e:                                       # noqa: BLE001
-            return False, f"「{name}」の枝が読めない（{branch}：{type(e).__name__}）"
-        if not there:
-            return False, f"「{name}」の commit {sha[:7]} が、名指した枝 {branch} の上に無い"
-        for k, v in (("副", sub.lower()), ("枝", branch), ("commit", sha), ("ファイル", path)):
-            if any(v == w or (k == "commit" and (v.startswith(w) or w.startswith(v))) for w in seen[k]):
-                return False, f"「{name}」と、ほかの結果の{k}が同じ（別の物だけを 2 つと数える）"
-            seen[k].append(v)
-    return True, f"結果のファイル {len(rows)} つを照らした" if rows else "結果の行は要らない重さ"
+            return False, f"「{name}」の結果のファイルか枝が読めない（{path}・{sha[:7]}：{type(e).__name__}）"
+        seen.append((name, sub.lower(), branch, path, sha))
+    return True, f"結果のファイル {len(rows)} つを照らした" if rows else "結果の行は要らない重さ（字だけ）"
+
+
+def standing_no(comments: list[dict], ids: str, head: str) -> str:
+    """枠の役のうち、最新の判定が今の head を名指して OK でない役（別の役の後の OK で、否を消さない）。"""
+    out = []
+    for r in ids:
+        last = last_verdict(comments, DESK.team.heads(r))
+        if last and any(head.lower().startswith(n) for n in HEX.findall(first_line(last["body"]).lower())) and (word(last["body"]) != "ok" or edited(last)):
+            out.append(r.upper())
+    return "・".join(out)
 
 
 def word(body: str) -> str | None:
@@ -192,7 +220,8 @@ def approvals(comments: list[dict], head: str, file_sha: str, branch: str = "") 
     SHA-256 の全桁（64 字）が在る事。読むだけ。省いた SHA-256（頭の 8 字など）は数えない。次のどちらかがそろえば通る：
     - 監修が 2 役の体制（前の役。受ける間だけ）：2 役の最新の判定が OK で 1 行目に今の head を名指し、マージの役の最新の「承認します」が編集されていない。
     - 監修が 1 役の体制（ユーザーの決め、#294 8093127252 の 3）：検証・マージ・ユーザーとの窓口の 3 役のうち、**文を書いた役
-      （PR の枝の頭の字）を除く 2 役**の OK。検証の役は判定、ほかは「承認します」。書き手が読めなければ、3 役の全部。"""
+      （PR の枝の頭の字）を除く 2 役**の OK。検証の役は判定で、自分が書いた時のほかは必ず要る。ほかの役は「承認します」。書き手が
+      読めなければ、3 役の全部。"""
     file_sha = (file_sha or "").lower()
     if not re.fullmatch(r"[0-9a-f]{64}", file_sha):
         return False, ["文のファイルの SHA-256 が読めない"]
@@ -217,10 +246,11 @@ def approvals(comments: list[dict], head: str, file_sha: str, branch: str = "") 
             results.append(all([judged(math), judged(quality), said(t.duty("merge", among))]))
             continue
         writer = branch.split("/")[0].lower() if "/" in branch else ""
-        seats = [(ids, f) for ids, f in ((math, judged), (t.duty("merge", among), said), (t.duty("user", among), said)) if writer not in tuple(ids)]
-        lines.append(f"文を書いた役：{writer.upper() or '読めない'}（その役を除く {'2' if writer in t.current and writer else '3'} 役の OK が要る）")
-        got = [f(ids) for ids, f in seats]
-        results.append(sum(got) >= (2 if writer and writer in t.current else 3))
+        known = writer in tuple(t.current)
+        lines.append(f"文を書いた役：{writer.upper() if known else '読めない'}（その役を除く {2 if known else 3} 役の OK が要る。検証の役は、書いた時のほかは必ず）")
+        first = judged(math) if writer != math[0] else None
+        rest = [said(ids) for ids in (t.duty("merge", among), t.duty("user", among)) if writer not in tuple(ids)]
+        results.append(first is not False and sum(rest) + bool(first) >= (2 if known else 3))
     lines.append(f"文のファイル（head {head[:7]}）の SHA-256：{file_sha}")
     return any(results), lines
 
@@ -286,7 +316,7 @@ def extra_from(pr: dict, env: dict | None = None) -> tuple[str, ...]:
 
 def judge(pr: dict, comments: list[dict], *, files: list[str] | None = None, min_len: int = 7,
           need_base_main: bool = True, env: dict | None = None, reader=None) -> tuple[bool, list[str]]:
-    """reader は (text, on_branch)：重さつきの判定の、結果のファイルを照らす。無ければ、行の要る重さは通さない。"""
+    """reader は (text, status)：重さつきの判定の、結果のファイルを照らす（results_ok）。無ければ、行の要る重さは通さない。"""
     lines, ok = [], True
     if pr.get("state") != "open":
         ok = False
@@ -318,14 +348,16 @@ def judge(pr: dict, comments: list[dict], *, files: list[str] | None = None, min
         good, why = verdict(comments, DESK.reviewers[slot], head, min_len)
         ok = ok and good
         lines.append(f"{slot}：{why}")
-    for body in dict.fromkeys((last_verdict(comments, p) or {}).get("body") or "" for k, p in DESK.reviewers.items()
-                              if k in slots or any("|" in x for x in slots)):
-        if not (DESK.team.verdicts and body.lstrip().startswith(DESK.team.heads(DESK.team.current))):
-            continue
-        rows = weighed(body, DESK.team.verdicts)[1]
-        good, why = results_ok(rows, pr, *(reader or (None, None))) if reader or not rows else (False, "結果のファイルを照らしていない")
-        ok = ok and good
-        lines.append(f"根拠：{why}")
+    for slot in DESK.reviewers if any("|" in x for x in slots) else slots:
+        no = standing_no(comments, DESK.members[slot], head)
+        if no and len(DESK.members[slot]) > 1:
+            ok = False
+            lines.append(f"{slot}：{no} の、今の head への OK でない判定が残る（本人の新しい判定で取り直す）")
+        body = (last_verdict(comments, DESK.reviewers[slot]) or {}).get("body") or ""
+        if DESK.team.verdicts and body.lstrip().startswith(DESK.team.heads(DESK.team.current)) and word(body) == "ok":
+            good, why = results_ok(body, pr, files, reader)
+            ok = ok and good
+            lines.append(f"{slot} の根拠：{why}")
     return ok, lines
 
 
@@ -334,10 +366,9 @@ def api_reader(get, repo: str):
     def text(path: str, sha: str) -> str:
         return base64.b64decode(get(f"repos/{repo}/contents/{urllib.parse.quote(path)}?ref={sha}")["content"]).decode("utf-8")
 
-    def on_branch(branch: str, sha: str) -> bool:
-        d = get(f"repos/{repo}/compare/{urllib.parse.quote(branch, safe='')}...{sha}")
-        return d.get("status") in ("identical", "behind")
-    return text, on_branch
+    def status(base: str, sha: str) -> str:
+        return str(get(f"repos/{repo}/compare/{urllib.parse.quote(base, safe='')}...{sha}").get("status"))
+    return text, status
 
 
 # ---------------------------------------------------------------- CI（GitHub の REST を urllib で）
