@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """新しい体制の親の場所（`.arh-team` の印が在る場所。team.py が作る）の会話だけで働く PreToolUse の hook（#294 の【10】・8093127252 の G の②④）。
-登録は、その場所の `.claude/settings.json`（ほかの場所の会話には掛からない）。どの道具の前にも照らし、違えば拒む：
+登録は、その場所の `.claude/settings.json`（ほかの場所で起こした会話には掛からない）。命令の引数で場所を渡すので、会話がほかの
+場所へ cd しても外れない。どの道具の前にも照らし、違えば拒む：
   1. 親の場所の CLAUDE.md が、体制の正本の版（profiles の CLAUDE.md）と違う・無い。
   2. 動いているモデルの版が、project.toml の固定と違う。モデルは、入力の `model`（新しい版の Claude Code）か、会話の記録の最後の応答で
      読む。opus・sonnet・fable の系の物は [subagents].models の版だけ。役の場所（session-<ID>）では、主はその役の model だけ。
      まだ応答の記録が無い時は、次の道具の前に照らす。ほかの系（検索の取り次ぎなど、固定の無い物）には何もしない。
   3. 副が副を起こす。副を、モデルの名の引数で起こす（名では版が決まらない。副の定義 opus・sonnet・fable を使う）。
 project.toml が読めない時も拒む（照らせないまま流さない）。直すのは人：`team.py fix`（拒む文に出る）。
-限り：この hook の登録と `.arh-team` を消せば働かない。会話の記録は少し遅れて書かれるので、替わった直後の 1 回は通り得る。
+限り：この hook の登録を消せば働かない（team.py check で見える）。会話の記録は少し遅れて書かれるので、替わった直後の 1 回は通り得る。
 """
 
 from __future__ import annotations
@@ -68,16 +69,16 @@ def why_model(got: str, team: _roles.Team, role: str) -> str:
     return ""
 
 
-def decide(p: object) -> dict | None:
-    cwd = p.get("cwd") if isinstance(p, dict) else None
-    place = _roles.place_of(cwd) if isinstance(cwd, str) else None
-    if place is None:
-        return None
+def decide(p: object, place: str) -> dict | None:
+    """place は、登録の命令が渡す親の場所（会話がほかの場所へ移っても、照らしは外れない）。"""
+    p = p if isinstance(p, dict) else {}
+    cwd = p["cwd"] if isinstance(p.get("cwd"), str) else place
     fix = f"仕事を続けず、この事だけをユーザーに 1 行で知らせる。直すのは人：python3 -I {os.path.dirname(HERE)}/team.py fix {place}"
     try:
         team = _roles.load(env=False)
-        if _roles.read(os.path.join(place, "CLAUDE.md")) != _roles.read(os.path.join(team.place, "CLAUDE.md")):
-            return deny(f"親の場所の CLAUDE.md が、体制の正本の版と違う。{fix}")
+        want = _roles.read(os.path.join(team.place, "CLAUDE.md"))
+        if want is None or _roles.read(os.path.join(place, "CLAUDE.md")) != want:
+            return deny(f"親の場所の CLAUDE.md が、体制の正本の版と違う（どちらかが無い時も）。{fix}")
         role = "" if p.get("agent_id") else _roles.role_in(cwd, place)
         why = why_model(model_of(p), team, role if role in tuple(team.current) else "")
         if why:
@@ -100,8 +101,8 @@ def main() -> int:
     try:
         p = json.load(sys.stdin)
     except ValueError:
-        return 0
-    out = decide(p)
+        p = None                                                 # 入力が読めなくても、決まりの写しとモデルの固定は照らす
+    out = decide(p, os.path.abspath(sys.argv[1]))
     if out:
         print(json.dumps(out, ensure_ascii=False))
     return 0

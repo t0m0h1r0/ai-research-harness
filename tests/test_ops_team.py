@@ -52,9 +52,9 @@ class Base(unittest.TestCase):
         self.assertEqual(code, 0, out)
         return out
 
-    def hook(self, cwd=None, **p):
+    def hook(self, cwd=None, raw=None, **p):
         h = json.load(open(os.path.join(self.place, ".claude", "settings.json")))["hooks"]["PreToolUse"][0]["hooks"][0]
-        r = subprocess.run(h["command"].replace("python3", sys.executable, 1).split(), input=json.dumps({"cwd": cwd or self.place, "tool_name": "Bash", **p}),
+        r = subprocess.run(h["command"].replace("python3", sys.executable, 1).split(), input=json.dumps({"cwd": cwd or self.place, "tool_name": "Bash", **p}) if raw is None else raw,
                            capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": self.home, "ARH_PROFILE": old_team.OLD})
         self.assertEqual((r.returncode, r.stderr), (0, ""))
         if not r.stdout:
@@ -166,13 +166,21 @@ class GateTests(Base):
         self.write(os.path.join(self.place, "CLAUDE.md"), "別\n")
         self.assertIn("CLAUDE.md が、体制の正本の版と違う", self.hook())
         self.assertIn("team.py fix " + self.place, self.hook(os.path.join(self.place, "session-v")))
-        self.assertEqual(self.hook(self.home), "")                                       # ほかの場所の会話には掛からない
+        self.assertIn("CLAUDE.md が", self.hook(self.home))                              # 会話が外へ cd しても外れない
         os.remove(os.path.join(self.place, "CLAUDE.md"))
         self.assertIn("CLAUDE.md が", self.hook())
+        os.remove(os.path.join(self.prof, "CLAUDE.md"))                                  # 両方無い時も、同じと読まない
+        self.assertIn("CLAUDE.md が", self.hook())
+
+    def test_unreadable_input_is_still_checked(self):
+        self.assertEqual(self.hook(raw="x"), "")
+        self.write(os.path.join(self.place, "CLAUDE.md"), "別\n")
+        self.assertIn("CLAUDE.md が", self.hook(raw="x"))
 
     def test_unreadable_profile_stops(self):
         self.write(os.path.join(self.prof, "project.toml"), "x")
         self.assertIn("照らせない", self.hook())
+        self.assertIn("照らせない", self.hook(self.home))
 
     def test_models_of_the_main_talk(self):
         self.assertEqual(self.hook(transcript_path=self.sid + ".jsonl"), "")             # まだ応答の記録が無い
@@ -180,6 +188,7 @@ class GateTests(Base):
             t = self.talk("claude-opus-5-5", m)
             got = self.hook(transcript_path=t)
             self.assertTrue(word in got if word else got == "", (m, got))
+        self.assertIn("固定は", self.hook(self.home, transcript_path=self.talk("claude-opus-5-5")))
         v = os.path.join(self.place, "session-v", "x")
         os.makedirs(v)
         self.assertIn("【V 検証】の主のモデルが claude-opus-5-6", self.hook(v, transcript_path=self.talk(OPUS)))

@@ -22,6 +22,7 @@ import glob
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from typing import Any, Callable
@@ -49,15 +50,15 @@ class Stop(Exception):
     pass
 
 
-def files(team: _roles.Team) -> dict[str, bytes]:
-    """版から決まる写し（場所からの相対 → 中身）。"""
+def files(team: _roles.Team, place: str) -> dict[str, bytes]:
+    """版と場所から決まる写し（場所からの相対 → 中身）。"""
     rules = _roles.read(os.path.join(team.place, "CLAUDE.md"))
     if rules is None:
         raise Stop("版に CLAUDE.md が無い（体制の文書がまだ main に無い）")
     gate = os.path.join(HERE, "hooks", "team_gate.py")
     settings = {"autoMemoryEnabled": False,
                 "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
-                    {"type": "command", "command": f"python3 -I {gate}", "timeout": 10, "onFailure": "block"}]}]}}
+                    {"type": "command", "command": f"python3 -I {shlex.quote(gate)} {shlex.quote(place)}", "timeout": 10, "onFailure": "block"}]}]}}
     out = {_roles.MARK: (PROFILE_NAME + "\n").encode(), "CLAUDE.md": rules,
            ".claude/settings.json": (json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode()}
     for name, model in team.models.items():
@@ -67,7 +68,7 @@ def files(team: _roles.Team) -> dict[str, bytes]:
 
 def state(place: str, team: _roles.Team) -> list[tuple[str, str]]:
     """(写し, 同じ・違う・無い)。HOST.md は在る事だけ。版に無い副の定義は「余り」。"""
-    want, out = files(team), []
+    want, out = files(team, place), []
     for rel, data in want.items():
         p = os.path.join(place, rel)
         got = None if os.path.islink(p) else _roles.read(p)
@@ -100,7 +101,7 @@ def build(a: argparse.Namespace, team: _roles.Team, run: Callable[..., Any], out
     host = _roles.read(a.host_file)
     if not host or not host.strip():
         raise Stop("ホストの注意のファイル（--host-file）が読めないか、空")
-    want = files(team)
+    want = files(team, place)
     names = [*want, "HOST.md", *(f"session-{r}/handover/" for r in team.current)]
     if a.dry_run:
         print("\n".join(f"== 作る：{os.path.join(place, n)}" for n in names), file=out)
@@ -132,7 +133,7 @@ def check(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
 def fix(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
     if _roles.place_of(a.place) != a.place and not os.path.isfile(os.path.join(a.place, "HOST.md")):
         raise Stop(f"{a.place} は、team.py が作った場所でない")
-    want = files(team)
+    want = files(team, a.place)
     for rel, s in state(a.place, team):
         if rel in want and s != "同じ":
             p = os.path.join(a.place, rel)
