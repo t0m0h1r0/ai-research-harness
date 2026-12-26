@@ -98,7 +98,7 @@ def check(team: _roles.Team, repos: list[str], moved: str, run, out) -> int:
             why = faults(team, [x["name"] for x in it.get("labels") or []], moved)
             if why:
                 bad += 1
-                print(f"{repo}#{it['number']}{'（PR）' if it.get('pull_request') else ''}\t{'；'.join(why)}", file=out)
+                print(f"{repo}#{it['number']}{'（PR）' if 'pull_request' in it else ''}\t{'；'.join(why)}", file=out)
     print(f"== 開いている {total} 件のうち、直す物 {bad}（移した役：{'・'.join(moved.upper()) or '無し'}）", file=out)
     return 1 if bad else 0
 
