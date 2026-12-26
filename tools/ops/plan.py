@@ -71,8 +71,8 @@ def ticket(repo: str, it: dict, team: _roles.Team) -> dict:
     dep, limit = f.get("依存"), f.get("上限") or ""
     deps = []
     if dep is not None and not dep.startswith("無し"):
-        for m in re.finditer(r"(?:(ccd-two-phase|ai-research-harness))?#([1-9][0-9]*)(（[^）]*未確認[^）]*）)?", dep):
-            deps.append((f"{m.group(1) or repo}#{m.group(2)}", bool(m.group(3))))
+        for m in re.finditer(r"(?:(ccd-two-phase|ai-research-harness|研究|基盤)\s*)?#([1-9][0-9]*)(（[^）]*未確認[^）]*）)?", dep):
+            deps.append((f"{dict(研究=REPOS[0], 基盤=REPOS[1]).get(m.group(1), m.group(1) or repo)}#{m.group(2)}", bool(m.group(3))))
     model = next((x for x in re.findall(r"fable|opus|sonnet", (f.get("モデルと理由") or f.get("モデル") or "").lower())), None)
     owners = [n.split(":", 1)[1] for n in labels if n.startswith("owner:")]
     who = owners[0] if len(owners) == 1 else ""
@@ -139,6 +139,7 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
     core = led["line"] - led["used"] - sum(max(0.0, r[0] - r[1]) for r in led["reserved"].values()) if led else None
     gb = led["limit_GB"] - max(led["GB"], sum(r[2] for r in led["reserved"].values())) if led and led.get("limit_GB") else None
     ratio = float(cfg.get("estimate_ratio", 1.0))
+    heavy = sum(1 for r in led["reserved"].values() if r[0] >= cfg["heavy_core"]) if led else 0        # 重い計算：見積もりがこの値以上の予約
     waiting = lambda i: sum(1 for t in ts if any(d == i for d, _ in t["deps"]))        # noqa: E731
     checks = [t["id"] for t in ts if any(n.startswith("needs:") for n in t["labels"])]           # 確かめの依頼の札が在る物
     held, can, judges = [], [], tuple(team.duty("review_math", team.current))
@@ -166,6 +167,8 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
             why = "利用枠の使いが速い：本線と確かめだけ"
         elif len(checks) >= cfg["checks"] and t["weight"].startswith(CHECKING) and not t["gap"] and t["owner"] not in judges:
             why = f"確かめ待ちが {len(checks)} 件（{cfg['checks']} 件以上）：確かめを増やす票を始めない"
+        elif "wait:fable" in L and not (state.get("usage") or {}).get("fable"):
+            why = "Fable 待ちで、残りが不明（ユーザーの数を --fable で渡す）"
         elif t["model"] == "fable" and use.get("fable_gap_only") and not t["gap"]:
             why = "Fable の残りが少ない：証明の欠けだけ"
         if "status:blocked" in L and why is None:
@@ -183,11 +186,16 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
             notes.append("モデルが書いていない（Opus と数えた）")
         if free[fam] <= 0:
             lack.append(f"{fam.capitalize()} の副の空き")
+        big = bool(t["core"]) and t["core"] >= cfg["heavy_core"]
+        if t["core"] and led and led.get("paused"):
+            lack.append(f"計算の台帳が止まっている（{led['paused']} から）")
+        if big and heavy >= cfg["heavy_runs"]:
+            lack.append(f"重い計算の本数（{cfg['heavy_runs']} 本まで）")
         if t["core"] and core is not None and t["core"] * ratio > core:
             lack.append("今日のコア時間")
         if t["gb"] and gb is not None and t["gb"] > gb:
             lack.append("メモリの枠")
-        uses = {f"{fam.capitalize()} の副の空き"} | ({"今日のコア時間"} if t["core"] else set()) | ({"メモリの枠"} if t["gb"] else set())
+        uses = {f"{fam.capitalize()} の副の空き"} | ({"今日のコア時間"} if t["core"] else set()) | ({f"重い計算の本数（{cfg['heavy_runs']} 本まで）"} if big else set()) | ({"メモリの枠"} if t["gb"] else set())
         if lack:
             held.append((t, "資源が足りない：" + "・".join(lack)))
             short |= set(lack)
@@ -195,10 +203,14 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
             held.append((t, "上の票が待っている資源を使う：" + "・".join(sorted(uses & short))))
         else:
             free[fam] -= 1
+            heavy += big
             core = core - t["core"] * ratio if core is not None and t["core"] else core
             gb = gb - t["gb"] if gb is not None and t["gb"] else gb
             start.append((t, notes))
-    return dict(start=start, held=held, idle=idle(state, use, free, core, gb, start), checks=checks)
+    note = idle(state, use, free, core, gb, start)
+    if led:
+        note.append(f"重い計算（見積もり {cfg['heavy_core']:g} コア時間以上）：{heavy} 本（上限 {cfg['heavy_runs']} 本。始める票の分を含む）")
+    return dict(start=start, held=held, idle=note, checks=checks)
 
 
 def idle(state: dict, use: dict, free: dict, core, gb, start) -> list[str]:
@@ -209,6 +221,8 @@ def idle(state: dict, use: dict, free: dict, core, gb, start) -> list[str]:
         out.append("副が空いている訳：" + ("始められる票が無い" if not start else "始められる票を全部入れても余る"))
     led, m = state.get("ledger"), state.get("machine")
     if led:
+        if led.get("paused"):
+            out.append(f"**計算の台帳は {led['paused']} から止まっている**（1 日の枠に届いた。次の日〔UTC〕に続きから）")
         out.append(f"計算の枠：今日 {led['used']:.0f} / {led['limit']:.0f} コア時間、メモリ {led['GB']:.0f} / {led.get('limit_GB') or 0:.0f} GB。"
                    f"新しく入れられるのは {max(core, 0):.0f} コア時間・{max(gb or 0, 0):.0f} GB")
     else:
