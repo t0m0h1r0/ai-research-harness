@@ -192,6 +192,10 @@ class VerdictTests(Base):
             self.assertEqual(roles.load(env=False).current, "abcdefg")
         finally:
             os.environ["ARH_PROFILE"] = was
+        text = "[roles.z]\ntitle = 'Z'\nduties = ['direct', 'user', 'merge', 'tools', 'compute', 'theory', 'review_math', 'review_quality']\n[verdicts]\n'軽' = [[]]\n"
+        out = subprocess.run([sys.executable, "-c", "import verdict, waits; print(verdict.DESK.team.current, waits.TEAM.current)"], cwd=OPS,
+                             env=dict(os.environ, ARH_PROFILE=profile(self.d, text)), capture_output=True, text=True).stdout.split()
+        self.assertEqual((out[0] != "z", out[1]), (True, "z"))
 
     def test_reader_uses_contents_and_compare(self):
         asked = []
@@ -217,6 +221,7 @@ class VerdictTests(Base):
         self.assertTrue(ok([v, k, p], "text"))
         self.assertFalse(ok([v, c(p["body"], edited=True)], "k/294-text"))
         self.assertFalse(ok([v, c(p["body"].replace(f, f[:8]))], "k/294-text"))
+        self.assertFalse(ok([c(verdict_body("軽")), p], "k/294-text"))                       # 判定が SHA-256 を名指さない
         old = [c(f"【{x}】{HEAD[:8]} **判定：OK**\n{f}") for x in ("C 監修", "E 品質保証")] + [c(f"【F 研究執行】承認します\n{f}")]
         self.assertTrue(ok(old, "g/x", self.W))
         self.assertFalse(ok(old[:2], "g/x", self.W))
