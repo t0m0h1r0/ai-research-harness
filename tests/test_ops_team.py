@@ -43,7 +43,7 @@ class Base(unittest.TestCase):
 
     def team(self, *args):
         p = subprocess.run([sys.executable, "-I", os.path.join(self.tool, "tools", "ops", "team.py"), *args], capture_output=True, text=True,
-                           env={"PATH": "/usr/bin:/bin", "HOME": self.home, "ARH_PROFILE": old_team.OLD})
+                           env={"PATH": getattr(self, "path", "/usr/bin:/bin"), "HOME": self.home, "ARH_PROFILE": getattr(self, "profile", old_team.OLD)})
         self.assertEqual(p.stderr, "")
         return p.returncode, p.stdout
 
@@ -88,6 +88,25 @@ class PlaceTests(Base):
         self.assertEqual(open(os.path.join(self.place, "CLAUDE.md.before-1")).read(), "別の字\n")
         os.remove(os.path.join(self.place, ".claude", "settings.local.json"))
         self.assertEqual(self.team("check", self.place)[0], 0)
+
+    def test_a_failed_clone_is_not_a_place(self):
+        """E（#296）：クローンの途中で落ちた物を、もう 1 度貼った時に「できた」と読まない。"""
+        bin_ = os.path.join(self.d, "bin")
+        git = self.write(os.path.join(bin_, "git"), "#!/bin/sh\n"
+                         f'case " $* " in *" clone "*) echo x >> {self.d}/n; [ "$(wc -l < {self.d}/n)" -eq 3 ] && exit 1; '
+                         'for x; do :; done; mkdir -p "$x/.git/hooks"; exit 0;; *core.hooksPath*) exit 1;; esac\nexit 0\n')
+        os.chmod(git, 0o755)
+        self.write(os.path.join(self.d, "opt", "arh-tool", "arh", "hooks", "pre-push"),
+                   'ARH_TOOL="${ARH_TOOL:-/opt/arh-tool}"\nARH_TOOL_LOCAL="${ARH_TOOL_LOCAL:-/opt/arh-tool-local}"\n')
+        args = ("build", self.place, "--host-file", self.host, "--clones", "--opt", os.path.join(self.d, "opt"))
+        self.path, self.profile = bin_ + ":/usr/bin:/bin", FIVE
+        code, out = self.team(*args)
+        self.assertEqual((code, os.path.exists(self.place)), (1, False), out)
+        code, out = self.team(*args)
+        self.assertEqual(code, 0, out)
+        self.assertIn(".half-1", out)
+        self.assertTrue(os.path.isfile(os.path.join(self.place, "session-v", "ai-research-harness", ".git", "hooks", "pre-push")))
+        self.assertEqual((os.path.exists(self.place + ".half"), self.team("check", self.place)[0]), (False, 0))
 
     def test_build_refuses(self):
         self.build()
@@ -146,6 +165,8 @@ class HookAndOffTests(Base):
         self.assertEqual((self.text(), os.path.exists(self.dst + ".before-team")), ("# 前の物\n", False))
         self.assertTrue(os.path.isfile(os.path.join(self.place + ".off-1", "HOST.md")))
         self.assertEqual(self.team("off", self.home, "--opt", self.opt)[0], 1)
+        self.team("hook", "--opt", self.opt)                                             # 場所を作る前に止まった時も、hook は戻る
+        self.assertEqual((self.team("off", self.place, "--opt", self.opt)[0], self.text()), (0, "# 前の物\n"))
 
 
 class GateTests(Base):

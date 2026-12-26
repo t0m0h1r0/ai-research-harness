@@ -12,6 +12,7 @@
 （この場所の会話だけ：自動の記憶を切る・照らしの hook）・`.claude/agents/*.md`（副の定義。モデルは番号で固定）・
 `session-<ID>/handover/`。--clones で、役ごとのクローンと push の前の門（restore.py と同じ作り）。
 今までの作業の場所の中には作らない（上の階の古い CLAUDE.md も読み込まれるため）。既に在る物は上書きしない。
+作る途中の名は <場所>.half で、クローンまで全部そろった時だけ <場所> になる。途中で止まれば、もう 1 度 build を流す。
 """
 
 from __future__ import annotations
@@ -105,20 +106,29 @@ def build(a: argparse.Namespace, team: _roles.Team, run: Callable[..., Any], out
     names = [*want, "HOST.md", *(f"session-{r}/handover/" for r in team.current)]
     if a.dry_run:
         print("\n".join(f"== 作る：{os.path.join(place, n)}" for n in names), file=out)
-    else:
-        os.mkdir(place, 0o700)
+    half = place + ".half"                                       # 全部そろってから、名を替えて置く（途中で落ちた物を、できた物と読ませない）
+    if not a.dry_run:
+        if os.path.lexists(half):
+            n = 1
+            while os.path.lexists(f"{half}-{n}"):
+                n += 1
+            os.rename(half, f"{half}-{n}")
+            print(f"== 前に途中で止まった物を退けた：{half}-{n}（消していない）", file=out)
+        os.mkdir(half, 0o700)
         for rel, data in {**want, "HOST.md": host}.items():
-            put(os.path.join(place, rel), data)
+            put(os.path.join(half, rel), data)
         for r in team.current:
-            os.makedirs(os.path.join(place, f"session-{r}", "handover"), mode=0o700)
-        print(f"== 作った：{place}（写し {len(want)}、HOST.md、役の場所 {len(team.current)}）", file=out)
+            os.makedirs(os.path.join(half, f"session-{r}", "handover"), mode=0o700)
     if a.clones:
         import restore
         try:
-            for ln in restore.workplaces(run, place, team.current, True, False, a.dry_run, a.opt):
-                print("== " + ln, file=out)
+            for ln in restore.workplaces(run, half, team.current, True, False, a.dry_run, a.opt):
+                print("== " + ln.replace(half, place), file=out)
         except restore.Stop as e:
             raise Stop(str(e)) from None
+    if not a.dry_run:
+        os.rename(half, place)
+        print(f"== 作った：{place}（写し {len(want)}、HOST.md、役の場所 {len(team.current)}{'、クローンつき' if a.clones else ''}）", file=out)
     return 0
 
 
@@ -171,7 +181,8 @@ def hook(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
 
 def off(a: argparse.Namespace, team: _roles.Team, run, out, proc: str = "/proc") -> int:
     """場所を退け（消さない）、始めの hook を前の物に戻す。その場所で動いている処理が在れば、何もしない。"""
-    if not os.path.isfile(os.path.join(a.place, _roles.MARK)):
+    here = os.path.lexists(a.place)                                 # 場所を作る前に止まった時も、hook は戻せる
+    if here and not os.path.isfile(os.path.join(a.place, _roles.MARK)):
         raise Stop(f"{a.place} は、新しい体制の場所でない（何も替えていない）")
     live = []
     for n in os.listdir(proc):
@@ -186,8 +197,11 @@ def off(a: argparse.Namespace, team: _roles.Team, run, out, proc: str = "/proc")
     n = 1
     while os.path.lexists(f"{a.place}.off-{n}"):
         n += 1
-    os.rename(a.place, f"{a.place}.off-{n}")
-    print(f"== 退けた：{a.place}.off-{n}（消していない）", file=out)
+    if here:
+        os.rename(a.place, f"{a.place}.off-{n}")
+        print(f"== 退けた：{a.place}.off-{n}（消していない）", file=out)
+    else:
+        print(f"== {a.place} は無い（退ける物は無い）", file=out)
     dst = os.path.join(a.opt, "arh-hooks", "session_start.py")
     if os.path.isfile(dst + ".before-team"):
         os.replace(dst + ".before-team", dst)

@@ -25,7 +25,7 @@
 W="$HOME/work"; A=/opt/arh-tool; N="$HOME/team"; T="$A/tools/ops/team.py"
 if [ ! -e /var/tmp/arh-bootstrap.sh ] && [ ! -e /var/tmp/arh-role.py ] && [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -e "$W/CLAUDE.md" ] && [ ! -e /etc/arh-test-host ] && [ ! -e /etc/pve ] && ps -eo args | grep -qE '^([^ ]*/)?(claude|[0-9][0-9.]*) (rc|remote-control)( |$)' && [ "$(git -C "$A" remote get-url origin 2>/dev/null)" = https://github.com/t0m0h1r0/ai-research-harness.git ] && python3 -I "$A/tools/ops/arh_env.py" --work "$W" update --tag v0.8.0 && python3 -I "$T" hook && { [ -e "$N" ] || python3 -I "$T" build "$N" --host-file "$W/.arh-host.md" --clones; } && python3 -I "$T" check "$N"; then echo "== 用意できた：上の行を B に"; else echo "=== 止めた：上の行を B に（止まった所より後ろは流れていない。もう 1 度貼ってよい） ==="; fi
 ```
-途中で止まった時は、直した後に同じ文をもう 1 度貼ってよい（済んだ段は何もせずに通る）。クローンの取得の途中で止まった時だけは、`$HOME/team` が半分できているので、下の「戻す文」を貼ってから、もう 1 度貼る。
+途中で止まった時は、直した後に同じ文をもう 1 度貼ってよい（済んだ段は何もせずに通る）。クローンの取得の途中で止まった時も同じ：新しい場所は、全部そろった時だけ `$HOME/team` の名になる（途中の物は `$HOME/team.half-N` に退けて、初めから取り直す。残った物は、用意ができた後に消してよい）。
 
 ## その後に人がする事（1 役ずつ。B・K 整備の合図の後）
 1. 新しい端末の窓で、`cd "$HOME/team" && claude remote-control` を流したままにする（始めに、この場所を信頼するかを 1 度聞かれる）。今の `claude rc` は止めない。
