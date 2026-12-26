@@ -6,10 +6,11 @@
     python3 -I tools/ops/team.py fix <場所>            # 違う写しだけを、版の物に戻す（人が流す）
     python3 -I tools/ops/team.py hook                  # 始めの hook の写し（/opt/arh-hooks）を、この道具の版に替える（人が流す）
     python3 -I tools/ops/team.py off <場所>            # 戻す：場所を <場所>.off-N に退け、始めの hook を前の物に戻す（人が流す）
-    python3 -I tools/ops/team.py models <場所>         # 会話と副の、実際に動いたモデルの版（読むだけ。固定と違えば終了 1）
+    python3 -I tools/ops/team.py models <場所>         # 会話と副の、実際に動いたモデルの版と深さ（読むだけ。版が固定と違えば終了 1）
 
 置く物：`.arh-team`（印）・`CLAUDE.md`（版の写し）・`HOST.md`（ホストに固有の注意。公開しない。版に無い）・`.claude/settings.json`
-（この場所の会話だけ：自動の記憶を切る・照らしの hook）・`.claude/agents/*.md`（副の定義。モデルは番号で固定）・
+（この場所の会話だけ：自動の記憶を切る・照らしの hook。深さはここに書かない：モデルごとの
+深さを書くと、違うモデルの主が起こした副にも効く。実物で確かめた）・`.claude/agents/*.md`（副の定義。モデルは番号で固定）・
 `session-<ID>/handover/`。--clones で、役ごとのクローンと push の前の門（restore.py と同じ作り）。
 今までの作業の場所の中には作らない（上の階の古い CLAUDE.md も読み込まれるため）。既に在る物は上書きしない。
 作る途中の名は <場所>.half で、クローンまで全部そろった時だけ <場所> になる。途中で止まれば、もう 1 度 build を流す。
@@ -39,7 +40,7 @@ AGENT = """---
 name: {name}
 description: 票 1 つ・問い 1 つの仕事をする副（{model} に固定）。渡す物は、票の番号と、読ませるファイルの版だけ。
 model: {model}
----
+{effort}---
 あなたは副。渡された票と、票が名指す物だけを読む。問い 1 つに答えたら終わる。
 - 作業の親の場所の CLAUDE.md を守る。副を起こさない。Issue・PR に投稿しない。
 - 結果は、渡された枝のファイルに書き、途中も早めに commit する。頭に `副：`・`枝：`・`先に見た物：` の 3 行（値は同じ行に）。続けて、読んだ版、結論、自分で確かめた所と読んだだけの所、台本と命令、言えない事。
@@ -63,7 +64,7 @@ def files(team: _roles.Team, place: str) -> dict[str, bytes]:
     out = {_roles.MARK: (PROFILE_NAME + "\n").encode(), "CLAUDE.md": rules,
            ".claude/settings.json": (json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode()}
     for name, model in team.models.items():
-        out[f".claude/agents/{name}.md"] = AGENT.format(name=name, model=model).encode()
+        out[f".claude/agents/{name}.md"] = AGENT.format(name=name, model=model, effort=f"effort: {team.efforts[name]}\n" if name in team.efforts else "").encode()
     return out
 
 
@@ -213,10 +214,10 @@ def models(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
     """会話の記録の応答のモデルを数える。会話の識別は出さない。"""
     base = os.path.join(a.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", a.place))
     paths = sorted(glob.glob(os.path.join(glob.escape(base), "*.jsonl")) + glob.glob(os.path.join(glob.escape(base), "*", "subagents", "*.jsonl")))
-    print("| 始まり | 種類 | 応答のモデル（回） | 固定と |\n| --- | --- | --- | --- |", file=out)
+    print("| 始まり | 種類 | 応答のモデル（回） | 深さ（回） | 版は固定と |\n| --- | --- | --- | --- | --- |", file=out)
     bad = 0
     for p in paths:
-        n, first = collections.Counter(), ""
+        n, deep, first = collections.Counter(), collections.Counter(), ""
         with open(p, encoding="utf-8", errors="replace") as f:
             for ln in f:
                 try:
@@ -229,6 +230,7 @@ def models(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
                 m = (d.get("message") or {}).get("model") if d.get("type") == "assistant" and isinstance(d.get("message"), dict) else None
                 if str(m or "").startswith("claude-"):
                     n[m] += 1
+                    deep[str(d.get("effort") or "記録なし")] += 1
         kind = "主"
         if os.sep + "subagents" + os.sep in p:
             try:
@@ -237,7 +239,7 @@ def models(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
                 kind = "副 不明"
         why = [w for w in (team_gate.why_model(m, team, "") for m in n) if w]
         bad += bool(why)
-        print(f"| {first} | {kind} | {'・'.join(f'{m}（{k}）' for m, k in n.items()) or '応答なし'} | {'；'.join(why) or '同じ'} |", file=out)
+        print(f"| {first} | {kind} | {'・'.join(f'{m}（{k}）' for m, k in n.items()) or '応答なし'} | {'・'.join(f'{e}（{k}）' for e, k in deep.items()) or '―'} | {'；'.join(why) or '同じ'} |", file=out)
     print(f"== 会話と副 {len(paths)}、固定と違う物 {bad}", file=out)
     return 1 if bad or not paths else 0
 
