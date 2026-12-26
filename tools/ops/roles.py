@@ -15,6 +15,7 @@ import tomllib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROFILE = os.path.join(os.path.dirname(os.path.dirname(HERE)), "profiles", "basilisk-cupy", "project.toml")
+MARK = ".arh-team"                       # 新しい体制の親の場所の印（team.py が作る）
 DUTIES = ("direct", "user", "merge", "tools", "compute", "theory", "review_math", "review_quality")
 
 
@@ -23,6 +24,7 @@ class Team:
 
     def __init__(self, data: dict, place: str = ""):
         self.place, self.verdicts = place, data.get("verdicts") or {}
+        self.models = (data.get("subagents") or {}).get("models") or {}                    # 系（opus など）→ 固定の版
         now, old = data.get("roles") or {}, data.get("former") or {}
         past = old.get("roles") or {}
         if not now or any(len(r) != 1 or not r.islower() for r in [*now, *past]) or set(now) & set(past):
@@ -77,3 +79,37 @@ def load(path: str | None = None, env: bool = True) -> Team:
     """env=False は、判定・承認を数える道具（環境の変数で、見る役を差し替えさせない）。"""
     with open(path or (os.environ.get("ARH_PROFILE") if env else None) or PROFILE, "rb") as f:
         return Team(tomllib.load(f), os.path.dirname(f.name))
+
+
+def read(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def place_of(cwd: str) -> str | None:
+    """cwd から上へたどって、印の在る親の場所。無ければ None。"""
+    d = os.path.abspath(cwd or ".")
+    while True:
+        if os.path.isfile(os.path.join(d, MARK)):
+            return d
+        if os.path.dirname(d) == d:
+            return None
+        d = os.path.dirname(d)
+
+
+def role_in(cwd: str, place: str) -> str:
+    """親の場所の中の session-<ID> の ID。その外なら ""。"""
+    top = os.path.relpath(os.path.abspath(cwd), place).split(os.sep)[0]
+    return top[-1] if len(top) == len("session-x") and top.startswith("session-") else ""
+
+
+def work_home() -> str:
+    """道具の --work の既定：新しい親の場所の中で流せばそこ、ほかでは今までの場所。"""
+    try:
+        here = place_of(os.getcwd())
+    except OSError:
+        here = None
+    return here or os.path.join(os.path.expanduser("~"), "work")

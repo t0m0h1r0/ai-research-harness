@@ -439,7 +439,7 @@ def check_gates(run, work: str, opt: str, out) -> int:
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--from-archive")
-    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--work", default=_roles.work_home())
     ap.add_argument("--home", default=os.path.expanduser("~"))
     ap.add_argument("--opt", default="/opt")
     ap.add_argument("--roles", default=TEAM.current)

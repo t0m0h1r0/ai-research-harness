@@ -617,7 +617,7 @@ def worktree_rm(a: argparse.Namespace, run: Callable[..., Any], out, home: str, 
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout,
          home: str | None = None) -> int:
     ap = argparse.ArgumentParser(prog="arh_env.py")
-    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--work", default=_roles.work_home())
     ap.add_argument("--opt", default="/opt")
     sub = ap.add_subparsers(dest="cmd", required=True)
     stp = sub.add_parser("status", help="環境の状態を段ごとに並べる（読むだけ）")

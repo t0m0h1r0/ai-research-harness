@@ -106,6 +106,8 @@ def sources(work: str, home: str) -> list[tuple[str, str]]:
     """(写す元, 置き先の中の相対の名)。許す一覧だけ。"""
     out = [(os.path.join(work, "CLAUDE.md"), "CLAUDE.md"),
            (os.path.join(home, ".claude", "settings.json"), "claude/settings.json")]
+    if os.path.isfile(os.path.join(work, ".arh-team")):            # 新しい体制の場所（team.py）：自動の記憶は切ってある。ホストの注意は残す
+        return out + [(os.path.join(work, "HOST.md"), "HOST.md")]
     mem = os.path.join(home, ".claude", "projects", slug(work), "memory")
     if not os.path.isdir(mem) or os.path.islink(mem):
         raise Stop("記憶の場所が無いか、リンク")

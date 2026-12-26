@@ -849,7 +849,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
          proc: str = "/proc", now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc),
          wait: Callable[[float], None] = time.sleep) -> int:
     ap = argparse.ArgumentParser(prog="role.py")
-    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--work", default=_roles.work_home())
     ap.add_argument("--tmux-socket", help="tmux の場所（試験用。/ を含めば -S、ほかは -L。既定は既定のサーバ）")
     ap.add_argument("--claude", help="claude の絶対の場所（既定：PATH か ~/.local/bin/claude）")
     sub = ap.add_subparsers(dest="cmd", required=True)

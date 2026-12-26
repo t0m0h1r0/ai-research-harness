@@ -32,6 +32,7 @@ import sys
 from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import roles as _roles  # noqa: E402
 from waits import ROLES, TEAM, history  # noqa: E402
 
 GAP = 300                      # 「動いていた時間」：記録の間隔が 5 分未満の区間の和（5 分以上の間は動いていないと数える）
@@ -106,7 +107,7 @@ def main(argv: list[str] | None = None, out=sys.stdout, env: dict | None = None,
          now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc)) -> int:
     ap = argparse.ArgumentParser(prog="meter.py")
     ap.add_argument("--role")
-    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--work", default=_roles.work_home())
     ap.add_argument("--since")
     ap.add_argument("--until")
     ap.add_argument("--refs", nargs="*", default=None)

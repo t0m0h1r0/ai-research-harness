@@ -64,6 +64,7 @@ import sys
 from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import roles as _roles  # noqa: E402
 from role import ROLES, TEAM, queue_rows  # noqa: E402
 from verdict import HEX, TRUSTED, first_line, word  # noqa: E402
 
@@ -692,7 +693,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
          now: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(_dt.timezone.utc), env: dict | None = None,
          home: str | None = None) -> int:
     ap = argparse.ArgumentParser(prog="waits.py")
-    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--work", default=_roles.work_home())
     sub = ap.add_subparsers(dest="cmd", required=True)
     s1 = sub.add_parser("set")
     s1.add_argument("role")

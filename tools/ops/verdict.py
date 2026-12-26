@@ -215,12 +215,14 @@ def verdict(comments: list[dict], prefix: str | tuple[str, ...], head: str, min_
 SHA256 = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{64}(?![0-9a-fA-F])")
 
 
-def approvals(comments: list[dict], head: str, file_sha: str, branch: str = "") -> tuple[bool, list[str]]:
+def approvals(comments: list[dict], head: str, file_sha: str, branch: str = "", files: list[str] | None = None,
+              reader=None) -> tuple[bool, list[str]]:
     """利用者に渡す文・試験用のホストの文の承認の一致（#1 G 7527691127 の 1）。どの本文にも、head のその文のファイルの
     SHA-256 の全桁（64 字）が在る事。読むだけ。省いた SHA-256（頭の 8 字など）は数えない。次のどちらかがそろえば通る：
     - 監修が 2 役の体制（前の役。受ける間だけ）：2 役の最新の判定が OK で 1 行目に今の head を名指し、マージの役の最新の「承認します」が編集されていない。
     - 監修が 1 役の体制（ユーザーの決め、#294 8093127252 の 3）：検証・マージ・ユーザーとの窓口の 3 役のうち、**文を書いた役
-      （PR の枝の頭の字）を除く 2 役**の OK。検証の役は判定で、自分が書いた時のほかは必ず要る。ほかの役は「承認します」。書き手が
+      （PR の枝の頭の字）を除く 2 役**の OK。検証の役は判定（中以上で、結果のファイルの照らしも通る物：results_ok）で、
+      自分が書いた時のほかは必ず要る。ほかの役は「承認します」。書き手が
       読めなければ、3 役の全部。"""
     file_sha = (file_sha or "").lower()
     if not re.fullmatch(r"[0-9a-f]{64}", file_sha):
@@ -233,6 +235,16 @@ def approvals(comments: list[dict], head: str, file_sha: str, branch: str = "") 
         shas = SHA256.findall((last_verdict(comments, prefix) or {}).get("body") or "")
         lines.append(f"{'/'.join(ids.upper())}：{why}。SHA-256 の全桁：" + ("一致" if file_sha in shas else ("違う値だけ" if shas else "無い")))
         return good and file_sha in shas
+
+    def checked(ids: str) -> bool:
+        body = (last_verdict(comments, t.heads(ids)) or {}).get("body") or ""
+        m = WEIGHED.match(first_line(body))
+        if not m or m.group(1) == LIGHT:
+            lines.append(f"{'/'.join(ids.upper())} の根拠：利用者に渡す文の判定は、中以上だけを数える")
+            return False
+        good, why = results_ok(body, {"head": {"ref": branch, "sha": head}}, files, reader)
+        lines.append(f"{'/'.join(ids.upper())} の根拠：{why}")
+        return good
 
     def said(ids: str) -> bool:
         good, more = approved(comments, head, file_sha, "/".join(ids.upper()), t.heads(ids), "承認します")
@@ -248,7 +260,7 @@ def approvals(comments: list[dict], head: str, file_sha: str, branch: str = "") 
         writer = branch.split("/")[0].lower() if "/" in branch else ""
         known = writer in tuple(t.current)
         lines.append(f"文を書いた役：{writer.upper() if known else '読めない'}（その役を除く {2 if known else 3} 役の OK が要る。検証の役は、書いた時のほかは必ず）")
-        first = judged(math) if writer != math[0] else None
+        first = judged(math) and checked(math) if writer != math[0] else None
         rest = [said(ids) for ids in (t.duty("merge", among), t.duty("user", among)) if writer not in tuple(ids)]
         results.append(first is not False and sum(rest) + bool(first) >= (2 if known else 3))
     lines.append(f"文のファイル（head {head[:7]}）の SHA-256：{file_sha}")
