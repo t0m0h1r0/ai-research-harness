@@ -6,6 +6,7 @@
 次の全てを満たす時だけ終了 0（merge してよい）。どれかが違えば終了 1 で、理由を出す（merge しない）：
 - PR が開いていて、base が main。
 - `needs:` で始まるラベルが残っていない。
+- 開いている「問題」の票の止める範囲に当たらない（problems.py。票が読めない時も止める）。
 - C（先頭が【C）と E（先頭が【E）の、持ち主・協力者（OWNER・MEMBER・COLLABORATOR）が書いた**判定のコメント**
   （本文のどこかに「判定」の語か 7 字以上のハッシュがある物。無い物＝引き継ぎの連絡は数えない）のうち、時刻で最新の物が：
   - **1 行目だけ**を読み、1 行目の最初の `判定：` の直後の語（間の太字の印・空白は許す）が `OK` で、その後に閉じの
@@ -32,6 +33,7 @@ import subprocess
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import problems  # noqa: E402
 from verdict import DESK, HANDOVER, HEX, JUDGE, NG_RE, OK_RE, REVIEWERS, TRUSTED, api_reader, approvals, changed_paths, first_line, judge, verdict, word  # noqa: E402,F401,E501
 # 読みの規則は verdict.py の 1 つの実装（CI と同じ。B その 34 の 4：2 つの実装を作らない）
 
@@ -72,6 +74,9 @@ def main(argv: list[str], gh=None, run=None) -> int:
         print(f"PR {n}：{'・'.join([*DESK.reviewers, '/'.join(DESK.team.duty('merge').upper())]) + ' が同じ本文（SHA-256 の全桁）を名指す' if ok else 'そろっていない（流さない・渡さない）'}")
         return 0 if ok else 1
     ok, lines = judge(pr, comments, files=files, env=dict(os.environ), reader=api_reader(gh, repo))
+    held = problems.stops(repo.split("/")[-1], int(n), pr.get("body") or "", (pr.get("head") or {}).get("ref"), files, gh, problems.bosses())
+    ok = ok and not held
+    lines += held                                               # 開いている「問題」の票の止める範囲（#304）
     sha = (pr.get("head") or {}).get("sha") or ""
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         ok = False
