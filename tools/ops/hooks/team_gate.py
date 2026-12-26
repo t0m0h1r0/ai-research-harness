@@ -6,8 +6,9 @@
   2. 動いているモデルの版が、project.toml の固定と違う。モデルは、入力の `model`（新しい版の Claude Code）か、会話の記録の最後の応答で
      読む。opus・sonnet・fable の系の物は [subagents].models の版だけ。役の場所（session-<ID>）では、主はその役の model だけ。
      始めの 1 回は、応答の記録が書かれるのを少し（2 秒まで）待つ。それでも無ければ、次の道具の前に照らす。ほかの系（検索の取り次ぎなど、固定の無い物）には何もしない。
-  3. 主の深さが、project.toml の役の effort と違う（入力の `effort.level` で読む。主だけ。副の深さは、副の定義に書いた時だけ決まる）。
-  4. 副が副を起こす。副を、モデルの名の引数で起こす（名では版が決まらない。副の定義 opus・sonnet・fable を使う）。
+  3. 主の深さが、project.toml の役の effort と違う（入力の `effort.level` で読む）。副の深さが、
+     [subagents].efforts と違う（決まっている系だけ）。
+  4. 副が副を起こす。副を、モデルの名か深さの引数で起こす（名では版が決まらず、深さは定義より引数が勝つ。副の定義 opus・sonnet・fable を使う）。
 project.toml が読めない時も拒む（照らせないまま流さない）。直すのは人：`team.py fix`（拒む文に出る）。
 限り：この hook の登録を消せば働かない（team.py check で見える）。会話の途中でモデルが替わった直後の 1 回は、記録が前の版のままで
 通り得る。親の場所でなく、その下の場所で起こした会話には、設定が読まれず掛からない。
@@ -79,15 +80,20 @@ def why_model(got: str, team: _roles.Team, role: str) -> str:
 
 
 def why_effort(p: dict, model: str, team: _roles.Team, role: str) -> str:
-    """主の深さが、project.toml の役の effort と違えば理由。役が分からない時は、そのモデルを使う役のどれかと合うかだけ。
+    """深さが固定と違えば理由。主：project.toml の役の effort（役が分からない時は、そのモデルを使う役のどれか）。
+    副：[subagents].efforts の、そのモデルの系の値（決まっている系だけ）。
     深さが入力に無い時（深さの無いモデルなど）は何もしない。"""
     got = (p.get("effort") or {}).get("level") if isinstance(p.get("effort"), dict) else None
-    ids = role or "".join(r for r in team.current if team.rows[r].get("model") == re.sub(r"\[[^\]]*\]$", "", model))
-    want = {str(team.rows[r].get("effort")) for r in ids}
+    if p.get("agent_id"):
+        fam = FAMILY.match(model)
+        want = {team.efforts[fam.group(1)]} if fam and fam.group(1) in team.efforts else set()
+    else:
+        ids = role or "".join(r for r in team.current if team.rows[r].get("model") == re.sub(r"\[[^\]]*\]$", "", model))
+        want = {str(team.rows[r].get("effort")) for r in ids}
     if not got or not want or got in want:
         return ""
     who = f"【{team.title(role)}】の" if role else ""
-    return f"{who}主の深さが {got}、固定は {'か '.join(sorted(want))}"
+    return f"{who}{'副' if p.get('agent_id') else '主'}の深さが {got}、固定は {'か '.join(sorted(want))}"
 
 
 def decide(p: object, place: str) -> dict | None:
@@ -102,7 +108,7 @@ def decide(p: object, place: str) -> dict | None:
             return deny(f"親の場所の CLAUDE.md が、体制の正本の版と違う（どちらかが無い時も）。{fix}")
         role, model = "" if p.get("agent_id") else _roles.role_in(cwd, place), model_of(p)
         role = role if role in tuple(team.current) else ""
-        why = why_model(model, team, role) or ("" if p.get("agent_id") else why_effort(p, model, team, role))
+        why = why_model(model, team, role) or why_effort(p, model, team, role)
         if why:
             return deny(f"{why}。仕事を続けず、この事だけをユーザーに 1 行で知らせる（モデルと深さを選び直すのは人）。")
     except Exception as e:                                       # noqa: BLE001
@@ -110,8 +116,8 @@ def decide(p: object, place: str) -> dict | None:
     if p.get("tool_name") in ("Agent", "Task"):
         if p.get("agent_id"):
             return deny("副は副を起こさない。要る仕事を、主に返す。")
-        if (p.get("tool_input") or {}).get("model"):
-            return deny("モデルの名の引数では版が決まらない。引数を外し、副の定義（subagent_type に opus・sonnet・fable）で起こす。")
+        if {"model", "effort"} & {k for k, v in (p.get("tool_input") or {}).items() if v}:
+            return deny("モデルの名の引数では版が決まらず、深さの引数は固定を外す。引数を外し、副の定義（subagent_type に opus・sonnet・fable）で起こす。")
     return None
 
 

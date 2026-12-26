@@ -60,6 +60,16 @@ class Team:
         """r と、r を前の役に持つ今の役（前の役への頼みに、引き継いだ役が答えてよい）。"""
         return r + "".join(n for n in self.current if r in (self.rows[n].get("former") or []) and n != r)
 
+    def main_efforts(self) -> dict[str, str]:
+        """主のモデルの版 → 始めの深さ（場所の設定に書く）。同じモデルの役で深さが違う版は入れない。設定の深さは、深さの無い副にも
+        効くので、副の深さが全部の系で決まっている（[subagents].efforts）時だけ返す。"""
+        if not self.models or set(self.models) - set(self.efforts):
+            return {}
+        seen: dict[str, set] = {}
+        for r in self.current:
+            seen.setdefault(str(self.rows[r].get("model")), set()).add(str(self.rows[r].get("effort")))
+        return {m: next(iter(e)) for m, e in seen.items() if len(e) == 1}
+
     def words(self, ids: str | None = None) -> str:
         return "・".join(self.active if ids is None else ids)
 
