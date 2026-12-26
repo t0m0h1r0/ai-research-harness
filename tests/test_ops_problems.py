@@ -74,7 +74,7 @@ class ScopeTests(Base):
             self.t[R] = [ticket(scope)]                                                          # 書き方の違いで黙って外れない（C・E、#307）
             self.assertEqual(len(self.stops("crest/step/a.py")), 1, scope)
             self.assertEqual(self.stops("crest/stepper/a.py"), [], scope)
-        self.assertEqual(len(P.stops("basilisk-cupy", 50, "", None, ["crest/step/a.py"], self.get, "P", NOW)), 1)     # 旧い名
+        self.assertIn("範囲に当たる", P.stops("basilisk-cupy", 50, "", None, ["crest/step/a.py"], self.get, "P", NOW)[0])     # 旧い名
         self.assertIn("照らせないリポジトリ", P.stops("other", 50, "", None, [], self.get, "P", NOW)[0])
 
     def test_numbers(self):
