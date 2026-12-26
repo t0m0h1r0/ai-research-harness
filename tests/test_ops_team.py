@@ -231,7 +231,9 @@ class GateTests(Base):
         self.assertEqual(self.hook(effort=e("high"), transcript_path=opus), "")
         self.assertIn("主の深さが medium、固定は high", self.hook(effort=e("medium"), transcript_path=opus))
         self.talk(OPUS, agent="q9")
-        self.assertEqual(self.hook(effort=e("medium"), transcript_path=opus, agent_id="q9"), "")            # 副の深さは見ない
+        self.assertEqual(self.hook(effort=e("high"), transcript_path=opus, agent_id="q9"), "")
+        self.assertIn("副の深さが medium、固定は high", self.hook(effort=e("medium"), transcript_path=opus, agent_id="q9"))
+        self.assertIn("副の深さが medium", self.hook(os.path.join(self.place, "session-v"), effort=e("medium"), transcript_path=opus, agent_id="q9"))
         self.assertEqual(self.hook(transcript_path=opus), "")                                               # 入力に無ければ何もしない
         sonnet = self.talk(SONNET)
         self.assertEqual(self.hook(effort=e("medium"), transcript_path=sonnet), "")
@@ -254,21 +256,29 @@ class GateTests(Base):
         late.wait()
         self.assertIn("固定は claude-opus-5-6", got)
 
-    def test_effort_of_a_helper_is_written_only_when_decided(self):
-        p = os.path.join(self.place, ".claude", "agents", "opus.md")
-        self.assertNotIn("effort", open(p).read().split("---")[1])
+    def test_starting_effort_is_written_only_when_every_helper_is_decided(self):
+        """場所の設定の深さは、深さの無い副にも効く：副の深さが 1 つでも決まっていなければ書かない。"""
+        agent = os.path.join(self.place, ".claude", "agents", "opus.md")
+        got = lambda: json.load(open(os.path.join(self.place, ".claude", "settings.json"))).get("modelSettings")
+        self.assertEqual(got(), {OPUS: {"effortLevel": "high"}, SONNET: {"effortLevel": "medium"}})
+        self.assertIn("\neffort: high\n---\n", open(agent).read())
         toml = os.path.join(self.prof, "project.toml")
-        s = open(toml).read()
-        self.write(toml, s.replace("[subagents]\n", '[subagents]\nefforts = { opus = "high" }\n'))
-        self.assertIn("違う\t.claude/agents/opus.md", self.team("check", self.place)[1])
+        full = open(toml).read()
+        self.write(toml, full.replace(', fable = "high" }', " }"))
+        self.assertIn("違う\t.claude/settings.json", self.team("check", self.place)[1])
         self.team("fix", self.place)
-        self.assertIn("\neffort: high\n---\n", open(p).read())
+        self.assertIsNone(got())
+        a, b = full.split("[roles.v]")                                                   # 同じモデルの役で深さが違えば、その版は書かない
+        self.write(toml, a + "[roles.v]" + b.replace('effort = "medium"', 'effort = "high"', 1))
+        self.team("fix", self.place)
+        self.assertEqual(got(), {OPUS: {"effortLevel": "high"}})
 
     def test_how_helpers_are_started(self):
         ok = {"subagent_type": "opus", "prompt": "x"}
         self.assertEqual(self.hook(tool_name="Agent", tool_input=ok), "")
         self.assertIn("副は副を起こさない", self.hook(tool_name="Agent", tool_input=ok, agent_id="q"))
-        self.assertIn("版が決まらない", self.hook(tool_name="Agent", tool_input=dict(ok, model="opus")))
+        self.assertIn("版が決まらず", self.hook(tool_name="Agent", tool_input=dict(ok, model="opus")))
+        self.assertIn("深さの引数", self.hook(tool_name="Agent", tool_input=dict(ok, effort="low")))
 
     def test_table_of_models(self):
         self.assertEqual(self.team("models", self.place)[0], 1)                          # 記録が無ければ「同じ」と読まない
