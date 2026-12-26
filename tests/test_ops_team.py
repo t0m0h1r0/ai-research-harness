@@ -111,6 +111,43 @@ class PlaceTests(Base):
             self.assertEqual(p.stdout.strip(), want)
 
 
+class HookAndOffTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.opt = os.path.join(self.d, "opt")
+        self.dst = self.write(os.path.join(self.opt, "arh-hooks", "session_start.py"), "# 前の物\n")
+        self.new = open(os.path.join(self.tool, "tools", "ops", "hooks", "session_start.py"), encoding="utf-8").read()
+
+    def text(self):
+        return open(self.dst, encoding="utf-8").read()
+
+    def test_hook_once_then_nothing(self):
+        self.assertEqual(self.team("hook", "--opt", self.opt)[0], 0)
+        self.assertEqual((self.text(), open(self.dst + ".before-team").read()), (self.new, "# 前の物\n"))
+        self.assertIn("何も替えていない", self.team("hook", "--opt", self.opt)[1])
+        self.write(self.dst, "# 誰かの手\n")
+        code, out = self.team("hook", "--opt", self.opt)
+        self.assertEqual((code, self.text()), (1, "# 誰かの手\n"), out)
+        os.remove(self.dst)
+        self.assertEqual(self.team("hook", "--opt", self.opt)[0], 1)
+
+    def test_off_puts_everything_back_and_deletes_nothing(self):
+        self.build()
+        self.team("hook", "--opt", self.opt)
+        live = subprocess.Popen(["sleep", "60"], cwd=os.path.join(self.place, "session-v"))
+        code, out = self.team("off", self.place, "--opt", self.opt)
+        live.kill()
+        live.wait()
+        self.assertEqual(code, 1)
+        self.assertIn(str(live.pid), out)
+        self.assertTrue(os.path.isdir(self.place))
+        self.assertEqual(self.text(), self.new)
+        self.assertEqual(self.team("off", self.place, "--opt", self.opt)[0], 0)
+        self.assertEqual((self.text(), os.path.exists(self.dst + ".before-team")), ("# 前の物\n", False))
+        self.assertTrue(os.path.isfile(os.path.join(self.place + ".off-1", "HOST.md")))
+        self.assertEqual(self.team("off", self.home, "--opt", self.opt)[0], 1)
+
+
 class GateTests(Base):
     def setUp(self):
         super().setUp()

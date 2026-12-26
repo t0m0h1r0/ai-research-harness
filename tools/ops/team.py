@@ -4,6 +4,8 @@
     python3 -I tools/ops/team.py build <場所> --host-file <ホストの注意のファイル> [--clones] [--dry-run]
     python3 -I tools/ops/team.py check <場所>          # 写しが版と同じか（読むだけ。違えば終了 1）
     python3 -I tools/ops/team.py fix <場所>            # 違う写しだけを、版の物に戻す（人が流す）
+    python3 -I tools/ops/team.py hook                  # 始めの hook の写し（/opt/arh-hooks）を、この道具の版に替える（人が流す）
+    python3 -I tools/ops/team.py off <場所>            # 戻す：場所を <場所>.off-N に退け、始めの hook を前の物に戻す（人が流す）
     python3 -I tools/ops/team.py models <場所>         # 会話と副の、実際に動いたモデルの版（読むだけ。固定と違えば終了 1）
 
 置く物：`.arh-team`（印）・`CLAUDE.md`（版の写し）・`HOST.md`（ホストに固有の注意。公開しない。版に無い）・`.claude/settings.json`
@@ -147,6 +149,51 @@ def fix(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
     return check(a, team, run, out)
 
 
+def hook(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
+    """始めの hook（利用者の設定に登録済み。全部の会話に効く）の写しを、この道具の版に替える。前の物は .before-team で 1 つ残す。"""
+    dst, src = os.path.join(a.opt, "arh-hooks", "session_start.py"), _roles.read(os.path.join(HERE, "hooks", "session_start.py"))
+    now = None if os.path.islink(dst) else _roles.read(dst)
+    if now is None or not src:
+        raise Stop(f"始めの hook の写し（{dst}）が読めない（何も替えていない）")
+    if now == src:
+        print("== 始めの hook は、既にこの版（何も替えていない）", file=out)
+        return 0
+    if os.path.lexists(dst + ".before-team"):
+        raise Stop(f"{dst}.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない）")
+    put(dst + ".before-team", now)
+    put(dst, src)
+    if _roles.read(dst) != src:
+        raise Stop(f"{dst} が、書いた物と違う（前の物は .before-team）")
+    print(f"== 始めの hook を替えた：{dst}（前の物は .before-team）", file=out)
+    return 0
+
+
+def off(a: argparse.Namespace, team: _roles.Team, run, out, proc: str = "/proc") -> int:
+    """場所を退け（消さない）、始めの hook を前の物に戻す。その場所で動いている処理が在れば、何もしない。"""
+    if not os.path.isfile(os.path.join(a.place, _roles.MARK)):
+        raise Stop(f"{a.place} は、新しい体制の場所でない（何も替えていない）")
+    live = []
+    for n in os.listdir(proc):
+        try:
+            cwd = os.readlink(os.path.join(proc, n, "cwd")) if n.isdigit() else ""
+        except OSError:
+            continue
+        if cwd == a.place or cwd.startswith(a.place + os.sep):
+            live.append(n)
+    if live:
+        raise Stop(f"その場所で動いている処理が在る（番号 {'・'.join(sorted(live, key=int)[:10])}）。止めてから流す（何も替えていない）")
+    n = 1
+    while os.path.lexists(f"{a.place}.off-{n}"):
+        n += 1
+    os.rename(a.place, f"{a.place}.off-{n}")
+    print(f"== 退けた：{a.place}.off-{n}（消していない）", file=out)
+    dst = os.path.join(a.opt, "arh-hooks", "session_start.py")
+    if os.path.isfile(dst + ".before-team"):
+        os.replace(dst + ".before-team", dst)
+        print(f"== 始めの hook を前の物に戻した：{dst}", file=out)
+    return 0
+
+
 def models(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
     """会話の記録の応答のモデルを数える。会話の識別は出さない。"""
     base = os.path.join(a.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", a.place))
@@ -183,20 +230,23 @@ def models(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
 def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run, out=sys.stdout) -> int:
     ap = argparse.ArgumentParser(prog="team.py")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    for name in ("build", "check", "fix", "models"):
+    for name in ("build", "check", "fix", "models", "hook", "off"):
         s = sub.add_parser(name)
-        s.add_argument("place")
+        if name != "hook":
+            s.add_argument("place")
+        if name in ("build", "hook", "off"):
+            s.add_argument("--opt", default="/opt")
         if name == "build":
             s.add_argument("--host-file", required=True)
             s.add_argument("--clones", action="store_true")
             s.add_argument("--dry-run", action="store_true")
-            s.add_argument("--opt", default="/opt")
         if name == "models":
             s.add_argument("--home", default=os.path.expanduser("~"))
     a = ap.parse_args(argv)
-    a.place = os.path.abspath(a.place)
+    if a.cmd != "hook":
+        a.place = os.path.abspath(a.place)
     try:
-        return {"build": build, "check": check, "fix": fix, "models": models}[a.cmd](a, _roles.load(env=False), run, out)
+        return {"build": build, "check": check, "fix": fix, "models": models, "hook": hook, "off": off}[a.cmd](a, _roles.load(env=False), run, out)
     except (Stop, OSError, ValueError) as e:
         print(f"=== TEAM STOP：{e if isinstance(e, Stop) else type(e).__name__ + '：' + str(e)} ===", file=out)
         return 1
