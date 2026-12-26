@@ -126,7 +126,7 @@ priority = 1
 [roles.n]
 title = "N 計算"
 model = "claude-sonnet-5-6"
-effort = "high"
+effort = "medium"
 fallback = "none"
 workdir = "n"
 memory = "per-role"
@@ -148,7 +148,7 @@ gpu = true
 [roles.v]
 title = "V 検証"
 model = "claude-sonnet-5-6"
-effort = "high"
+effort = "medium"
 fallback = "none"
 workdir = "v"
 memory = "per-role"
@@ -169,7 +169,7 @@ priority = 1
 [roles.k]
 title = "K 整備"
 model = "claude-sonnet-5-6"
-effort = "high"
+effort = "medium"
 fallback = "none"
 workdir = "k"
 memory = "per-role"
