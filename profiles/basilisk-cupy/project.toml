@@ -1,14 +1,13 @@
 # basilisk-cupy のプロファイル（#6。形式は arh/config.py の SCHEMA、説明は docs/config.md）
 # public：一般化した値だけ。ホストの実際の値は、リポジトリの外のローカルの上書き（local.toml）に書く。
-# 役割の責務の文章は持たない。正本は研究のリポジトリの docs/operations.md（R-CFG-6）。
-# 役割のモデルの構成は、正本の 2 節「モデルの構成」と一致させる（検査は今後の arh doctor）。
+# 体制の正本はこのディレクトリに 1 つ（R-CFG-6、2026-12-26 改）：役割とモデルはこのファイル、決まりは rules.md、役の札は roles/<ID>.md。
 
 schema_version = 1
 
 [project]
 name = "basilisk-cupy"
-rules_repo = "research"
-rules_path = "docs/operations.md"
+rules_repo = "harness"
+rules_path = "profiles/basilisk-cupy/rules.md"
 dashboard_issue = 145
 
 [repositories.research]
@@ -29,8 +28,8 @@ config = "/etc/arh/basilisk-cupy"
 [dispatch]
 interval = "5min"
 lease_branch = "arh-lease"             # 稼働の権利（二重の稼働の防止。M4）
-anomaly_role = "f"                     # ラベルの不整合（担当なし・状態の欠けなど）を直す役割
-retry_max = 3                          # 失敗の後の再試行の上限（達したら起こさず F に知らせる）
+anomaly_role = "k"                     # ラベルの不整合（担当なし・状態の欠けなど）を直す役割
+retry_max = 3                          # 失敗の後の再試行の上限（達したら起こさず K 整備に知らせる）
 retry_backoff = "10min"                # 再試行の最初の間隔（倍々）
 resume_after = "2h"                    # 変化が無くても status:doing の仕事を再開する間隔
 doing_stale = "48h"                    # status:doing のまま更新が無い場合の注意（p0 の 48 時間の上申の規約に合わせる）
@@ -72,137 +71,151 @@ file = "claude.env"
 kind = "github-token"
 file = "github-<role>.env"
 
-# 戦略監査（B）の時点。起動の判定の材料にする（R-ORC-3）
+# 戦略監査（P 統括）の時点。起動の判定の材料にする（R-ORC-3）
 [audits.strategic]
-role = "b"
+role = "p"
 triggers = ["phase_transition", "adoption", "candidate_limit", "p0_stalled", "daily_dashboard"]
 
-# ---- 役割 ----
-# queue：起こす条件のキュー（どれか 1 つに当たれば仕事がある）。状態による除外（blocked・backlog・epic）は判定の道具の規則（#5）。
-# どの役割も needs:<役割>（判定・確かめを頼まれた札）を、担当が別の物も含めて仕事に数える（K3、F 7452920152 の (1)）。
-[roles.a]
-title = "A 推進"
-model = "claude-opus-5-5"
-effort = "high"                        # 現行は指定なし（既定）。確定は運用者
+# ---- 役割 ----（体制の正本。モデルの構成はここだけに書く。責務の文章は roles/<ID>.md）
+# ID は小文字 1 字。a〜g は永久欠番（過去の記録は下の [former] で読む）。文章では ID だけで書かず、title を添える。
+# queue：起こす条件のキュー（どれか 1 つに当たれば仕事がある）。状態による除外は判定の道具の規則。
+# subagents：同時に動かしてよい副の数。この内なら、主は許可なしで起こしてよい。合計を替えるのはユーザー。
+
+[roles.p]
+title = "P 統括"
+model = "claude-opus-5-6"
+effort = "high"
 fallback = "none"
-workdir = "a"
+workdir = "p"
+memory = "per-role"
+runtime = "none"
+write = ["docs/now.md", "docs/decisions.md"]
+former = ["b"]
+duties = ["direct", "user"]
+subagents = { opus = 0, sonnet = 0 }
+queue = [
+  { repo = "research", labels_all = ["owner:p"] },
+  { repo = "research", labels_all = ["needs:p"] },
+  { repo = "harness", labels_all = ["owner:p"] },
+  { repo = "harness", labels_all = ["needs:p"] },
+]
+wake = ["queue", "manual"]
+priority = 1
+
+[roles.t]
+title = "T 理論"
+model = "claude-opus-5-6"
+effort = "high"
+fallback = "none"
+workdir = "t"
+memory = "per-role"
+runtime = "design"
+write = ["docs/notes/", "docs/theory/", "formal/", "design/"]
+former = ["d"]
+duties = ["theory"]
+subagents = { opus = 2, sonnet = 1 }
+queue = [
+  { repo = "research", labels_all = ["owner:t"] },
+  { repo = "research", labels_all = ["needs:t"] },
+  { repo = "harness", labels_all = ["owner:t"] },
+  { repo = "harness", labels_all = ["needs:t"] },
+]
+wake = ["queue", "resume_after_limit", "manual"]
+priority = 1
+
+[roles.n]
+title = "N 計算"
+model = "claude-sonnet-5-6"
+effort = "high"
+fallback = "none"
+workdir = "n"
 memory = "per-role"
 runtime = "impl"
-write = ["basilisk_cupy/", "cases/", "tests/", "docs/notes/", "README.md"]
+write = ["basilisk_cupy/", "crest/", "cases/", "tests/", "design/checks/"]
+former = ["a"]
+duties = ["compute"]
+subagents = { opus = 1, sonnet = 2 }
 queue = [
-  { repo = "research", labels_all = ["owner:a"] },
-  { repo = "research", labels_all = ["needs:a"] },
-  { repo = "harness", labels_all = ["needs:a"] },
+  { repo = "research", labels_all = ["owner:n"] },
+  { repo = "research", labels_all = ["needs:n"] },
+  { repo = "harness", labels_all = ["owner:n"] },
+  { repo = "harness", labels_all = ["needs:n"] },
 ]
 wake = ["queue", "job_done", "resume_after_limit", "manual"]
 priority = 2
 gpu = true
 
-[roles.b]
-title = "B 研究総監督"
-model = "claude-fable-5-2"
-effort = "medium"
+[roles.v]
+title = "V 検証"
+model = "claude-sonnet-5-6"
+effort = "high"
 fallback = "none"
-workdir = "b"
-memory = "per-role"
-runtime = "none"
-write = ["docs/operations.md", "docs/notes/111_new_policy_r0_r4.md"]
-queue = [
-  { repo = "research", labels_all = ["owner:b", "status:decision"] },
-  { repo = "harness", labels_all = ["owner:b", "status:decision"] },
-  { repo = "research", labels_all = ["needs:b"] },
-  { repo = "harness", labels_all = ["needs:b"] },
-]
-wake = ["queue", "manual"]             # heartbeat なし（仕事の有無の確認だけで起こさない）
-priority = 1
-
-[roles.c]
-title = "C 技術監修"
-model = "claude-sonnet-5-5"
-effort = "medium"
-fallback = "none"
-workdir = "c"
+workdir = "v"
 memory = "per-role"
 runtime = "audit"
-write = []                             # main に入れない。audit/ のブランチだけ
-gpu = true                             # 独立の再現・ビット一致・性能の確認で GPU のジョブを投入する
+write = []
+former = ["c", "e"]
+duties = ["review_math", "review_quality"]
+subagents = { opus = 1, sonnet = 1 }
 queue = [
-  { repo = "research", labels_all = ["owner:c"] },
-  { repo = "research", labels_all = ["needs:c"] },
-  { repo = "harness", labels_all = ["owner:c"] },
-  { repo = "harness", labels_all = ["needs:c"] },
+  { repo = "research", labels_all = ["owner:v"] },
+  { repo = "research", labels_all = ["needs:v"] },
+  { repo = "harness", labels_all = ["owner:v"] },
+  { repo = "harness", labels_all = ["needs:v"] },
 ]
 wake = ["queue", "job_done", "resume_after_limit", "manual"]
 priority = 1
 
-[roles.d]
-title = "D 設計"
-model = "claude-fable-5-2"
+[roles.k]
+title = "K 整備"
+model = "claude-sonnet-5-6"
 effort = "high"
 fallback = "none"
-workdir = "d"
-memory = "per-role"
-runtime = "design"
-write = ["design/"]
-queue = [
-  { repo = "research", labels_all = ["owner:d"] },
-  { repo = "research", labels_all = ["needs:d"] },
-  { repo = "harness", labels_all = ["needs:d"] },
-]
-wake = ["queue", "manual"]             # heartbeat なし
-priority = 2
-
-[roles.e]
-title = "E 品質保証"
-model = "claude-sonnet-5-5"
-effort = "medium"
-fallback = "none"
-workdir = "e"
-memory = "per-role"
-runtime = "qa"
-write = []                             # qa/ のブランチだけ
-gpu = true                             # 性能の測定の基盤の確認などで GPU のジョブを投入する
-queue = [
-  { repo = "research", labels_all = ["owner:e"] },
-  { repo = "research", labels_all = ["needs:e"] },
-  { repo = "harness", labels_all = ["owner:e"] },
-  { repo = "harness", labels_all = ["needs:e"] },
-]
-wake = ["queue", "job_done", "resume_after_limit", "manual"]
-priority = 1
-
-[roles.f]
-title = "F 研究執行"
-model = "claude-opus-5-5"
-effort = "high"
-fallback = "none"
-workdir = "f"
+workdir = "k"
 memory = "per-role"
 runtime = "none"
-write = ["tools/ops/"]
+write = ["docs/", "tools/ops/", "README.md"]
+former = ["f", "g"]
+duties = ["merge", "tools"]
+subagents = { opus = 0, sonnet = 1 }
 queue = [
-  { repo = "research", labels_all = ["owner:f"] },
-  { repo = "harness", labels_all = ["owner:f"] },
-  { repo = "research", labels_all = ["needs:f"] },
-  { repo = "harness", labels_all = ["needs:f"] },
+  { repo = "research", labels_all = ["owner:k"] },
+  { repo = "research", labels_all = ["needs:k"] },
+  { repo = "harness", labels_all = ["owner:k"] },
+  { repo = "harness", labels_all = ["needs:k"] },
 ]
 wake = ["queue", "resume_after_limit", "manual", "heartbeat"]
-heartbeat = "1h"                       # 規約の 6 節の定期の確認
+heartbeat = "4h"
 priority = 1
 
-[roles.g]
+# 副の枠の合計と、Fable（全体で 1。P 統括の許可が要る）。副のモデルの版は、副の定義のファイルに番号で書いて固定する。
+[subagents]
+opus = 4
+sonnet = 5
+fable = 1
+models = { opus = "claude-opus-5-6", sonnet = "claude-sonnet-5-6", fable = "claude-fable-5-2" }
+
+# 前の役（過去の記録を読むためだけ。新しい仕事には使わない）
+[former]
+accept = true                          # 移す間だけ true。全役が移ったら false：前の役では、新しい待ち・起動・判定を受けない
+[former.roles.a]
+title = "A 実装・実験"
+duties = ["compute"]
+[former.roles.b]
+title = "B 総監督"
+duties = ["direct", "user"]
+[former.roles.c]
+title = "C 監修"
+duties = ["review_math"]
+[former.roles.d]
+title = "D 設計"
+duties = ["theory"]
+[former.roles.e]
+title = "E 品質保証"
+duties = ["review_quality"]
+[former.roles.f]
+title = "F 研究執行"
+duties = ["merge"]
+[former.roles.g]
 title = "G 基盤開発"
-model = "claude-opus-5-5"
-effort = "high"
-fallback = "none"
-workdir = "g"
-memory = "per-role"
-runtime = "none"
-write = []                             # 基盤のリポジトリだけに書く
-queue = [
-  { repo = "harness", labels_all = ["owner:g"] },
-  { repo = "research", labels_all = ["needs:g"] },
-  { repo = "harness", labels_all = ["needs:g"] },
-]
-wake = ["queue", "resume_after_limit", "manual"]
-priority = 3
+duties = ["tools"]
