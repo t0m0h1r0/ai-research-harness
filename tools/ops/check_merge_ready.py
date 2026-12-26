@@ -66,7 +66,7 @@ def main(argv: list[str], gh=None, run=None) -> int:
         except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, KeyError, TypeError) as e:
             print(f"PR {n}：文のファイルが読めない（{type(e).__name__}）")
             return 1
-        ok, lines = approvals(comments, sha, fsha, str((pr.get('head') or {}).get('ref') or ''))
+        ok, lines = approvals(comments, sha, fsha, str((pr.get('head') or {}).get('ref') or ''), files, api_reader(gh, repo))
         for l in lines:
             print(f"PR {n}：{l}")
         print(f"PR {n}：{'・'.join([*DESK.reviewers, '/'.join(DESK.team.duty('merge').upper())]) + ' が同じ本文（SHA-256 の全桁）を名指す' if ok else 'そろっていない（流さない・渡さない）'}")

@@ -16,7 +16,7 @@
 ## 表
 | 表 | 主な項目 | 備考 |
 | --- | --- | --- |
-| `project` | `name`、`rules_repo`、`rules_path`、`dashboard_issue` | 規約の正本の場所。**役割の責務の文章は持たない**（R-CFG-6） |
+| `project` | `name`、`rules_repo`、`rules_path`、`dashboard_issue` | 決まりの文書（`rules.md`）の場所。体制の正本はプロファイルのディレクトリに 1 つ（R-CFG-6）。役割の責務の文章は `project.toml` でなく `roles/<ID>.md` |
 | `repositories.<key>` | `url`、`default_branch`、`clone` | キューの対象（研究と基盤の 2 つ） |
 | `deploy` | `root`、`state`、`config`、`git_author_name`・`git_author_email`（**ローカルの上書きだけ**。email は noreply の形だけ） | 役割の作業の場所は `<root>/<workdir>`。クローンは `<root>/<workdir>/<key>`、環境は `<root>/<workdir>/.venv-<runtime>`（#61） |
 | `dispatch` | `interval`、`lease_branch` | 判定の間隔、稼働の権利のブランチ |
@@ -51,8 +51,8 @@
 
 役割を足す・減らす時に直すのは、`project.toml` と役の札（`roles/<ID>.md`）だけ。
 
-## 二重の管理（R-CFG-6）
-役割のモデルの構成は、研究の規約（`docs/operations.md` 2 節）にも書かれている。機械が読む値の正本はこのプロファイルとし、規約との一致は今後の `arh doctor` で検査する案（要求仕様の 14 節 5。決めるのは F・B）。
+## 正本は 1 つ（R-CFG-6）
+役割・モデル・ラベル・枠は `project.toml` だけに書く。責務の文章は `roles/<ID>.md`、仕事の進め方は `rules.md`、全員に共通の決まりは `CLAUDE.md`。研究のリポジトリには写さない。
 
 ## 後の段階で足す項目（今は未知の項目として誤りになる）
 要求仕様が「設定で変えられる」とする値の置き場所の予定。足すときは、この表を消して `SCHEMA` と試験に移す。

@@ -22,6 +22,7 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import roles as _roles  # noqa: E402
 from preserve import MAX_FILE, gate_bytes, slug  # noqa: E402
 from role import ROLES, LOCKDIR, TEAM  # noqa: E402
 
@@ -152,7 +153,7 @@ def moved(before: str, memdir: str) -> tuple[list[tuple[str, str]], int]:
 
 def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     ap = argparse.ArgumentParser(prog="memo.py")
-    ap.add_argument("--work", default=os.path.join(os.path.expanduser("~"), "work"))
+    ap.add_argument("--work", default=_roles.work_home())
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("template")
     c = sub.add_parser("check")

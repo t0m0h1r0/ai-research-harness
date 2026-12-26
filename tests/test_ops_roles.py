@@ -241,8 +241,12 @@ class VerdictTests(Base):
 
     def test_handed_text_needs_the_two_who_did_not_write_it(self):
         f = "f" * 64
-        v, k, p = (c(verdict_body("軽", extra=f + "\n")), c(f"【K 整備】承認します {HEAD[:8]}\n{f}"), c(f"【P 統括】承認します {HEAD[:8]}\n{f}"))
-        ok = lambda cs, branch, V=self.V: V.approvals(cs, HEAD, f, branch)[0]
+        v, k, p = (c(verdict_body("中", "独立", extra=f + "\n")), c(f"【K 整備】承認します {HEAD[:8]}\n{f}"), c(f"【P 統括】承認します {HEAD[:8]}\n{f}"))
+        reader = (lambda path, s: self.files[path, s], self.compare)
+        ok = lambda cs, branch, V=self.V, r=reader: V.approvals(cs, HEAD, f, branch, ["docs/x-user-text.md"], r)[0]
+        self.assertFalse(ok([c(verdict_body("軽", extra=f + "\n")), p], "k/294-text"))            # 軽・照らせない結果は数えない
+        self.assertFalse(ok([v, p], "k/294-text", r=None))
+        self.assertFalse(ok([c(v["body"].replace("out/独立.md", "out/無い.md")), p], "k/294-text"))
         self.assertTrue(ok([v, p], "k/294-text"))
         self.assertFalse(ok([v, k], "k/294-text"))                                           # 書いた役の OK は数えない
         self.assertTrue(ok([v, k], "p/294-text"))
@@ -250,11 +254,11 @@ class VerdictTests(Base):
         self.assertTrue(ok([v, k], "n/294-text"))
         self.assertFalse(ok([k, p], "n/294-text"))                                            # 検証の役が見ていない
         self.assertFalse(ok([k, p], "t/294-text"))
-        self.assertFalse(ok([v, p], "text"))                                                  # 書き手が読めなければ 3 役
-        self.assertTrue(ok([v, k, p], "text"))
+        self.assertFalse(ok([v, p], "text"))
+        self.assertFalse(ok([v, k, p], "text"))                                               # 書き手の読めない枝は、判定の根拠も照らせない
         self.assertFalse(ok([v, c(p["body"], edited=True)], "k/294-text"))
         self.assertFalse(ok([v, c(p["body"].replace(f, f[:8]))], "k/294-text"))
-        self.assertFalse(ok([c(verdict_body("軽")), p], "k/294-text"))                       # 判定が SHA-256 を名指さない
+        self.assertFalse(ok([c(verdict_body("中", "独立")), p], "k/294-text"))                # 判定が SHA-256 を名指さない
         old = [c(f"【{x}】{HEAD[:8]} **判定：OK**\n{f}") for x in ("C 監修", "E 品質保証")] + [c(f"【F 研究執行】承認します\n{f}")]
         self.assertTrue(ok(old, "g/x", self.W))
         self.assertFalse(ok(old[:2], "g/x", self.W))
