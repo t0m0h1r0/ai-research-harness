@@ -131,7 +131,7 @@ fallback = "none"
 workdir = "n"
 memory = "per-role"
 runtime = "impl"
-write = ["basilisk_cupy/", "crest/", "cases/", "tests/", "design/checks/"]
+write = ["basilisk_cupy/", "crest/", "cases/", "tests/", "design/checks/", "docs/checks/", "docs/figures/", "docs/notes/"]
 former = ["a"]
 duties = ["compute"]
 subagents = { opus = 1, sonnet = 2 }
@@ -174,7 +174,7 @@ fallback = "none"
 workdir = "k"
 memory = "per-role"
 runtime = "none"
-write = ["docs/notes/", "docs/theory/", "docs/operations.md", "docs/figures/", "tools/ops/", "README.md"]   # now.md と decisions.md は P 統括だけ
+write = ["docs/notes/", "docs/theory/", "docs/operations.md", "docs/checks/", "docs/figures/", "tools/ops/", "README.md"]   # now.md と decisions.md は P 統括だけ。基盤のリポジトリは K 整備だけが書く
 former = ["f", "g"]
 duties = ["merge", "tools"]
 subagents = { opus = 0, sonnet = 1 }
