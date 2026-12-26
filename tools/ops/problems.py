@@ -59,7 +59,7 @@ def scope(body: str, repo: str) -> list[tuple[str, Any]]:
         raise Unreadable("「止める範囲」の欄が無いか、2 つ以上在る")
     rows = [FIELD.match(lines[at[0]]).group(1)]
     for ln in lines[at[0] + 1:]:
-        if re.match(r"\s*(\*\*[^*]+\*\*\s*[：:]|#+\s|---)", ln):       # 次の欄か見出し
+        if re.match(r"\s*(\*\*[^*/.#]+\*\*\s*[：:]|#+\s|---)", ln):       # 次の欄か見出し
             break
         rows.append(ln)
     rows = [re.sub(r"^[-*]\s+", "", x.strip()).strip("` *") for x in rows]
@@ -133,7 +133,8 @@ def stops(repo: str, number: int, body: str, branch: str | None, files: list[str
         open_ = tickets(get)
     except Exception as e:                                               # noqa: BLE001  取れない時は止める
         return [f"問題の票が取れない（{e if isinstance(e, Unreadable) else type(e).__name__}）。止める"]
-    fixes = {n for ln in FIX.findall(body or "") for n in numbers(ln, repo)}
+    body = (body or "").replace("\r", "")                               # 画面で書いた本文は CRLF
+    fixes = {n for ln in FIX.findall(body) for n in numbers(ln, repo)}
     mine = {(repo, number)} | {n for a, b in OF.findall(body or "") for n in numbers(a or b.split("/")[-1], repo)}
     m = re.match(r"[a-z]+/([1-9][0-9]*)-", branch or "")
     if m:

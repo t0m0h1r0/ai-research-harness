@@ -59,6 +59,7 @@ class ScopeTests(Base):
         self.assertEqual(self.stops("docs/notes/192_local_balance_theorem.md", body="直し\n\n対策：#893\n"), [])
         self.assertEqual(self.stops("docs/notes/192_local_balance_theorem.md", repo=H), [])   # 別のリポジトリの同じ道
         self.assertEqual(self.stops("formal/CrestFormal/BudgetChain.lean", body="- 対策：#12、#893"), [])
+        self.assertEqual(self.stops("formal/CrestFormal/BudgetChain.lean", body="直し\r\n対策：#893\r\n"), [])          # 画面で書いた本文
         for body in ("対策：#894", "#893 の対策です", "対策は #893", "対策：893", "対策：まだ無い（#893 とは別の PR）", "対策：これは #893 の対策ではない",
                      "対策：\n#893", "**対策**：\nまだ直していない。#893 が開いている", "対策：#893 ではない", "対策：#8931"):   # 行の全体が番号だけ
             self.assertEqual(len(self.stops("formal/CrestFormal/BudgetChain.lean", body=body)), 1, body)
@@ -70,7 +71,7 @@ class ScopeTests(Base):
             self.assertEqual(len(self.stops(*files)), hit, scope)
         self.t[R] = [ticket(f"{H}:tools/x.py")]
         self.assertEqual(len(self.stops("tools/x.py", repo=H)), 1)
-        for scope in ("crest/step", "crest/step/", "/crest/step/a.py", "./crest/step", "\n- x.md\n**crest/step/a.py**\n`y.md`", "\n**crest/step/**"):
+        for scope in ("crest/step", "crest/step/", "/crest/step/a.py", "./crest/step", "\n- x.md\n**crest/step/a.py**\n`y.md`", "\n**crest/step/**", "\r\ncrest/step/\r"):
             self.t[R] = [ticket(scope)]                                                          # 書き方の違いで黙って外れない（C・E、#307）
             self.assertEqual(len(self.stops("crest/step/a.py")), 1, scope)
             self.assertEqual(self.stops("crest/stepper/a.py"), [], scope)
@@ -87,7 +88,7 @@ class ScopeTests(Base):
 
     def test_unreadable_stops_every_pr_but_its_fix(self):
         for body in ("", "**止める範囲**：\n**次に見る日**：", "**止める範囲**：（ファイルの道か票の番号。1行に1つ）", "**止める範囲**：全部です",
-                     "**止める範囲**：a.md\n**止める範囲**：b.md"):
+                     "**止める範囲**：a.md\n**止める範囲**：b.md", "**止める範囲**：a.md\n**tools/ops/**：理由"):
             self.t[R] = [dict(ticket(""), body=body)]
             self.assertIn("範囲が読めない", self.stops("x.md")[0], body)
             self.assertEqual(self.stops("x.md", body="対策：#7"), [])
