@@ -65,7 +65,8 @@ class RemoveTests(Base):
         self.assertEqual((f["重さ"], f["依存"], f["問い"]), ("重・定理。", "無し（確かめは済み）。", "何か"))
         t = PL.ticket(H, it(305, "owner:g", dep="無し。票の欄の書き方は、#306 の字と同じ。", limit="副 1 体・半日・3.5 コア時間・4.2 GB"), self.team)
         self.assertEqual((t["deps"], t["dep_known"], t["owner"], t["hours"], t["core"], t["gb"]), ([], True, "k", 12.0, 3.5, 4.2))
-        self.assertEqual(PL.ticket(R, it(1, dep=f"#5（未確認）、{H}#6"), self.team)["deps"], [(R + "#5", True), (H + "#6", False)])
+        self.assertEqual(PL.ticket(R, it(1, dep=f"#5（未確認）、{H}#6、基盤 #7、研究 #8"), self.team)["deps"],
+                         [(R + "#5", True), (H + "#6", False), (H + "#7", False), (R + "#8", False)])
 
     def test_two_or_no_owners_are_shown_apart(self):
         _, _, res = self.run_(it(1), it(2, "owner:t", "owner:n"))
@@ -91,6 +92,18 @@ class OrderTests(Base):
         self.assertEqual(start, [3])                                   # 30 × .38 = 11.4 > 8.5。小さい計算 2 は、上の 1 が待つ物を使う
         self.assertIn("上の票が待っている資源", held[2])
         self.assertEqual(self.run_(it(1, "owner:n", limit="20 コア時間・4 GB"), ledger=led)[0], [1])     # 20 × .38 = 7.6
+
+    def test_the_ledger_pause_and_the_number_of_heavy_runs(self):
+        led = dict(limit=96.0, line=95.5, limit_GB=40.0, used=10.0, GB=1.0, paused=None, reserved={k: [2.0, 1.0, 1.0] for k in "ab"} | {"c": [.5, .1, .1]})
+        items = [it(1, "owner:n", limit="2 コア時間・2 GB"), it(2, "owner:n", limit="3 コア時間・2 GB"), it(3, "owner:n", limit="0.2 コア時間・1 GB"), it(4, "owner:n")]
+        start, held, res = self.run_(*items, ledger=led)
+        self.assertEqual(sorted(start), [1, 3, 4])                     # 重い 2 本が動いている：あと 1 本だけ。軽い計算は数えない
+        self.assertIn("重い計算の本数（3 本まで）", held[2])
+        self.assertIn("3 本（上限 3 本", "\n".join(res["idle"]))
+        start, held, res = self.run_(*items, ledger=dict(led, paused="21:40"))
+        self.assertEqual(start, [4])
+        self.assertIn("計算の台帳が止まっている（21:40 から）", held[1])
+        self.assertIn("21:40 から止まっている", "\n".join(res["idle"]))
 
     def test_many_checks_stop_what_adds_checks(self):
         wait = [it(n, "owner:k", "needs:v", "status:review") for n in (90, 91, 92)]
@@ -123,6 +136,9 @@ class UsageTests(Base):
         got, idle = self.cap(u, it(1, "owner:t", model="Fable", weight="重・定理"), it(2, "owner:t", model="Fable", title="次数の欠け"))
         self.assertEqual(got, [2])
         self.assertIn("推定", idle)
+        wait = it(3, "owner:t", "wait:fable", "status:blocked", title="次数の欠け", model=None)
+        self.assertIn("残りが不明", self.run_(wait)[1][3])
+        self.assertEqual(self.run_(wait, usage=u)[0], [3])
 
 
 class LastNightTests(Base):
@@ -145,8 +161,9 @@ class LastNightTests(Base):
             full = "\n".join(self.run_(ledger=led, machine=dict(cores=32, busy=busy, mem=64, used=used))[2]["idle"])
             self.assertNotIn("機械でなく枠", full)
 
-    def test_some_of_the_week_was_left_over(self):
-        """利用枠の実物（16:13 UTC の出力：89 %、リセット 01:00 UTC）。余りは出るが、15 % には届かない。"""
+    def test_the_week_reading_of_the_only_record(self):
+        """利用枠の実物は 1 点だけ（16:13 UTC の出力：89 %、リセット 01:00 UTC）。昨夜の始めの使用率は記録が無く、「余っていた」は
+        当てたとも外れたとも言えない（E、#308 8097765467）。ここは、その 1 点の読みを固定するだけ。"""
         now = datetime.datetime(2026, 12, 26, 16, 13, tzinfo=datetime.timezone.utc).timestamp()
         idle = "\n".join(self.run_(now=now, usage={"seven_day": {"used": 89.0, "resets_at": RESET}})[2]["idle"])
         self.assertIn("リセットの時の余りは 6 %", idle)

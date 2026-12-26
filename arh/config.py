@@ -239,7 +239,8 @@ SCHEMA = {
         for k in WEIGHTS
     }),
     "plan": (False, {                                  # 並べ方の数字（tools/ops/plan.py。仮の値で、見直す）
-        **{k: F(int, True, _count) for k in ("behind", "ahead", "stop", "reset_hours", "reset_left", "reset_opus", "five_hour", "fable_low", "checks")},
+        **{k: F(int, True, _count) for k in ("behind", "ahead", "stop", "reset_hours", "reset_left", "reset_opus", "five_hour", "fable_low", "checks", "heavy_runs")},
+        "heavy_core": F(float, True, lambda v: None if v > 0 else "0 より大きい数"),
         "estimate_ratio": F(float, False, lambda v: None if 0 < v <= 10 else "0 より大きく 10 まで"),
     }),
     "subagents": (False, {                             # 副の数の合計と、副のモデルの版
