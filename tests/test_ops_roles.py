@@ -111,6 +111,7 @@ class SchemaTests(Base):
                            ("\nopus = 4\n", "\nopus = 3\n", "subagents.opus: 役ごとの数の和が、合計を超える"),
                            ('"中" = [["独立"]]\n', "", "verdicts.中: 必須の項目が無い"),
                            ('"中" = [["独立"]]', '"中" = []', "verdicts.中"),
+                           ("[subagents]\n", '[subagents]\nefforts = { opus = "deep" }\n', "subagents.efforts"),
                            ('fable = "claude-fable-5-2" }', 'fable = "fable" }', "subagents.models")):
             self.assertIn(word, self.check(x=(a, b)))
 
