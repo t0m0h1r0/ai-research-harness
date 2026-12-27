@@ -168,10 +168,26 @@ class SendTests(Base):
             self.assertIsNone(self.go(T0 + 60, run))
             self.assertFalse(os.path.exists(note))
 
-    def test_broken_or_linked_record_never_sends(self):
-        self.write(N.LOG, "{broken\n")
-        self.assertIsNone(self.go())
-        os.remove(os.path.join(self.place, N.LOG))
+    def test_waiting_turns_are_left_alone(self):
+        run = fake()
+        for d in ({"background_tasks": [{"status": "pending"}]}, {"session_crons": [{"id": "x"}]}):
+            self.assertIsNone(self.go(run=run, **d), d)
+        self.assertEqual(run.calls, [])
+        self.assertIsNotNone(self.go(background_tasks=[{"status": "completed"}], session_crons=[]))
+
+    def test_broken_line_is_skipped_and_the_rest_still_counts(self):
+        row = json.dumps({"at": T0 - 60, "role": "k", "item": "ccd-two-phase#9", "mode": "send"})
+        self.write(N.LOG, '{broken\n[]\n{"at": NaN, "role": "k", "item": "x", "mode": "send"}\n' + row + "\n")
+        self.assertIsNone(self.go())                                   # 読める行の 60 分の間は効く
+        self.write(N.LOG, "{broken\n{cut")
+        self.assertIsNotNone(self.go())
+        self.assertIsNone(self.go(T0 + 60, fake([{**K1, "id": "ccd-two-phase#2"}])))      # 切れた行の後に足した行も読める
+
+    def test_short_write_never_sends(self):
+        with mock.patch.object(N.os, "write", return_value=1):
+            self.assertFalse(N.append(os.path.join(self.place, N.LOG), {"at": T0}))
+
+    def test_linked_record_never_sends(self):
         target = os.path.join(self.place, "other")
         self.write("other", "")
         os.symlink(target, os.path.join(self.place, N.LOG))
@@ -191,7 +207,8 @@ class RecordTests(Base):
 
 
 class FiveAtOnceTests(Base):
-    def test_five_roles_end_together(self):
+    def together(self, roles):
+        """本物の hook を、この役たちの分だけ同時に起こす。返った物の一覧と、利用枠を問うた回数の記録。"""
         d = os.path.dirname(self.place)
         tool, bin_ = os.path.join(d, "tool"), os.path.join(d, "bin")
         shutil.copytree(os.path.join(ROOT, "tools"), os.path.join(tool, "tools"))
@@ -207,7 +224,7 @@ class FiveAtOnceTests(Base):
         env = {"PATH": bin_ + ":/usr/bin:/bin", "HOME": d, "ARH_TOOL": tool}
         hook = os.path.join(tool, "tools", "ops", "hooks", "nudge_check.py")
         ps = []
-        for r in "pktnv":
+        for r in roles:
             os.makedirs(os.path.join(self.place, f"session-{r}"), exist_ok=True)
             p = subprocess.Popen([sys.executable, "-I", hook], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, text=True)
             p.stdin.write(json.dumps({"cwd": os.path.join(self.place, f"session-{r}")}))
@@ -215,16 +232,24 @@ class FiveAtOnceTests(Base):
             ps.append(p)
         got = []
         for p in ps:
-            got.append(json.loads(p.stdout.read())["reason"])
+            text = p.stdout.read()
+            got.append(json.loads(text)["reason"] if text else None)
             self.assertEqual((p.wait(timeout=30), p.stderr.read()), (0, ""))
             p.stdout.close()
             p.stderr.close()
-        self.assertEqual(got, [N.LINE.format(item=f"ccd-two-phase#{n}") for n in range(1, 6)])
-        with open(os.path.join(self.place, N.LOG), encoding="utf-8") as f:
-            self.assertEqual(sorted(json.loads(x)["role"] for x in f), sorted("pktnv"))
         with open(asked, encoding="utf-8") as f:
-            self.assertEqual(f.read(), "1\n")                              # 5 役で問いは 1 回
+            count = f.read()
+        with open(os.path.join(self.place, N.LOG), encoding="utf-8") as f:
+            return got, count, sorted(json.loads(x)["role"] for x in f)
 
+    def test_five_roles_end_together(self):
+        got, asked, roles = self.together("pktnv")
+        self.assertEqual(got, [N.LINE.format(item=f"ccd-two-phase#{n}") for n in range(1, 6)])
+        self.assertEqual((asked, roles), ("1\n", sorted("pktnv")))          # 5 役で問いは 1 回
+
+    def test_one_role_ending_four_times_at_once_gets_one_line(self):
+        got, asked, roles = self.together("kkkk")
+        self.assertEqual((sum(1 for g in got if g), asked, roles), (1, "1\n", ["k"]))
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,9 +4,10 @@
 切り方は 1 か所：5 役の場所の `.arh-nudge`。中身が `send` なら止めて返し、`record` なら返さず記録だけ（試験と、置いた直後の確かめ用）。
 無い・ほかの字なら、何も読まずに終わる。
 返すのは固定の 1 行で、入るのは確かめた形の番号だけ（題・本文・外の字は入れない）。
-返さない時：同じ回の 2 度目／背後の処理が動いている／始められる票が無い（書き手が信じられる票で、確かめ待ち・ユーザー待ちでない物）／
+返さない時：同じ回の 2 度目／背後の処理が動いているか待ちの状態／自分の起こしの予約が在る／始められる票が無い（書き手が信じられる票で、確かめ待ち・ユーザー待ちでない物）／
 役ごとに 1 日 3 回・60 分の間・同じ票 1 日 1 回の上限／計算の要る票（台帳をここから読めない）／利用枠が読めないか少ない／
 GitHub が読めない・時間切れ・記録が読めない・書けない。どの失敗も、何もせずに終わる。
+上限は、鍵を取ってから記録を読み直して数える（同じ役が同時に終わっても破れない）。記録の壊れた行は飛ばして、残りの行で数える。
 利用枠は、送る候補が在る時だけ小さい `claude -p` を 1 回流して読み、30 分持ち回る。出るのは週の枠（5 時間の枠は、出た時だけ見る）。
 同じ 5 役の場所では 30 分に 1 回まで：鍵を取ってから持ち回りを読み、問う前に「不明」を書く（問いの途中で止められても、繰り返さない）。
 問いは道具を持たず、場所の設定・hook を読まず、会話を保存しない。問いの中でこの hook が起きても、印（`ARH_NUDGE_PROBE`）を見て何もしない。
@@ -14,6 +15,7 @@ GitHub が読めない・時間切れ・記録が読めない・書けない。�
 
 from __future__ import annotations
 
+import contextlib
 import datetime as _dt
 import fcntl
 import json
@@ -32,6 +34,7 @@ from session_start import in_team, role_of  # noqa: E402
 import usage_now  # noqa: E402
 
 TIMEOUT, PROBE_TIMEOUT = 8, 12       # 秒。設定の hook の上限は 25 秒
+RECORD_LOCK, RECORD_WAIT = "nudge-record.lock", 2          # 回数を数えて書く間の鍵と、待つ上限（秒）
 SWITCH, LOG, CACHE = ".arh-nudge", "nudge-record.jsonl", "nudge-usage.json"
 PER_DAY, GAP_MIN, CACHE_MIN = 3, 60, 30
 LOCK, LOCK_WAIT = "nudge-usage.lock", PROBE_TIMEOUT + 1   # ほかの役の問いが終わるまで待つ上限（秒）
@@ -105,28 +108,37 @@ def probe(run) -> dict:
         return {}
 
 
+@contextlib.contextmanager
+def locked(place: str, name: str, wait: float):
+    """場所の鍵。時間内に取れたかを返す。閉じると解ける（途中で止められても同じ）。"""
+    fd = os.open(os.path.join(place, name), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        end, held = time.monotonic() + wait, False
+        while not held:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.1)
+        yield held
+    finally:
+        os.close(fd)
+
+
 def usage(place: str, run, now: float) -> dict | None:
     """利用枠の数字（30 分まで持ち回る）。読めない事も持ち回る。鍵が時間内に取れなければ None。"""
     path = os.path.join(place, CACHE)
-    lock = os.open(os.path.join(place, LOCK), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-    try:
-        end = time.monotonic() + LOCK_WAIT
-        while True:
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except BlockingIOError:
-                if time.monotonic() >= end:
-                    return None
-                time.sleep(0.1)
+    with locked(place, LOCK, LOCK_WAIT) as held:
+        if not held:
+            return None
         d = cached(path, now)
         if d is None:
             store(place, {"at": now})                   # 先に「不明」を置く
             d = {"at": now, **probe(run)}
             store(place, d)
         return d
-    finally:
-        os.close(lock)                                  # 鍵も解ける（途中で止められても同じ）
 
 
 def quota_ok(place: str, run, now: float) -> bool:
@@ -148,18 +160,36 @@ def quota_ok(place: str, run, now: float) -> bool:
 
 
 def history(path: str) -> list[dict] | None:
-    """前の記録。無ければ []、在るのに読めなければ None。壊れた行が在れば None（回数の上限が数えられない）。"""
+    """前の記録。無ければ []、在るのに開けなければ None。壊れた行は飛ばす（1 行で全役がずっと黙らないように）。"""
     if not os.path.lexists(path):
         return []
     out = []
     try:
-        with open(path, encoding="utf-8") as f:
+        with open(path, encoding="utf-8", errors="replace") as f:
             for ln in f:
-                d = json.loads(ln)
-                out.append({"at": float(d["at"]), "role": str(d["role"]), "item": str(d["item"]), "mode": str(d["mode"])})
-    except (OSError, ValueError, KeyError, TypeError):
+                try:
+                    d = json.loads(ln)
+                    row = {"at": float(d["at"]), "role": str(d["role"]), "item": str(d["item"]), "mode": str(d["mode"])}
+                except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+                    continue
+                if 0 <= row["at"] < 1e11:                 # 日付にできない数は、壊れた行
+                    out.append(row)
+    except OSError:
         return None
     return out
+
+
+def append(path: str, row: dict) -> bool:
+    """記録に 1 行足す。書き切れた時だけ真。前の行が途中で切れていれば、改行してから書く。"""
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        size = os.fstat(fd).st_size
+        data = (json.dumps(row) + "\n").encode()
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            data = b"\n" + data
+        return os.write(fd, data) == len(data)
+    finally:
+        os.close(fd)
 
 
 def choose(past: list[dict], word: str, role: str, own: list[str], now: float) -> str | None:
@@ -177,7 +207,9 @@ def decide(d: object, run=subprocess.run, now: float | None = None) -> dict | No
         return None
     if not isinstance(d, dict) or d.get("stop_hook_active") is True or not isinstance(d.get("cwd"), str):
         return None
-    if any(isinstance(t, dict) and t.get("status") == "running" for t in (d.get("background_tasks") or [])):
+    if any(isinstance(t, dict) and t.get("status") in ("running", "pending") for t in (d.get("background_tasks") or [])):
+        return None
+    if d.get("session_crons"):                       # 自分の起こしの予約が在る＝待ちの回
         return None
     who, place = role_of(d["cwd"]), in_team(d["cwd"])
     word = mode(place) if place else ""
@@ -188,14 +220,14 @@ def decide(d: object, run=subprocess.run, now: float | None = None) -> dict | No
     past, got = history(path), ready_now(run)
     if past is None or got is None:
         return None
-    item = choose(past, word, role, [i for o, i, compute in got if o == role and not compute], now)
-    if item is None or (word == "send" and not quota_ok(place, run, now)):
+    own = [i for o, i, compute in got if o == role and not compute]
+    if choose(past, word, role, own, now) is None or (word == "send" and not quota_ok(place, run, now)):
         return None
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)     # 記録を書けてから返す（上限が効くように）
-    try:
-        os.write(fd, (json.dumps(dict(at=now, role=role, item=item, mode=word)) + "\n").encode())
-    finally:
-        os.close(fd)
+    with locked(place, RECORD_LOCK, RECORD_WAIT) as held:          # 読み直して数え、書けてから返す
+        past = history(path) if held else None
+        item = None if past is None else choose(past, word, role, own, now)
+        if item is None or not append(path, dict(at=now, role=role, item=item, mode=word)):
+            return None
     return {"decision": "block", "reason": LINE.format(item=item)} if word == "send" else None
 
 
