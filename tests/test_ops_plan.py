@@ -219,6 +219,12 @@ class BriefTests(Base):
         self.assertIn("問題（開いている）", got[1])
         self.assertIn("範囲 無し", got[1])
 
+    def test_ready_is_only_numbers_of_trusted_unwaiting_tickets(self):
+        items = [it(1, "owner:k", title="外の字"), {**it(2, "owner:k"), "author_association": "NONE"},
+                 it(3, "owner:k", "needs:v"), it(4, "owner:t", "needs-user")]
+        self.state["items"][R] = items
+        self.assertEqual(PL.ready(self.state, PL.plan(self.state, self.team, self.cfg)), [{"owner": "k", "id": R + "#1"}])
+
 
 class InputTests(Base):
     def test_running_helpers_are_counted_without_names(self):
