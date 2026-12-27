@@ -83,7 +83,8 @@ def ticket(repo: str, it: dict, team: _roles.Team) -> dict:
                 deps=deps, dep_known=dep is not None and (dep.startswith("無し") or bool(deps)), end=bool(f.get("終わりの条件")),
                 weight=(f.get("重さ") or "")[:4], model=model, core=number(limit, "コア時間"), gb=number(limit, "GB"), hours=hours(limit),
                 gap="欠け" in (it.get("title") or "") or "本線の欠け" in (it.get("body") or ""),
-                problem=problems.LABEL in labels, safety="安全" in (it.get("title") or ""), pr="pull_request" in it)
+                problem=problems.LABEL in labels, safety="安全" in (it.get("title") or ""), pr="pull_request" in it,
+                trusted=it.get("author_association") in problems.TRUSTED)
 
 
 # ---------------------------------------------------------------- 利用枠
@@ -141,7 +142,7 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
     gb = led["limit_GB"] - max(led["GB"], sum(r[2] for r in led["reserved"].values())) if led and led.get("limit_GB") else None
     ratio = float(cfg.get("estimate_ratio", 1.0))
     heavy = sum(1 for r in led["reserved"].values() if r[0] >= cfg["heavy_core"]) if led else 0        # 重い計算：見積もりがこの値以上の予約
-    waiting = lambda i: sum(1 for t in ts if any(d == i for d, _ in t["deps"]))        # noqa: E731
+    waiting = lambda i: sum(1 for t in ts if t["trusted"] and any(d == i for d, _ in t["deps"]))        # noqa: E731
     checks = [t["id"] for t in ts if any(n.startswith("needs:") for n in t["labels"])]           # 確かめの依頼の札が在る物
     held, can, judges = [], [], tuple(team.duty("review_math", team.current))
     for t in ts:
@@ -178,7 +179,8 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
             t["model"] = "fable"
         (held.append((t, why)) if why else can.append((t, notes)))
     rank = {f"priority:p{i}": i for i in range(3)}
-    can.sort(key=lambda x: (not (x[0]["problem"] or x[0]["safety"]), min([rank[n] for n in x[0]["labels"] if n in rank] or [3]),
+    # 書き手を確かめられない票は後ろ：先に資源の枠を取って、信じる票を押し出さない
+    can.sort(key=lambda x: (not x[0]["trusted"], not (x[0]["problem"] or x[0]["safety"]), min([rank[n] for n in x[0]["labels"] if n in rank] or [3]),
                             -waiting(x[0]["id"]), sum(1 for d, soft in x[0]["deps"] if soft and d in open_), x[0]["hours"] or 1e9, x[0]["id"]))
     start, short = [], set()
     for t, notes in can:
@@ -314,7 +316,7 @@ def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
     """会話の始めに出す行（#306）：役に関わる「問題」を 3 行まで、始める票を 3 行まで。role が "" なら全役の分。
     関わる＝票の担当か、止める範囲が、その役の書いてよい場所（project.toml の write）に掛かる。
     題と範囲は、書き手が OWNER・MEMBER・COLLABORATOR の票の分だけ出す（公開のリポジトリで、誰の字でも会話に入るため）。"""
-    found, hidden, trusted = [], set(), set()
+    found, hidden, unseen, trusted = [], set(), set(), set()
     write = [w.rstrip("/") for w in (team.rows[role].get("write") or [])] if role else []
     for repo, items in state["items"].items():
         for x in items:
@@ -329,11 +331,11 @@ def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
                 area = "・".join(rows[:2]) + (" ほか" if len(rows) > 2 else "") if rows else "無し"
             except problems.Unreadable:
                 rows, area = ["読めない"], "読めない（どの PR も止まる）"
-            near = not role or ticket(repo, x, team)["owner"] == role or any(problems.covers(w, v) or problems.covers(v, w) for w in write for v in rows)
+            near = not role or rows == ["読めない"] or ticket(repo, x, team)["owner"] == role or any(problems.covers(w, v) or problems.covers(v, w) for w in write for v in rows)
             if not near:
                 continue
             if not ok:
-                hidden.add(f"{repo}#{x['number']}")
+                unseen.add(f"{repo}#{x['number']}")
                 continue
             stops = problems.LABEL in names and bool(rows)
             kind = "追跡中" if problems.LABEL not in names else "止めている" if stops else "開いている"
@@ -341,10 +343,11 @@ def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
     out = [line for _, line in sorted(found, key=lambda f: f[0])[:3]]          # 止めている票が先
     if len(found) > 3:
         out.append(f"- 問題はほかに {len(found) - 3} 件")
-    if not found:
-        out.append("- 関わる「問題」の票は無い")
+    if not found:                                    # 隠した物が在る時は「無い」と言わない（門は PR を止め得る）
+        out.append(f"- 関わる「問題」の票は、書き手が確かめられない物が {len(unseen)} 件（題は出さない。門は PR を止め得る）" if unseen
+                   else "- 関わる「問題」の票は無い")
     start = [x for x in res["start"] if not role or x[0]["owner"] == role]
-    hidden |= {t["id"] for t, _ in start if t["id"] not in trusted}
+    hidden |= unseen | {t["id"] for t, _ in start if t["id"] not in trusted}
     mine = [x for x in start if x[0]["id"] in trusted]
     out += [f"- 始める：{t['id']} {plain(t['title'])}" + (f"（{'・'.join(notes)}）" if notes else "") for t, notes in mine[:3]]
     out.append("- 台帳と利用枠は見ていない（始める前に plan.py）" if mine else "- 始められる票は無い（訳は plan.py）")

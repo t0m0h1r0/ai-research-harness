@@ -259,5 +259,12 @@ class NextWorkInHookTests(unittest.TestCase):
         self.assertLess(took, 7.5, f"{took:.1f} 秒")
 
 
+class CutTests(unittest.TestCase):
+    def test_long_field_is_cut_with_a_mark(self):
+        n = SS.MAX_FIELD
+        self.assertEqual(SS._cut("長" * n), "長" * n)
+        self.assertEqual(SS._cut("長" * (n + 1)), "長" * n + "…（切った）")
+        self.assertEqual(SS._cut(None), "")
+
 if __name__ == "__main__":
     unittest.main()

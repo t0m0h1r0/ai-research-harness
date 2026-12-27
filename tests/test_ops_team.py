@@ -2,6 +2,7 @@
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -178,7 +179,7 @@ class GateTests(Base):
     def setUp(self):
         super().setUp()
         self.build()
-        self.sid = os.path.join(self.home, ".claude", "projects", self.place.replace("/", "-").replace("_", "-"), "s1")
+        self.sid = os.path.join(self.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", self.place), "s1")   # team.py models と同じ作り（点も - になる）
 
     def talk(self, *models, agent=None):
         path = os.path.join(self.sid, "subagents", f"agent-{agent}.jsonl") if agent else self.sid + ".jsonl"
