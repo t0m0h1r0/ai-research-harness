@@ -28,6 +28,7 @@ import subprocess
 import sys
 import time
 import tomllib
+import unicodedata
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -304,30 +305,52 @@ def show(res: dict, team: _roles.Team, only: str, out) -> None:
     print("## 空いている資源と理由\n" + "\n".join("- " + x for x in res["idle"] if x), file=out)
 
 
+def plain(text: str, limit: int = 50) -> str:
+    """会話の文脈に入れる 1 行：行の区切り・空白の並びは 1 つの空白に、制御と書式の字は消す。"""
+    return "".join(c for c in " ".join((text or "").split()) if unicodedata.category(c)[0] != "C")[:limit]
+
+
 def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
     """会話の始めに出す行（#306）：役に関わる「問題」を 3 行まで、始める票を 3 行まで。role が "" なら全役の分。
-    関わる＝票の担当か、止める範囲が、その役の書いてよい場所（project.toml の write）に掛かる。"""
-    out, n = [], 0
+    関わる＝票の担当か、止める範囲が、その役の書いてよい場所（project.toml の write）に掛かる。
+    題と範囲は、書き手が OWNER・MEMBER・COLLABORATOR の票の分だけ出す（公開のリポジトリで、誰の字でも会話に入るため）。"""
+    found, hidden, trusted = [], set(), set()
     write = [w.rstrip("/") for w in (team.rows[role].get("write") or [])] if role else []
     for repo, items in state["items"].items():
         for x in items:
+            ok = x.get("author_association") in problems.TRUSTED
+            if ok:
+                trusted.add(f"{repo}#{x['number']}")
             names = {y["name"] if isinstance(y, dict) else y for y in x.get("labels") or []}
             if not names & {problems.LABEL, problems.LABEL + "：追跡"} or "pull_request" in x:
                 continue
             try:
                 rows = [v if isinstance(v, str) else f"#{v}" for _, v in problems.scope(x.get("body") or "", repo)]
+                area = "・".join(rows[:2]) + (" ほか" if len(rows) > 2 else "") if rows else "無し"
             except problems.Unreadable:
-                rows = ["読めない（どの PR も止まる）"]
+                rows, area = ["読めない"], "読めない（どの PR も止まる）"
             near = not role or ticket(repo, x, team)["owner"] == role or any(problems.covers(w, v) or problems.covers(v, w) for w in write for v in rows)
-            if near:
-                n += 1
-                if n <= 3:
-                    kind = "止めている" if problems.LABEL in names else "追跡中"
-                    out.append(f"- 問題（{kind}）：{repo}#{x['number']} {(x.get('title') or '')[:50]}｜範囲 {'・'.join(rows[:2])}{' ほか' if len(rows) > 2 else ''}")
-    out = out + ([f"- 問題はほかに {n - 3} 件"] if n > 3 else []) if n else ["- 関わる「問題」の票は無い"]
-    mine = [x for x in res["start"] if not role or x[0]["owner"] == role]
-    out += [f"- 始める：{t['id']} {t['title'][:50]}" + (f"（{'・'.join(notes)}）" if notes else "") for t, notes in mine[:3]]
-    return out if mine else out + ["- 始められる票は無い（訳は plan.py）"]
+            if not near:
+                continue
+            if not ok:
+                hidden.add(f"{repo}#{x['number']}")
+                continue
+            stops = problems.LABEL in names and bool(rows)
+            kind = "追跡中" if problems.LABEL not in names else "止めている" if stops else "開いている"
+            found.append((not stops, f"- 問題（{kind}）：{repo}#{x['number']} {plain(x.get('title'))}｜範囲 {plain(area, 120)}"))
+    out = [line for _, line in sorted(found, key=lambda f: f[0])[:3]]          # 止めている票が先
+    if len(found) > 3:
+        out.append(f"- 問題はほかに {len(found) - 3} 件")
+    if not found:
+        out.append("- 関わる「問題」の票は無い")
+    start = [x for x in res["start"] if not role or x[0]["owner"] == role]
+    hidden |= {t["id"] for t, _ in start if t["id"] not in trusted}
+    mine = [x for x in start if x[0]["id"] in trusted]
+    out += [f"- 始める：{t['id']} {plain(t['title'])}" + (f"（{'・'.join(notes)}）" if notes else "") for t, notes in mine[:3]]
+    out.append("- 台帳と利用枠は見ていない（始める前に plan.py）" if mine else "- 始められる票は無い（訳は plan.py）")
+    if hidden:
+        out.append(f"- 書き手が確かめられない票 {len(hidden)} 件は、ここに出さない")
+    return out
 
 
 def main(argv: list[str] | None = None, out=sys.stdout) -> int:
@@ -351,6 +374,8 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
         else:
             state = collect(a)
         res = plan(state, team, cfg)
+        if a.brief and a.role.lower() not in tuple(team.current):
+            a.role = ""                                            # 始めの表示は、役の字が違えば全役の分
         if a.role and a.role.lower() not in tuple(team.current):
             raise ValueError(f"役の字は {team.words(team.current)}")
         if a.brief:

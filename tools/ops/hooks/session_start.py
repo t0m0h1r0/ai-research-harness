@@ -160,7 +160,7 @@ def board(cwd: str, title: str = "", run=subprocess.run) -> str:
         return head + f"確かめられなかった（{type(e).__name__}）" + bad
     if p.returncode != 0 or not (p.stdout or "").strip():
         return head + f"確かめられなかった（終了 {p.returncode}）" + bad
-    return head + "\n".join(_cut(ln) for ln in p.stdout.strip().splitlines()[:8])
+    return head + "\n".join(_cut(ln) for ln in p.stdout.strip().splitlines()[:10])
 
 
 def sections(cwd: str, title: str = "") -> str:
