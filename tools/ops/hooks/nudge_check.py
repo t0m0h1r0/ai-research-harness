@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""回の終わりの記録（Stop の hook。#315 の段 1＝空撃ち）。何も送らず、回を止めない。
+"""回の終わりの記録（Stop の hook。#315 の段 1＝空撃ち）。今は何も送らず、回を止めない（`send` の経路は `SEND_ENABLED` が偽で働かない）。
 
 働くのは、5 役の場所の `.arh-nudge` の中身が `record` の時だけ（無い・ほかの字は、何も読まずに終わる）。
 回を終える役に「今すぐ始められる票」が在れば「送る筈だった」を、ほかの役の分は件数と分数（記録で初めて見た時から。下限）を、
@@ -23,6 +23,8 @@ from session_start import in_team, role_of  # noqa: E402
 TIMEOUT = 8                          # 秒。設定の hook の上限は 10 秒
 SWITCH, LOG = ".arh-nudge", "nudge-record.jsonl"
 PER_DAY, GAP_MIN = 3, 60             # 役ごとの 1 日の回数と、間の分。同じ票は 1 日 1 回
+SEND_ENABLED = False                 # ユーザーの承認の前は偽のまま（本物の会話へ向けて動かさない）
+LINE = "始められる票が {item} に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。"
 ID = re.compile(r"(?:ccd-two-phase|ai-research-harness)#[1-9][0-9]*")
 ROLE = re.compile(r"[a-z]")
 JST = _dt.timezone(_dt.timedelta(hours=9))
@@ -34,7 +36,19 @@ def mode(place: str) -> str:
             word = f.read(32).strip()
     except (OSError, ValueError):
         return ""
-    return word if word == "record" else ""
+    return word if word in ("record", "send") else ""
+
+
+def quota_ok() -> bool:
+    """利用枠と計算の台帳を読めて、枠が在るか。読む先が決まっていない（#315 の未解決）ので、今は常に「無い」＝送らない。"""
+    return False
+
+
+def answer(word: str, item: str | None) -> dict | None:
+    """回を 1 回だけ止めて返す 1 行。入るのは確かめた形の番号だけ。`SEND_ENABLED` が偽の間は、決して返さない。"""
+    if not SEND_ENABLED or word != "send" or not item or not ID.fullmatch(item) or not quota_ok():
+        return None
+    return {"decision": "block", "reason": LINE.format(item=item)}
 
 
 def ready_now(run) -> list[tuple[str, str]] | None:
@@ -88,17 +102,18 @@ def would_send(past: list[dict], role: str, own: list[str], now: float) -> str |
     return next((i for i in own if i not in {d["would"] for d in today}), None)
 
 
-def decide(d: object, run=subprocess.run, now: float | None = None) -> None:
+def decide(d: object, run=subprocess.run, now: float | None = None) -> dict | None:
     if not isinstance(d, dict) or d.get("stop_hook_active") is True or not isinstance(d.get("cwd"), str):
-        return
+        return None
     who, place = role_of(d["cwd"]), in_team(d["cwd"])
-    if who is None or not place or not mode(place):
-        return
+    word = mode(place) if place else ""
+    if who is None or not word:
+        return None
     got = ready_now(run)
     path = os.path.join(place, LOG)
     past = history(path)
     if got is None or past is None:
-        return
+        return None
     role, now = who[0], time.time() if now is None else now
     busy = any(isinstance(t, dict) and t.get("status") == "running" for t in (d.get("background_tasks") or []))
     own = [] if busy else [i for o, i in got if o == role]                    # 背後の処理が在れば、待っている
@@ -110,11 +125,14 @@ def decide(d: object, run=subprocess.run, now: float | None = None) -> None:
         os.write(fd, (json.dumps(entry, ensure_ascii=False) + "\n").encode())
     finally:
         os.close(fd)
+    return answer(word, entry["would"])          # 記録が書けた時だけ（書けなければ、回数の上限が効かない）
 
 
 def main() -> int:
     try:
-        decide(json.load(sys.stdin))
+        got = decide(json.load(sys.stdin))
+        if got:
+            print(json.dumps(got, ensure_ascii=False))
     except Exception:                                    # noqa: BLE001  どんな異常でも、回の終わりを邪魔しない
         pass
     return 0

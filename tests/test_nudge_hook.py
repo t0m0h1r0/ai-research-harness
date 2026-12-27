@@ -63,7 +63,7 @@ class RecordTests(Base):
         self.assertIsNone(b["would"])             # 60 分の間は空ける
 
     def test_switch_absent_or_other_word_reads_nothing(self):
-        for word in (None, "", "send please", "on"):
+        for word in (None, "", "send please", "on", "SEND"):
             os.remove(os.path.join(self.place, ".arh-nudge")) if os.path.exists(os.path.join(self.place, ".arh-nudge")) else None
             if word is not None:
                 self.write(".arh-nudge", word)
@@ -106,6 +106,32 @@ class RecordTests(Base):
         with self.assertRaises(OSError):
             N.decide({"cwd": self.cwd}, fake(self.rows), T0)
         self.assertFalse(os.path.exists(target))
+
+
+class SendTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.write(".arh-nudge", "send\n")
+        old = (N.SEND_ENABLED, N.quota_ok)
+        self.addCleanup(lambda: (setattr(N, "SEND_ENABLED", old[0]), setattr(N, "quota_ok", old[1])))
+
+    def go(self, at=T0):
+        return N.decide({"cwd": self.cwd}, fake(self.rows), at)
+
+    def test_off_in_this_version(self):
+        self.assertIs(N.SEND_ENABLED, False)
+        self.assertIsNone(self.go())
+        N.quota_ok = lambda: True
+        self.assertIsNone(self.go(T0 + 7200))
+
+    def test_unknown_quota_never_sends(self):
+        N.SEND_ENABLED = True
+        self.assertIsNone(self.go())
+
+    def test_fixed_line_when_enabled(self):
+        N.SEND_ENABLED, N.quota_ok = True, lambda: True
+        self.assertEqual(self.go(), {"decision": "block", "reason": N.LINE.format(item="ccd-two-phase#1")})
+        self.assertIsNone(self.go(T0 + 60))
 
 
 if __name__ == "__main__":
