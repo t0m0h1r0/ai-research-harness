@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
-"""回の終わりの記録（Stop の hook。#315 の段 1＝空撃ち）。今は何も送らず、回を止めない（`send` の経路は `SEND_ENABLED` が偽で働かない）。
+"""始められる票が在るのに回を終える役を、1 回だけ止めて 1 行を返す（Stop の hook。#315）。効いたかは測っていない。
 
-働くのは、5 役の場所の `.arh-nudge` の中身が `record` の時だけ（無い・ほかの字は、何も読まずに終わる）。
-回を終える役に「今すぐ始められる票」が在れば「送る筈だった」を、ほかの役の分は件数と分数（記録で初めて見た時から。下限）を、
-場所の `nudge-record.jsonl` に 1 行で足す。書くのは役の字・票の番号・時刻だけ（題・本文・外の字は入れない）。
-どの失敗も、何もせずに終わる（回の終わりを邪魔しない）。
+切り方は 1 か所：5 役の場所の `.arh-nudge`。中身が `send` なら止めて返し、`record` なら返さず記録だけ（試験と、置いた直後の確かめ用）。
+無い・ほかの字なら、何も読まずに終わる。
+返すのは固定の 1 行で、入るのは確かめた形の番号だけ（題・本文・外の字は入れない）。
+返さない時：同じ回の 2 度目／背後の処理が動いている／始められる票が無い（書き手が信じられる票で、確かめ待ち・ユーザー待ちでない物）／
+役ごとに 1 日 3 回・60 分の間・同じ票 1 日 1 回の上限／計算の要る票（台帳をここから読めない）／利用枠が読めないか少ない／
+GitHub が読めない・時間切れ・記録が読めない・書けない。どの失敗も、何もせずに終わる。
+利用枠は、送る候補が在る時だけ小さい `claude -p` を 1 回流して読み、30 分持ち回る。出るのは週の枠（5 時間の枠は、出た時だけ見る）。
 """
 
 from __future__ import annotations
@@ -15,19 +18,26 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
+import tomllib
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
 from session_start import in_team, role_of  # noqa: E402
+import usage_now  # noqa: E402
 
-TIMEOUT = 8                          # 秒。設定の hook の上限は 10 秒
-SWITCH, LOG = ".arh-nudge", "nudge-record.jsonl"
-PER_DAY, GAP_MIN = 3, 60             # 役ごとの 1 日の回数と、間の分。同じ票は 1 日 1 回
-SEND_ENABLED = False                 # ユーザーの承認の前は偽のまま（本物の会話へ向けて動かさない）
+TIMEOUT, PROBE_TIMEOUT = 8, 12       # 秒。設定の hook の上限は 25 秒
+SWITCH, LOG, CACHE = ".arh-nudge", "nudge-record.jsonl", "nudge-usage.json"
+PER_DAY, GAP_MIN, CACHE_MIN = 3, 60, 30
+WEEK = 7 * 24 * 3600
 LINE = "始められる票が {item} に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。"
 ID = re.compile(r"(?:ccd-two-phase|ai-research-harness)#[1-9][0-9]*")
 ROLE = re.compile(r"[a-z]")
 JST = _dt.timezone(_dt.timedelta(hours=9))
+# 利用枠を読む問いは、場所の設定・hook・道具を読ませない
+PROBE = [*usage_now.CMD[:-1], "--setting-sources", "project", "--strict-mcp-config", "--tools", "", usage_now.CMD[-1]]
 
 
 def mode(place: str) -> str:
@@ -39,93 +49,116 @@ def mode(place: str) -> str:
     return word if word in ("record", "send") else ""
 
 
-def quota_ok() -> bool:
-    """利用枠と計算の台帳を読めて、枠が在るか。読む先が決まっていない（#315 の未解決）ので、今は常に「無い」＝送らない。"""
-    return False
-
-
-def answer(word: str, item: str | None) -> dict | None:
-    """回を 1 回だけ止めて返す 1 行。入るのは確かめた形の番号だけ。`SEND_ENABLED` が偽の間は、決して返さない。"""
-    if not SEND_ENABLED or word != "send" or not item or not ID.fullmatch(item) or not quota_ok():
-        return None
-    return {"decision": "block", "reason": LINE.format(item=item)}
-
-
-def ready_now(run) -> list[tuple[str, str]] | None:
-    """[(役の字, 番号)]。読めなければ None（無い、とは読まない）。"""
+def ready_now(run) -> list[tuple[str, str, bool]] | None:
+    """[(役の字, 番号, 計算が要るか)]。読めなければ None（無い、とは読まない）。"""
     tool = os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "tools", "ops", "plan.py")
     try:
         p = run([sys.executable, "-I", tool, "--ready"], capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
         rows = json.loads(p.stdout) if p.returncode == 0 else None
         if not isinstance(rows, list):
             return None
-        return [(r["owner"], r["id"]) for r in rows if ROLE.fullmatch(str(r["owner"])) and ID.fullmatch(str(r["id"]))]
+        return [(r["owner"], r["id"], r["compute"] is not False) for r in rows
+                if ROLE.fullmatch(str(r["owner"])) and ID.fullmatch(str(r["id"]))]
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         return None
 
 
+def limits() -> dict:
+    tool = os.environ.get("ARH_TOOL", "/opt/arh-tool")
+    with open(os.path.join(tool, "profiles", "basilisk-cupy", "project.toml"), "rb") as f:
+        return tomllib.load(f)["plan"]
+
+
+def usage(place: str, run, now: float) -> dict | None:
+    """利用枠の数字（30 分まで持ち回る）。読めなければ None。読めなかった事も持ち回る（問いを繰り返さない）。"""
+    path = os.path.join(place, CACHE)
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if 0 <= now - d["at"] < CACHE_MIN * 60:
+            return d
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        with tempfile.TemporaryDirectory(prefix="arh-nudge-") as tmp:
+            p = run(PROBE, capture_output=True, text=True, timeout=PROBE_TIMEOUT, cwd=tmp, stdin=subprocess.DEVNULL)
+        got = usage_now.windows((p.stdout or "").splitlines())
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        got = {}
+    d = {"at": now, **got}
+    fd, tmp = tempfile.mkstemp(prefix=CACHE, dir=place)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(tmp, path)
+    return d
+
+
+def quota_ok(place: str, run, now: float) -> bool:
+    """週の枠が読めて、残りが在り、使いが経過より速すぎない時だけ真（線は project.toml の [plan]）。分からなければ偽。"""
+    try:
+        cfg, u = limits(), usage(place, run, now)
+        week, five = u.get("seven_day") or {}, u.get("five_hour")
+        used, reset = week.get("used"), week.get("resets_at")
+        if used is None or reset is None or reset <= now:
+            return False
+        passed = 100 * (1 - (reset - now) / WEEK)
+        if used >= cfg["stop"] or used - passed >= cfg["ahead"]:
+            return False
+        if five and five.get("resets_at", 0) > now and (five.get("used") is None or five["used"] >= cfg["five_hour"]):
+            return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def history(path: str) -> list[dict] | None:
-    """前の記録。無ければ []、在るのに読めなければ None。壊れた行は飛ばす。"""
+    """前の記録。無ければ []、在るのに読めなければ None。壊れた行が在れば None（回数の上限が数えられない）。"""
     if not os.path.lexists(path):
         return []
     out = []
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
+        with open(path, encoding="utf-8") as f:
             for ln in f:
-                try:
-                    d = json.loads(ln)
-                except ValueError:
-                    continue
-                if isinstance(d, dict) and isinstance(d.get("at"), (int, float)):
-                    out.append(d)
-    except OSError:
+                d = json.loads(ln)
+                out.append({"at": float(d["at"]), "role": str(d["role"]), "item": str(d["item"]), "mode": str(d["mode"])})
+    except (OSError, ValueError, KeyError, TypeError):
         return None
     return out
 
 
-def seen_minutes(past: list[dict], item: str, now: float) -> int:
-    """続けて見えている間の、初めの記録からの分数。"""
-    first = now
-    for d in reversed(past):
-        if item not in (d.get("seen") or []):
-            break
-        first = d["at"]
-    return int((now - first) // 60)
-
-
-def would_send(past: list[dict], role: str, own: list[str], now: float) -> str | None:
+def choose(past: list[dict], word: str, role: str, own: list[str], now: float) -> str | None:
     day = lambda at: _dt.datetime.fromtimestamp(at, JST).date()                                  # noqa: E731
-    mine = [d for d in past if d.get("role") == role and d.get("would")]
+    mine = [d for d in past if d["role"] == role and d["mode"] == word]
     today = [d for d in mine if day(d["at"]) == day(now)]
     if len(today) >= PER_DAY or (mine and now - mine[-1]["at"] < GAP_MIN * 60):
         return None
-    return next((i for i in own if i not in {d["would"] for d in today}), None)
+    return next((i for i in own if i not in {d["item"] for d in today}), None)
 
 
 def decide(d: object, run=subprocess.run, now: float | None = None) -> dict | None:
+    """返す時は {"decision": "block", "reason": 1 行}、ほかは None。"""
     if not isinstance(d, dict) or d.get("stop_hook_active") is True or not isinstance(d.get("cwd"), str):
+        return None
+    if any(isinstance(t, dict) and t.get("status") == "running" for t in (d.get("background_tasks") or [])):
         return None
     who, place = role_of(d["cwd"]), in_team(d["cwd"])
     word = mode(place) if place else ""
     if who is None or not word:
         return None
-    got = ready_now(run)
-    path = os.path.join(place, LOG)
-    past = history(path)
-    if got is None or past is None:
-        return None
     role, now = who[0], time.time() if now is None else now
-    busy = any(isinstance(t, dict) and t.get("status") == "running" for t in (d.get("background_tasks") or []))
-    own = [] if busy else [i for o, i in got if o == role]                    # 背後の処理が在れば、待っている
-    entry = dict(at=now, role=role, busy=busy, own=own, would=would_send(past, role, own, now),
-                 others=[dict(role=o, id=i, min=seen_minutes(past, i, now)) for o, i in got if o != role],
-                 seen=[i for _, i in got], usage="無し", ledger="無し")
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    path = os.path.join(place, LOG)
+    past, got = history(path), ready_now(run)
+    if past is None or got is None:
+        return None
+    item = choose(past, word, role, [i for o, i, compute in got if o == role and not compute], now)
+    if item is None or (word == "send" and not quota_ok(place, run, now)):
+        return None
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)     # 記録を書けてから返す（上限が効くように）
     try:
-        os.write(fd, (json.dumps(entry, ensure_ascii=False) + "\n").encode())
+        os.write(fd, (json.dumps(dict(at=now, role=role, item=item, mode=word)) + "\n").encode())
     finally:
         os.close(fd)
-    return answer(word, entry["would"])          # 記録が書けた時だけ（書けなければ、回数の上限が効かない）
+    return {"decision": "block", "reason": LINE.format(item=item)} if word == "send" else None
 
 
 def main() -> int:

@@ -355,9 +355,9 @@ def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
 
 def ready(state: dict, res: dict) -> list[dict]:
     """今すぐ始められる票（促しの hook が読む。#315）：始める票のうち、書き手が OWNER・MEMBER・COLLABORATOR で、
-    確かめ待ち（needs:*）とユーザー待ち（needs-user）の札が無い物。出すのは役の字と番号だけ。"""
+    確かめ待ち（needs:*）とユーザー待ち（needs-user）の札が無い物。出すのは役の字・番号・計算が要るかだけ。"""
     trusted = {f"{repo}#{x['number']}" for repo, items in state["items"].items() for x in items if x.get("author_association") in problems.TRUSTED}
-    return [{"owner": t["owner"], "id": t["id"]} for t, _ in res["start"]
+    return [{"owner": t["owner"], "id": t["id"], "compute": bool(t["core"])} for t, _ in res["start"]
             if t["owner"] and t["id"] in trusted and not any(n == "needs-user" or n.startswith("needs:") for n in t["labels"])]
 
 

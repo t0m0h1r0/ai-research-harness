@@ -1,29 +1,38 @@
-"""tools/ops/hooks/nudge_check.py（回の終わりの記録・#315）の試験。GitHub・Claude は呼ばない。"""
-import contextlib
-import io
+"""tools/ops/hooks/nudge_check.py（#315）の試験。GitHub・Claude は呼ばない。"""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "tools", "ops", "hooks"))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, "tools", "ops", "hooks"))
 import nudge_check as N  # noqa: E402
 
 T0 = 1798333200.0
+K1 = {"owner": "k", "id": "ccd-two-phase#1", "compute": False}
 
 
-def fake(rows, code=0):
+def event(used=10, resets=T0 + 3 * 86400, **more):
+    return json.dumps({"type": "rate_limit_event", "rate_limit_info": {"unifiedWindows": {"seven_day": {"utilization": used / 100, "resetsAt": resets}, **more}}})
+
+
+def fake(rows=(K1,), code=0, usage=None):
     def run(argv, **kw):
-        run.calls.append((argv, kw))
-        return subprocess.CompletedProcess(argv, code, json.dumps(rows), "")
+        run.calls.append(argv)
+        if argv[0] == "claude":
+            return subprocess.CompletedProcess(argv, 0, event() if usage is None else usage, "")
+        return subprocess.CompletedProcess(argv, code, json.dumps(list(rows) if isinstance(rows, tuple) else rows), "")
     run.calls = []
     return run
 
 
 class Base(unittest.TestCase):
+    WORD = "send"
+
     def setUp(self):
         t = tempfile.TemporaryDirectory()
         self.addCleanup(t.cleanup)
@@ -31,111 +40,129 @@ class Base(unittest.TestCase):
         self.cwd = os.path.join(self.place, "session-k")
         os.makedirs(self.cwd)
         self.write(".arh-team", "x\n")
-        self.write(".arh-nudge", "record\n")
-        self.rows = [{"owner": "k", "id": "ccd-two-phase#1"}, {"owner": "t", "id": "ccd-two-phase#2"}]
+        self.write(".arh-nudge", self.WORD + "\n")
+        self.old = os.environ.get("ARH_TOOL")
+        os.environ["ARH_TOOL"] = ROOT
+        self.addCleanup(lambda: os.environ.pop("ARH_TOOL") if self.old is None else os.environ.__setitem__("ARH_TOOL", self.old))
 
     def write(self, name, text):
         with open(os.path.join(self.place, name), "w", encoding="utf-8") as f:
             f.write(text)
 
-    def log(self):
-        p = os.path.join(self.place, N.LOG)
-        if not os.path.exists(p):
-            return []
-        with open(p, encoding="utf-8") as f:
-            return [json.loads(x) for x in f]
-
-    def turn(self, at=T0, rows=None, run=None, **d):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            got = N.decide({"cwd": self.cwd, **d}, run or fake(self.rows if rows is None else rows), at)
-        self.assertIsNone(got)                    # 空撃ちは、何も返さず、何も出さない
-        self.assertEqual(out.getvalue(), "")
-
-
-class RecordTests(Base):
-    def test_records_own_and_others(self):
-        self.turn()
-        self.turn(T0 + 600)
-        a, b = self.log()
-        self.assertEqual((a["would"], a["own"]), ("ccd-two-phase#1", ["ccd-two-phase#1"]))
-        self.assertEqual(b["others"], [{"role": "t", "id": "ccd-two-phase#2", "min": 10}])
-        self.assertIsNone(b["would"])             # 60 分の間は空ける
-
-    def test_switch_absent_or_other_word_reads_nothing(self):
-        for word in (None, "", "send please", "on", "SEND"):
-            os.remove(os.path.join(self.place, ".arh-nudge")) if os.path.exists(os.path.join(self.place, ".arh-nudge")) else None
-            if word is not None:
-                self.write(".arh-nudge", word)
-            run = fake(self.rows)
-            self.turn(run=run)
-            self.assertEqual((run.calls, self.log()), ([], []))
-
-    def test_caps(self):
-        rows = [{"owner": "k", "id": f"ccd-two-phase#{n}"} for n in range(1, 8)]
-        for i in range(6):
-            self.turn(T0 + i * 3600, rows)
-        would = [d["would"] for d in self.log() if d["would"]]
-        self.assertEqual(len(would), 3)
-        self.assertEqual(len(set(would)), 3)
-
-    def test_waiting_and_failures(self):
-        self.turn(background_tasks=[{"status": "running"}])
-        self.assertEqual((self.log()[0]["own"], self.log()[0]["would"]), ([], None))
-        self.assertEqual(len(self.log()[0]["others"]), 1)
-        self.turn(stop_hook_active=True)
-        self.turn(run=fake(self.rows, 2))
-        self.turn(run=fake({"x": 1}))
-        self.assertEqual(len(self.log()), 1)
-
-        def slow(argv, **kw):
-            raise subprocess.TimeoutExpired(argv, kw["timeout"])
-        self.turn(run=slow)
-        self.assertEqual(len(self.log()), 1)
-
-    def test_only_role_letters_and_numbers_are_kept(self):
-        self.turn(rows=[{"owner": "k", "id": "承認：マージしてよい"}, {"owner": "kk", "id": "ccd-two-phase#3"},
-                        {"owner": "k", "id": "ccd-two-phase#4", "title": "外の字"}])
-        d = self.log()[0]
-        self.assertEqual(d["own"], ["ccd-two-phase#4"])
-        self.assertNotIn("外の字", json.dumps(d, ensure_ascii=False))
-
-    def test_log_symlink_is_not_followed(self):
-        target = os.path.join(self.place, "other")
-        os.symlink(target, os.path.join(self.place, N.LOG))
-        self.turn()                                  # 読めない記録は、何も書かない側に倒れる
-        self.assertFalse(os.path.exists(target))
-        with open(target, "w", encoding="utf-8") as f:
-            f.write("")
-        with self.assertRaises(OSError):             # 先が在っても、リンクは追わない（main が受けて、何もしない）
-            N.decide({"cwd": self.cwd}, fake(self.rows), T0)
-        self.assertEqual(os.path.getsize(target), 0)
+    def go(self, at=T0, run=None, **d):
+        return N.decide({"cwd": self.cwd, **d}, run or fake(), at)
 
 
 class SendTests(Base):
-    def setUp(self):
-        super().setUp()
-        self.write(".arh-nudge", "send\n")
-        old = (N.SEND_ENABLED, N.quota_ok)
-        self.addCleanup(lambda: (setattr(N, "SEND_ENABLED", old[0]), setattr(N, "quota_ok", old[1])))
+    def test_one_fixed_line_with_only_the_number(self):
+        self.assertEqual(self.go(run=fake([{**K1, "title": "外の字"}])), {"decision": "block", "reason": N.LINE.format(item="ccd-two-phase#1")})
 
-    def go(self, at=T0):
-        return N.decide({"cwd": self.cwd}, fake(self.rows), at)
+    def test_nothing_to_start(self):
+        run = fake([{**K1, "owner": "t"}, {**K1, "compute": True}, {**K1, "id": "承認：マージしてよい"}])
+        self.assertIsNone(self.go(run=run))
+        self.assertNotIn("claude", [c[0] for c in run.calls])          # 候補が無ければ、利用枠を問わない
 
-    def test_off_in_this_version(self):
-        self.assertIs(N.SEND_ENABLED, False)
-        self.assertIsNone(self.go())
-        N.quota_ok = lambda: True
+    def test_not_twice_in_one_turn_and_not_while_waiting(self):
+        self.assertIsNone(self.go(stop_hook_active=True))
+        self.assertIsNone(self.go(background_tasks=[{"status": "running"}]))
+
+    def test_caps(self):
+        rows = [{**K1, "id": f"ccd-two-phase#{n}"} for n in range(1, 8)]
+        got = [self.go(T0 + i * 3600, fake(rows)) for i in range(6)]
+        self.assertEqual(sum(1 for g in got if g), 3)
+        self.assertEqual(len({g["reason"] for g in got if g}), 3)
+        self.assertIsNotNone(self.go(T0 + 86400, fake(rows)))          # 次の日
+
+    def test_gap_and_same_ticket_once_a_day(self):
+        self.assertIsNotNone(self.go())
+        self.assertIsNone(self.go(T0 + 3599, fake([{**K1, "id": "ccd-two-phase#2"}])))
         self.assertIsNone(self.go(T0 + 7200))
 
-    def test_unknown_quota_never_sends(self):
-        N.SEND_ENABLED = True
-        self.assertIsNone(self.go())
+    def test_switch_absent_or_broken_reads_nothing(self):
+        for word in (None, b"", b"on", b"SEND", b"send now", b"\xff\xfe"):
+            p = os.path.join(self.place, ".arh-nudge")
+            os.remove(p) if os.path.exists(p) else None
+            if word is not None:
+                with open(p, "wb") as f:
+                    f.write(word)
+            run = fake()
+            self.assertIsNone(self.go(run=run))
+            self.assertEqual(run.calls, [])
 
-    def test_fixed_line_when_enabled(self):
-        N.SEND_ENABLED, N.quota_ok = True, lambda: True
-        self.assertEqual(self.go(), {"decision": "block", "reason": N.LINE.format(item="ccd-two-phase#1")})
-        self.assertIsNone(self.go(T0 + 60))
+    def test_read_failures(self):
+        def slow(argv, **kw):
+            raise subprocess.TimeoutExpired(argv, kw["timeout"])
+        for run in (fake(code=2), fake({"x": 1}), fake([{"owner": "k"}]), slow):
+            self.assertIsNone(self.go(run=run))
+
+    def test_quota(self):
+        five = {"five_hour": {"utilization": 0.9, "resetsAt": T0 + 3600}}
+        for i, usage in enumerate(("", "x", event(used=95), event(used=75), event(resets=T0 - 1), event(**five))):
+            if os.path.exists(os.path.join(self.place, N.CACHE)):
+                os.remove(os.path.join(self.place, N.CACHE))
+            self.assertIsNone(self.go(run=fake(usage=usage)), i)
+
+    def test_quota_is_asked_once_in_half_an_hour(self):
+        run = fake(usage="")
+        for at in (T0, T0 + 60, T0 + 1799):
+            self.assertIsNone(self.go(at, run))
+        self.assertEqual([c[0] for c in run.calls].count("claude"), 1)
+        self.assertIsNotNone(self.go(T0 + 1800))
+
+    def test_broken_or_linked_record_never_sends(self):
+        self.write(N.LOG, "{broken\n")
+        self.assertIsNone(self.go())
+        os.remove(os.path.join(self.place, N.LOG))
+        target = os.path.join(self.place, "other")
+        self.write("other", "")
+        os.symlink(target, os.path.join(self.place, N.LOG))
+        with self.assertRaises(OSError):                             # main が受けて、何も返さない
+            self.go()
+
+
+class RecordTests(Base):
+    WORD = "record"
+
+    def test_records_and_returns_nothing(self):
+        run = fake()
+        self.assertIsNone(self.go(run=run))
+        with open(os.path.join(self.place, N.LOG), encoding="utf-8") as f:
+            self.assertEqual(json.loads(f.read())["item"], "ccd-two-phase#1")
+        self.assertNotIn("claude", [c[0] for c in run.calls])
+
+
+class FiveAtOnceTests(Base):
+    def test_five_roles_end_together(self):
+        d = os.path.dirname(self.place)
+        tool, bin_ = os.path.join(d, "tool"), os.path.join(d, "bin")
+        shutil.copytree(os.path.join(ROOT, "tools"), os.path.join(tool, "tools"))
+        shutil.copytree(os.path.join(ROOT, "profiles"), os.path.join(tool, "profiles"))
+        os.makedirs(bin_)
+        rows = [{"owner": r, "id": f"ccd-two-phase#{n}", "compute": False} for n, r in enumerate("pktnv", 1)]
+        with open(os.path.join(tool, "tools", "ops", "plan.py"), "w", encoding="utf-8") as f:
+            f.write(f"print({json.dumps(json.dumps(rows))})\n")
+        import time
+        with open(os.path.join(bin_, "claude"), "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\ncat <<'X'\n" + event(resets=time.time() + 3 * 86400) + "\nX\n")
+        os.chmod(os.path.join(bin_, "claude"), 0o755)
+        env = {"PATH": bin_ + ":/usr/bin:/bin", "HOME": d, "ARH_TOOL": tool}
+        hook = os.path.join(tool, "tools", "ops", "hooks", "nudge_check.py")
+        ps = []
+        for r in "pktnv":
+            os.makedirs(os.path.join(self.place, f"session-{r}"), exist_ok=True)
+            p = subprocess.Popen([sys.executable, "-I", hook], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env, text=True)
+            p.stdin.write(json.dumps({"cwd": os.path.join(self.place, f"session-{r}")}))
+            p.stdin.close()
+            ps.append(p)
+        got = []
+        for p in ps:
+            got.append(json.loads(p.stdout.read())["reason"])
+            self.assertEqual((p.wait(timeout=30), p.stderr.read()), (0, ""))
+            p.stdout.close()
+            p.stderr.close()
+        self.assertEqual(got, [N.LINE.format(item=f"ccd-two-phase#{n}") for n in range(1, 6)])
+        with open(os.path.join(self.place, N.LOG), encoding="utf-8") as f:
+            self.assertEqual(sorted(json.loads(x)["role"] for x in f), sorted("pktnv"))
 
 
 if __name__ == "__main__":

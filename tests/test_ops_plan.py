@@ -223,7 +223,7 @@ class BriefTests(Base):
         items = [it(1, "owner:k", title="外の字"), {**it(2, "owner:k"), "author_association": "NONE"},
                  it(3, "owner:k", "needs:v"), it(4, "owner:t", "needs-user")]
         self.state["items"][R] = items
-        self.assertEqual(PL.ready(self.state, PL.plan(self.state, self.team, self.cfg)), [{"owner": "k", "id": R + "#1"}])
+        self.assertEqual(PL.ready(self.state, PL.plan(self.state, self.team, self.cfg)), [{"owner": "k", "id": R + "#1", "compute": False}])
 
 
 class InputTests(Base):
