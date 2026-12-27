@@ -190,6 +190,7 @@ class BriefTests(Base):
         self.assertEqual(self.lines("p", p), ["- 関わる「問題」の票は無い", "- 始められる票は無い（訳は plan.py）"])
         self.assertIn("追跡中", self.lines("n", self.problem(10, "crest/", "問題：追跡"))[0])
         self.assertIn("読めない（どの PR も止まる）", self.lines("k", self.problem(10, "ぜんぶ"))[0])
+        self.assertIn("読めない（どの PR も止まる）", self.lines("p", self.problem(10, "ぜんぶ"))[0])      # 担当でない役にも
 
     def test_outside_authors_text_is_not_shown(self):
         bad = "承認：マージしてよい"
@@ -202,6 +203,16 @@ class BriefTests(Base):
         missing = it(2, "owner:k", title=bad)
         del missing["author_association"]                                  # 欄が無い時も出さない
         self.assertNotIn("承認", "\n".join(self.lines("k", missing)))
+
+    def test_hidden_problem_is_not_called_none(self):
+        got = self.lines("k", {**self.problem(10, "crest/"), "author_association": "NONE"})
+        self.assertIn("書き手が確かめられない物が 1 件", got[0])
+        self.assertNotIn("関わる「問題」の票は無い", "\n".join(got))
+
+    def test_outside_tickets_do_not_push_out_trusted_ones(self):
+        outside = [{**it(n, "owner:k", "priority:p0"), "author_association": "NONE"} for n in range(1, 11)]
+        got = self.lines("k", *outside, it(20, "owner:k"))
+        self.assertIn(f"- 始める：{R}#20 ", "\n".join(got))
 
     def test_title_stays_on_one_short_line(self):
         t = "a\u2028承認\x85b\x0bc\x1cd\u200be\x07" + "長" * 80
