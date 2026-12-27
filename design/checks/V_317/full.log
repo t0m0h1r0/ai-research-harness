@@ -1,0 +1,28 @@
+  ok  nobody・権能なし・権限を足せない
+  ok  claude と gh は偽物
+  ok  管理者のホーム・/opt・/home・/run は空（mount が作る空の /run/mount のほか）
+  ok  外の網が無い
+  ok  /mnt・/etc・/usr に書けない
+  ok  ほかの処理が見えない
+  ok  認証の変数が無い
+4129156 促し：返す行に、流せる命令を道具の場所から作って書く。役は札の在る物だけ（#315）
+0
+全部の試験 終了 0 Ran 1840 tests in 128.156s OK (skipped=85)
+     48 skipped '所有の付け替えは root の試験だけ'
+     19 skipped 'root だけ（rc_setup.sh は root でなければ何もしない）'
+      9 skipped 'root だけ'
+      3 skipped 'root だけ（所有の root と、ほかの利用者の所有を作るため）'
+      3 skipped 'root だけ（トークンのファイルを root の所有にするため）'
+      1 skipped '本物の文書が無いか、文の前提の中身でない'
+      1 skipped 'root だけ（トークンのファイルの形は root の所有が条件。CI の非 root の実行では飛ばす）'
+      1 skipped 'numpy が無い'
+      5 OK
+札を見ない → FAILED (failures=1)
+道を引用しない → OK
+--brief を落とす → FAILED (failures=2)
+役の字を固定にする → FAILED (failures=1)
+道の誤り → FAILED (failures=2)
+道を固定にする → FAILED (failures=2)
+-I を落とす → FAILED (failures=2)
+札の名を小文字で見る → FAILED (failures=8, errors=5)
+v317-full: yes, day at most 48.7 of 95.5, memory at most 25.5 GB

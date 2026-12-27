@@ -1,0 +1,16 @@
+  ok  nobody・権能なし・権限を足せない
+  ok  claude と gh は偽物
+  ok  管理者のホーム・/opt・/home・/run は空（mount が作る空の /run/mount のほか）
+  ok  外の網が無い
+  ok  /mnt・/etc・/usr に書けない
+  ok  ほかの処理が見えない
+  ok  認証の変数が無い
+== 作った：/tmp/x/team（写し 6、HOST.md、役の場所 5）
+設定の欄 ['autoMemoryEnabled', 'hooks', 'modelSettings'] ・許可の字が在る False
+Stop python3 -I <道具>/tools/ops/hooks/nudge_check.py
+p 門の答え '' 0 ・対照（違う版） True
+k 門の答え '' 0 ・対照（違う版） True
+t 門の答え '' 0 ・対照（違う版） True
+n 門の答え '' 0 ・対照（違う版） True
+v 門の答え '' 0 ・対照（違う版） True
+v317-mon: yes, day at most 47.8 of 95.5, memory at most 23.5 GB

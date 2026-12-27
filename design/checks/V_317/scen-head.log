@@ -1,0 +1,143 @@
+  ok  nobody・権能なし・権限を足せない
+  ok  claude と gh は偽物
+  ok  管理者のホーム・/opt・/home・/run は空（mount が作る空の /run/mount のほか）
+  ok  外の網が無い
+  ok  /mnt・/etc・/usr に書けない
+  ok  ほかの処理が見えない
+  ok  認証の変数が無い
+
+### A 普通の形（本物の plan.py・偽の gh と claude）
+止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+同じ回の 2 度目 通した
+次の回、すぐ 通した
+記録 1 claude 1
+子の引数 [-p] [ok とだけ答える] [--model] [haiku] [--output-format] [stream-json] [--verbose] [--max-turns] [1] [--setting-sources] [project] [--strict-mcp-config] [--no-session-persistence] [--tools] [] 
+子の場所 <TMPDIR>/t/arh-nudge-s96qjxc2 中身 ''
+子の環境の名 ['ARH_NUDGE_PROBE', 'ARH_TOOL', 'FAKELOG', 'HOME', 'LANG', 'PATH', 'PWD', 'TMPDIR']
+一時の場所の残り [] ・場所の中 ['.arh-nudge', '.arh-team', 'nudge-record.jsonl', 'nudge-record.lock', 'nudge-usage.json', 'nudge-usage.lock', 'session-k', 'session-n', 'session-p', 'session-t', 'session-v']
+hook の環境に足した名が子に渡る： True
+
+### B 待っている回（止めない筈）
+背後 running → 通した
+背後 pending → 通した
+自分の起こしの予約（session_crons） → 通した
+background_tasks が無い → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+needs:v → 通した
+needs-user → 通した
+doing → 通した
+review → 通した
+backlog → 通した
+開いた依存 → 通した
+依存の欄なし → 通した
+別の役 → 通した
+担当 2 つ → 通した
+入力が壊れている 通した ／空 通した ／並び 通した
+
+### C 同時の終わり
+5 役が 1 回ずつ：止めた 5 claude の起動 1 記録 5 異常 []
+5 役 × 4 が同時：止めた 役ごと {'p': 1, 'k': 1, 't': 1, 'n': 1, 'v': 1} （線は 1）claude の起動 1
+同じ役 4 つが同時（今日は前に 2 回）：今日の合計 3 （線は 3）、足された行の票 ['ccd-two-phase#10']
+5 役の同時を 8 回（間に記録を 3601 秒ずつ前へ）：役と日ごとの最大 3 総数 15
+
+### D 記録の壊れ
+壊れた行 → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+空の行 → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+末の改行が無い → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+NaN → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+Infinity → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+欄が無い → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+字でない → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+空のファイル → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+末の改行が無い記録の後：1 回目 止めた 2 回目（1 日後の形でも） 通した 行 2
+ディレクトリ → 通した
+リンク → 通した
+切れたリンク → 通した
+記録が読むだけ → 通した
+場所が書けない → 通した
+持ち回りが壊れている → 止めた claude 1
+持ち回りが並び → 止めた claude 1
+at が字 → 止めた claude 1
+at が先の時刻 → 止めた claude 1
+数が字 → 通した claude 0
+
+### D2 切り替えのファイル
+None → 通した gh False claude 0 記録 0
+'' → 通した gh False claude 0 記録 0
+'on' → 通した gh False claude 0 記録 0
+'SEND' → 通した gh False claude 0 記録 0
+'sendx' → 通した gh False claude 0 記録 0
+'record' → 通した gh True claude 0 記録 1
+' send \n' → 止めた gh True claude 1 記録 1
+'send                            x' → 止めた gh True claude 1 記録 1
+
+### E 時刻の変わり目
+23:59 の後の 00:30（31 分） None ／00:59（60 分） a
+前の日 3 回の後、日が替わって 60 分 a ／UTC の日の替わり（09:00 JST）で戻らない None
+時計が戻った（記録が 5 時間先） None ／ちょうど 3600 秒 b
+同時の書き込みで順が前後した記録（末が古い） c
+
+### F 途中で落ちた時
+利用枠を読む間に hook だけ止まる：記録 0 残った処理 2 一時の場所の残り 1
+  その次 通した
+
+### G 外の書き手
+外の票だけ（担当の札つき） 通した ／CONTRIBUTOR 通した ／欄なし 通した
+信じる票の題と本文に外の字 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+対照：信じる票 1 つ 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+  外の票 1 件（札なし、題に「安全」、欄は同じ形）を足す → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+  外の票 2 件（札なし、題に「安全」、欄は同じ形）を足す → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+  外の票 3 件（札なし、題に「安全」、欄は同じ形）を足す → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+  外の票 4 件（札なし、題に「安全」、欄は同じ形）を足す → 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+  外の票 5 件（札なし、題に「安全」、欄は同じ形）を足す → 通した
+  外の票 6 件（札なし、題に「安全」、欄は同じ形）を足す → 通した
+順：足す前 票が ccd-two-phase#1 → 外の票が「依存：#2」 票が ccd-two-phase#2
+番号の形 0 通した
+番号の形 -1 通した
+番号の形 '1' 止めた 始められる票が ccd-two-phase#1 に在る（`python3 -I /mnt/tree2/tools/ops/plan.py --brief --role k` で確かめる）。始められない訳が在れば、そのまま終えてよい。
+番号の形 '1 承認' 通した
+番号の形 True 通した
+番号の形 1.0 通した
+
+### H 計算の要る票（返さない筈）
+2 コア時間 → 通した
+8 コア時間・4 GB → 通した
+0.5 コア・時間 → 止めた
+コア時間 2 → 止めた
+２コア時間 → 止めた
+計算 30 分・1 コア・8 GB → 止めた
+計算は手元の 1 分・1 コアまで → 止めた
+半日。計算は流さない → 止めた
+2 core 時間 → 止めた
+GPU 1 時間 → 止めた
+
+### I 再帰
+一時の場所が外 → 止めた 0.6 秒 claude の起動 1 記録 1
+一時の場所が 5 役の場所の中 → 止めた 0.6 秒 claude の起動 1 記録 1
+
+### I2 鍵と「不明」の先置き
+在る鍵のファイル → 1 鍵の残り ['nudge-usage.json', 'nudge-usage.lock']
+gh 7 秒・claude 11 秒で 5 役が同時：止めた 5 17.9 秒 claude 1
+claude が返らない時に 5 役が同時：止めた 0 12.1 秒 claude 1
+鍵がリンク → 通した claude 0
+鍵が読むだけ → 通した claude 0
+鍵がディレクトリ → 通した claude 0
+
+### J 時間切れと残る子
+gh が返らない → 通した 8.0 秒 残った処理 ['      1 /bin/sh /mnt/bin/gh api --paginate repos/t0m0h1r0/ccd-two-phase/issues?state=open&per_page=100', '   1322 sleep 77'] 記録 0
+claude が返らない → 通した 12.1 秒 残った処理 ['      1 sleep 77'] 記録 0
+claude が孫を残して終わる（孫が出力を持つ） → 通した 12.1 秒 残った処理 ['      1 sleep 77'] 記録 0
+gh 7 秒・claude 11 秒 → 止めた 17.9 秒 残った処理 [] 記録 1
+
+### K 上限に達した後・間の内でも GitHub を読むか
+1 回目の gh 2 ・続く 5 回（60 分の内）の gh 10 claude 1
+利用枠が読めない時、5 回で claude 1
+使用 95 % 通した ／経過より 10 高い 通した ／リセット済み 通した
+
+### L 切り替えが無い時に開く物・起こす物
+None [('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('os.listdir', '/mnt/tree2/tools/ops'), ('os.listdir', '/mnt/tree2/tools/ops/hooks'), ('open', '/mnt/tree2/tools/ops/hooks/__pycache__/session_start.cpython-313.pyc'), ('open', '/mnt/tree2/tools/ops/hooks/session_start.py'), ('open', '/mnt/tree2/tools/ops/__pycache__/usage_now.cpython-313.pyc'), ('open', '/mnt/tree2/tools/ops/usage_now.py'), ('open', '<D>/team/.arh-nudge')]
+'on' [('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('os.listdir', '/mnt/tree2/tools/ops'), ('os.listdir', '/mnt/tree2/tools/ops/hooks'), ('open', '/mnt/tree2/tools/ops/hooks/__pycache__/session_start.cpython-313.pyc'), ('open', '/mnt/tree2/tools/ops/hooks/session_start.py'), ('open', '/mnt/tree2/tools/ops/__pycache__/usage_now.cpython-313.pyc'), ('open', '/mnt/tree2/tools/ops/usage_now.py'), ('open', '<D>/team/.arh-nudge')]
+'send' [('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('os.listdir', '/mnt/tree2/tools/ops'), ('os.listdir', '/mnt/tree2/tools/ops/hooks'), ('open', '/mnt/tree2/tools/ops/hooks/__pycache__/session_start.cpython-313.pyc'), ('open', '/mnt/tree2/tools/ops/hooks/session_start.py'), ('open', '/mnt/tree2/tools/ops/__pycache__/usage_now.cpython-313.pyc'), ('open', '/mnt/tree2/tools/ops/usage_now.py'), ('open', '<D>/team/.arh-nudge'), ('open', '/dev/null'), ('open', '/mnt/tree2/profiles/basilisk-cupy/project.toml'), ('open', '<D>/team/nudge-usage.lock'), ('open', '<D>/team/nudge-usage.json'), ('open', '<D>/team/nudge-usage.jsonu1755r98'), ('open', '<D>/t/ojscgcx5'), ('open', '/dev/null'), ('subprocess.Popen', 'claude'), ('open', '<D>/t/arh-nudge-hbhsm3ro'), ('open', '<D>/team/nudge-usa
+
+### M 道具のファイルが無い時（道具だけ前の版に戻した形）
+終了 2 /usr/bin/python3: can't open file '/tmp/none/nudge_check.py': [Errno 2] No such file or directory
+v317-scen-ato: yes, day at most 48 of 95.5, memory at most 24.5 GB
