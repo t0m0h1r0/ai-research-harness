@@ -1,0 +1,8 @@
+#!/bin/sh
+# 偽の gh：開いた票の一覧だけを返す。ほかは失敗。呼ばれた事を残す
+echo "gh $*" >> /tmp/fake-calls.log
+case "$*" in
+  *repos/t0m0h1r0/ccd-two-phase/issues\?state=open*) cat /tmp/issues.json;;
+  *repos/t0m0h1r0/ai-research-harness/issues\?state=open*) echo '[]';;
+  *) exit 1;;
+esac
