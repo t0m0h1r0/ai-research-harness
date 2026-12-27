@@ -1,0 +1,6 @@
+#!/bin/sh
+# 偽の gh：一覧だけを返す
+[ -n "$FAKELOG" ] || { echo FAKE-GH; exit 0; }
+echo "$*" >> "$FAKELOG/gh.log"
+[ -x "$FAKELOG/on-gh" ] && . "$FAKELOG/on-gh"
+case "$*" in *ccd-two-phase*) cat "$FAKELOG/ccd.json";; *ai-research-harness*) cat "$FAKELOG/arh.json";; *) exit 1;; esac

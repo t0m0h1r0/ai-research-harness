@@ -1,0 +1,6 @@
+#!/bin/sh
+# 偽の claude：呼ばれた事・引数・場所・環境の名を書き、決まった 1 行を出す
+[ -n "$FAKELOG" ] || { echo FAKE-CLAUDE; exit 0; }
+n=$(mktemp -d "$FAKELOG/claude.XXXXXX"); pwd > $n/cwd; for a in "$@"; do printf '[%s]\n' "$a"; done > $n/argv; env | cut -d= -f1 | sort > $n/env; ls -A > $n/ls
+[ -x "$FAKELOG/on-claude" ] && . "$FAKELOG/on-claude"
+cat "$FAKELOG/usage" 2>/dev/null

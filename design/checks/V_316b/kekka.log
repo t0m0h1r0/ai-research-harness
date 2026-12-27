@@ -1,0 +1,239 @@
+（始めの 7 つの確かめ。どの流しでも全部 ok）
+  ok  nobody・権能なし・権限を足せない
+  ok  claude と gh は偽物
+  ok  管理者のホーム・/opt・/home・/run は空（mount が作る空の /run/mount のほか）
+  ok  外の網が無い
+  ok  /mnt・/etc・/usr に書けない
+  ok  ほかの処理が見えない
+  ok  認証の変数が無い
+
+######## 32cd6271：ochi.py N1・N3・N8
+### N1 待っている回（返さない筈。gh も読まない筈）
+running → 通した gh False claude 0 記録 0
+pending → 通した gh False claude 0 記録 0
+終わった物と pending → 通した gh False claude 0 記録 0
+起こしの予約 1 回 → 通した gh False claude 0 記録 0
+起こしの予約 定期 → 通した gh False claude 0 記録 0
+（返す筈）completed → 止めた gh True claude 1 記録 1
+（返す筈）両方が空 → 止めた gh True claude 1 記録 1
+（返す筈）両方が null → 止めた gh True claude 1 記録 1
+形が違う（数） → 通した gh False claude 0 記録 0
+形が違う（字） → 通した gh False claude 0 記録 0
+
+### N3 一番長い待ち（設定の上限は 25 秒）
+gh 7.4 秒・利用枠の鍵 20.2 秒まで・記録の鍵が 1.6 秒で空く → 止めた 21.9 秒 終了 0  記録 1
+gh 7.4 秒・利用枠の鍵 20.2 秒まで・記録の鍵が空かない → 通した 22.2 秒 終了 0  記録 0
+
+### N8 記録の鍵の形
+リンク → 通した 0.1 秒 記録 0
+読むだけ → 通した 0.2 秒 記録 0
+ディレクトリ → 通した 0.1 秒 記録 0
+中身の在るファイル → 止めた 0.2 秒 記録 1
+record の形： 通した 記録 ['record'] claude 0 ／場所の中 ['.arh-nudge', '.arh-team', 'nudge-record.jsonl', 'nudge-record.lock'] 権限 0o600
+umask 077 → 止めた
+
+######## 32cd6271：N2・N6（1 回目の流し）
+### N2 同じ役の同時
+同じ役 4 つ × 25 組：（返した数・記録・claude）の種類 [((1, 1, 1), 25)] 異常 0 最も長い組 0.3 秒
+今日は前に 2 回の後、同じ役 4 つ × 15 組：今日の合計 [3] （線は 3）
+1 つの場所で、5 役 × 3 の同時を 6 回（間に 3601 秒）：役と日ごとの最大 3 総数 15 同じ日の同じ票の重なり 0
+5 役 × 1 の同時：（5 役とも 1 回だけ・記録・claude・異常） [(True, 5, 1, 0)] 最も長い組 0.3 秒
+5 役 × 4 の同時：（5 役とも 1 回だけ・記録・claude・異常） [(True, 5, 1, 0)] 最も長い組 0.3 秒
+5 役 × 8 の同時：（5 役とも 1 回だけ・記録・claude・異常） [(True, 5, 1, 0)] 最も長い組 0.4 秒
+コア 1 つに絞った 5 役 × 2：（返した数・記録・claude） [(5, 5, 1)] 最も長い組 3.1 秒
+
+### N6 でたらめな時に落とす
+60 組（hook 6 つずつ、落とした数 101）：k が 2 回以上 0・鍵が残った 0・次の日も黙る 0・落とした後の 1 回の最長 0.3 秒 k の記録の数の種類 [0, 1]
+
+######## 32cd6271：N4・N5・N7（台本を直した後の流し）
+
+### N4 記録の鍵を持ったまま止まる・落ちる（本物の hook。gh の間に記録を名前つきパイプに替え、鍵の中の読みで止める）
+SIGKILL：持たれている間 ほかの役 通した 2.2 秒・同じ役 通した 2.1 秒 ／落とした後 終了 -9・鍵は空き True・次の同じ役 止めた 0.1 秒・次のほかの役 止めた 0.1 秒 記録 2
+SIGTERM：持たれている間 ほかの役 通した 2.1 秒・同じ役 通した 2.1 秒 ／落とした後 終了 -15・鍵は空き True・次の同じ役 止めた 0.1 秒・次のほかの役 止めた 0.1 秒 記録 2
+SIGINT：持たれている間 ほかの役 通した 2.1 秒・同じ役 通した 2.1 秒 ／落とした後 終了 -2・鍵は空き True・次の同じ役 止めた 0.2 秒・次のほかの役 止めた 0.1 秒 記録 2
+SIGHUP：持たれている間 ほかの役 通した 2.1 秒・同じ役 通した 2.1 秒 ／落とした後 終了 -1・鍵は空き True・次の同じ役 止めた 0.1 秒・次のほかの役 止めた 0.1 秒 記録 2
+SIGSTOP で凍った持ち主：5 役の同時 返した 0 2.1 秒 ／その後に落とすと 返した 5 0.1 秒
+時間切れ（timeout 5 秒）で止められる：鍵を持っていた True 終了 124 出力 '' → 次 止めた 1.1 秒 記録 1
+
+### N5 鍵の中の決まった行で落とす（継ぎ：関数 1 つを替えて SIGKILL）
+記録を足す直前：終了 -9 出力 '' 鍵は空き (True, True) 記録 0 → すぐ 止めた 0.1 秒・30 分後 通した 0.1 秒・60 分後 止めた・次の日 止めた ／場所の残り []
+記録の行の途中（20 字まで書いた所）：終了 -9 出力 '' 鍵は空き (True, True) 記録 0 → すぐ 止めた 0.1 秒・30 分後 通した 0.1 秒・60 分後 止めた・次の日 止めた ／場所の残り []
+記録を足した後、返す直前：終了 -9 出力 '' 鍵は空き (True, True) 記録 1 → すぐ 通した 0.1 秒・30 分後 通した 0.1 秒・60 分後 止めた・次の日 止めた ／場所の残り []
+「不明」を書く前（利用枠の鍵）：終了 -9 出力 '' 鍵は空き (True, True) 記録 0 → すぐ 止めた 0.1 秒・30 分後 通した 0.1 秒・60 分後 止めた・次の日 止めた ／場所の残り []
+「不明」の一時のファイルの途中：終了 -9 出力 '' 鍵は空き (True, True) 記録 0 → すぐ 止めた 0.1 秒・30 分後 通した 0.1 秒・60 分後 止めた・次の日 止めた ／場所の残り ['nudge-usage.json5z']
+問いの答えを書く直前：終了 -9 出力 '' 鍵は空き (True, True) 記録 0 → すぐ 通した 0.1 秒・30 分後 止めた 0.1 秒・60 分後 通した・次の日 止めた ／場所の残り []
+
+### N7 記録の壊れた行
+壊れた行だけ → 止めた 0.1 秒
+空の行 → 止めた 0.1 秒
+NaN → 止めた 0.1 秒
+Infinity → 止めた 0.1 秒
+1e400 → 止めた 0.1 秒
+欄が無い → 止めた 0.1 秒
+字でない → 止めた 0.1 秒
+深い入れ子 → 止めた 0.1 秒
+桁の多い数 → 止めた 0.1 秒
+負の時刻 → 止めた 0.1 秒
+ミリ秒の時刻 → 止めた 0.1 秒
+BOM つき → 止めた 0.1 秒
+壊れた行の前に 10 分前の行 → 通した 0.1 秒
+壊れた行の後に 10 分前の行 → 通した 0.1 秒
+10 分前の行、末の改行なし → 通した 0.1 秒
+CRLF の 10 分前の行 → 通した 0.1 秒
+先の時刻の 1 行（1 時間先） → 通した 0.1 秒
+先の時刻の 1 行（9e9） → 通した 0.1 秒
+今日 3 回（最後が 70 分前） → 通した 0.1 秒
+今日 3 回のうち 1 行が壊れた → 止めた 0.1 秒
+UTF-8 でない行と 10 分前の行 → 通した
+途中で切れた末の後：1 回目 止めた すぐ次 通した 行 3 切れた行は '{cut'
+10 万行の記録（ふつうの 10 年分より多い） → 止めた 0.6 秒
+書き切れない（大きさの上限で本物の短い書き込み） → 終了 0 出力 '' 足された字 10
+書き切れない（大きさの上限で本物の短い書き込み） → 終了 0 出力 '' 足された字 10
+  その次（上限なし） → 止めた 読める k の行 1
+
+######## 台本を直す前に、作りの誤りで外れた 3 行（N4 は票が 7 件、N5 は先に落ちた、N7 は同じ番号の票）
+SIGSTOP で凍った持ち主：5 役の同時 返した 0 2.1 秒 ／その後に落とすと 返した 3 0.1 秒
+記録の行の途中（20 字まで書いた所）：終了 -9 出力 '' 鍵は空き (True, True) 記録 0 → すぐ 通した 0.1 秒・30 分後 止めた 0.1 秒・60 分後 通した・次の日 止めた ／場所の残り []
+今日 3 回のうち 1 行が壊れた → 通した 0.1 秒
+
+######## 3f432d95：N1・N2
+
+### N1 待っている回（返さない筈。gh も読まない筈）
+running → 通した gh False claude 0 記録 0
+pending → 止めた gh True claude 1 記録 1
+終わった物と pending → 止めた gh True claude 1 記録 1
+起こしの予約 1 回 → 止めた gh True claude 1 記録 1
+起こしの予約 定期 → 止めた gh True claude 1 記録 1
+（返す筈）completed → 止めた gh True claude 1 記録 1
+（返す筈）両方が空 → 止めた gh True claude 1 記録 1
+（返す筈）両方が null → 止めた gh True claude 1 記録 1
+形が違う（数） → 通した gh False claude 0 記録 0
+形が違う（字） → 止めた gh True claude 1 記録 1
+
+### N2 同じ役の同時
+同じ役 4 つ × 25 組：（返した数・記録・claude）の種類 [((4, 4, 1), 25)] 異常 0 最も長い組 0.3 秒
+今日は前に 2 回の後、同じ役 4 つ × 15 組：今日の合計 [6] （線は 3）
+1 つの場所で、5 役 × 3 の同時を 6 回（間に 3601 秒）：役と日ごとの最大 3 総数 15 同じ日の同じ票の重なり 10
+5 役 × 1 の同時：（5 役とも 1 回だけ・記録・claude・異常） [(True, 5, 1, 0)] 最も長い組 0.2 秒
+5 役 × 4 の同時：（5 役とも 1 回だけ・記録・claude・異常） [(False, 17, 1, 0), (False, 18, 1, 0), (False, 20, 1, 0)] 最も長い組 0.3 秒
+5 役 × 8 の同時：（5 役とも 1 回だけ・記録・claude・異常） [(False, 39, 1, 0), (False, 40, 1, 0)] 最も長い組 0.5 秒
+コア 1 つに絞った 5 役 × 2：（返した数・記録・claude） [(10, 10, 1)] 最も長い組 3.2 秒
+
+######## 前の節 A〜M：3f432d95 の記録（<）と 32cd6271（>）の違い
+8c8
+< 子の場所 <TMPDIR>/t/arh-nudge-eq353w1f 中身 ''
+---
+> 子の場所 <TMPDIR>/t/arh-nudge-giqsh68m 中身 ''
+10c10
+< 一時の場所の残り [] ・場所の中 ['.arh-nudge', '.arh-team', 'nudge-record.jsonl', 'nudge-usage.json', 'nudge-usage.lock', 'session-k', 'session-n', 'session-p', 'session-t', 'session-v']
+---
+> 一時の場所の残り [] ・場所の中 ['.arh-nudge', '.arh-team', 'nudge-record.jsonl', 'nudge-record.lock', 'nudge-usage.json', 'nudge-usage.lock', 'session-k', 'session-n', 'session-p', 'session-t', 'session-v']
+15,16c15,16
+< 背後 pending → 止めた 始められる票が ccd-two-phase#1 に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。
+< 自分の起こしの予約（session_crons） → 止めた 始められる票が ccd-two-phase#1 に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。
+---
+> 背後 pending → 通した
+> 自分の起こしの予約（session_crons） → 通した
+31,32c31,32
+< 5 役 × 4 が同時：止めた 役ごと {'p': 4, 'k': 4, 't': 4, 'n': 4, 'v': 4} （線は 1）claude の起動 1
+< 同じ役 4 つが同時（今日は前に 2 回）：今日の合計 6 （線は 3）、足された行の票 ['ccd-two-phase#10', 'ccd-two-phase#10', 'ccd-two-phase#10', 'ccd-two-phase#10']
+---
+> 5 役 × 4 が同時：止めた 役ごと {'p': 1, 'k': 1, 't': 1, 'n': 1, 'v': 1} （線は 1）claude の起動 1
+> 同じ役 4 つが同時（今日は前に 2 回）：今日の合計 3 （線は 3）、足された行の票 ['ccd-two-phase#10']
+36,37c36,37
+< 壊れた行 → 通した
+< 空の行 → 通した
+---
+> 壊れた行 → 止めた 始められる票が ccd-two-phase#1 に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。
+> 空の行 → 止めた 始められる票が ccd-two-phase#1 に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。
+39,42c39,42
+< NaN → 通した
+< Infinity → 通した
+< 欄が無い → 通した
+< 字でない → 通した
+---
+> NaN → 止めた 始められる票が ccd-two-phase#1 に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。
+> Infinity → 止めた 始められる票が ccd-two-phase#1 に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。
+> 欄が無い → 止めた 始められる票が ccd-two-phase#1 に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。
+> 字でない → 止めた 始められる票が ccd-two-phase#1 に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。
+44c44
+< 末の改行が無い記録の後：1 回目 止めた 2 回目（1 日後の形でも） 通した 行 1
+---
+> 末の改行が無い記録の後：1 回目 止めた 2 回目（1 日後の形でも） 通した 行 2
+113c113
+< claude が返らない時に 5 役が同時：止めた 0 12.2 秒 claude 1
+---
+> claude が返らない時に 5 役が同時：止めた 0 12.3 秒 claude 1
+119c119
+< gh が返らない → 通した 8.0 秒 残った処理 ['      1 /bin/sh /mnt/bin/gh api --paginate repos/t0m0h1r0/ccd-two-phase/issues?state=open&per_page=100', '   4651 sleep 77'] 記録 0
+---
+> gh が返らない → 通した 8.1 秒 残った処理 ['      1 /bin/sh /mnt/bin/gh api --paginate repos/t0m0h1r0/ccd-two-phase/issues?state=open&per_page=100', '   1322 sleep 77'] 記録 0
+132c132
+< 'send' [('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('os.listdir', '/mnt/tree2/tools/ops'), ('os.listdir', '/mnt/tree2/tools/ops/hooks'),
+---
+> 'send' [('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('open', '/mnt/tree2/tools/ops/hooks/nudge_check.py'), ('os.listdir', '/mnt/tree2/tools/ops'), ('os.listdir', '/mnt/tree2/tools/ops/hooks'),
+136d135
+< 
+
+######## team.py
+### 1 前の版で作る
+== 作った：/tmp/x/team（写し 6、HOST.md、役の場所 5）
+  終了 0
+### 2 道具だけ新しい：照らしと門
+違う	.claude/settings.json
+在る	HOST.md
+== 違う：.claude/settings.json
+  終了 1
+門の答えは前と同じ
+  -- 
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "止めた（体制の照らし）：
+  -- "model":"claude-opus-5-6",
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "止めた（体制の照らし）：
+  -- "model":"claude-opus-9-9",
+### 3 切り替えと記録が在る場所で fix（写しの中身を見る）
+== 前の物を残した：/tmp/x/team/.claude/settings.json.before-1
+== 版に戻した：/tmp/x/team/.claude/settings.json
+在る	HOST.md
+  終了 0
+== 版と同じ
+  終了 0
+{'SessionStart': [('python3 -I /mnt/tree2/tools/ops/hooks/session_start.py', 10, None)], 'Stop': [('python3 -I /mnt/tree2/tools/ops/hooks/nudge_check.py', 25, None)], 'PreToolUse': [('python3 -I /mnt/tree2/tools/ops/hooks/team_gate.py /tmp/x/team', 10, 'block')]}
+.arh-nudge
+.arh-team
+.claude
+CLAUDE.md
+HOST.md
+nudge-record.jsonl
+nudge-record.lock
+nudge-usage.json
+nudge-usage.lock
+session-k
+session-n
+session-p
+session-t
+session-v
+agents
+settings.json
+settings.json.before-1
+fix の後も門は同じ
+### 4 前の版に戻す（道具が先）
+違う	.claude/settings.json
+在る	HOST.md
+== 違う：.claude/settings.json
+  終了 1
+== 前の物を残した：/tmp/x/team/.claude/settings.json.before-2
+== 版に戻した：/tmp/x/team/.claude/settings.json
+在る	HOST.md
+  終了 0
+0
+### 5 取り除きと作り直し
+== 退けた：/tmp/x/team.off-1（消していない）
+  終了 0
+.arh-nudge .arh-team .claude CLAUDE.md HOST.md nudge-record.jsonl nudge-record.lock nudge-usage.json nudge-usage.lock session-k session-n session-p session-t session-v 
+== 作った：/tmp/x/team（写し 6、HOST.md、役の場所 5）
+  終了 0
+.arh-team .claude CLAUDE.md HOST.md session-k session-n session-p session-t session-v 
+== 版と同じ
+  終了 0
+### 6 登録の命令をそのまま流す（切り替えなし）
+  終了 0 出力なし
