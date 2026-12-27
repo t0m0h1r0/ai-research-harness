@@ -37,7 +37,8 @@ ID = re.compile(r"(?:ccd-two-phase|ai-research-harness)#[1-9][0-9]*")
 ROLE = re.compile(r"[a-z]")
 JST = _dt.timezone(_dt.timedelta(hours=9))
 # 利用枠を読む問いは、場所の設定・hook・道具を読ませない
-PROBE = [*usage_now.CMD[:-1], "--setting-sources", "project", "--strict-mcp-config", "--tools", "", usage_now.CMD[-1]]
+# 問いの文は `-p` の直後に置く（`--tools` の後ろに置くと、道具の名と読まれて流れない）
+PROBE = [*usage_now.CMD[:2], usage_now.CMD[-1], *usage_now.CMD[2:-1], "--setting-sources", "project", "--strict-mcp-config", "--tools", ""]
 
 
 def mode(place: str) -> str:

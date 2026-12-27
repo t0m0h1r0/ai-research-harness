@@ -102,6 +102,10 @@ class SendTests(Base):
                 os.remove(os.path.join(self.place, N.CACHE))
             self.assertIsNone(self.go(run=fake(usage=usage)), i)
 
+    def test_prompt_is_not_eaten_by_tools(self):
+        self.assertEqual(N.PROBE[:3], ["claude", "-p", "ok とだけ答える"])
+        self.assertEqual(N.PROBE[-2:], ["--tools", ""])
+
     def test_quota_is_asked_once_in_half_an_hour(self):
         run = fake(usage="")
         for at in (T0, T0 + 60, T0 + 1799):
