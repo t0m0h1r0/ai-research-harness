@@ -16,14 +16,14 @@
 ## 用意の文がする事（上から順。どれかが止まれば、後ろは流れない）
 1. ここが研究のホストで、5 役の場所が在るかを確かめる。
 2. 共有の道具の写しと版の印を v0.8.1 に替える（`arh_env.py update`。通らなければ自分で前に戻す）。
-3. 始めの hook の古い控え（v0.6.3 の頃の `session_start.py.before-team`。中身が一致する時だけ）を `.before-team.v063` に名を変える。消さない。これが残ると 4 が止まる。その名が既に在れば、何も替えずにここで止まる。
+3. 始めの hook の古い控え（v0.6.3 の頃の `session_start.py.before-team`。中身が一致する時だけ）を `.before-team.v063` に名を変える。消さない。これが残ると 4 が止まる。その名が既に在れば、この段は何も替えずに止まる（道具は v0.8.1 に替わった後なので、P 統括に伝える）。
 4. 始めの hook の写しを v0.8.1 に替える（今の物は `.before-team` に残る）。
 5. 5 役の場所の設定を v0.8.1 に合わせる（`team.py fix`。替わる前の物は `.before-番号` に残る。替わるのは `.claude/settings.json` の「再開の後の表示」の登録）。
 
 ## 用意の文
 ```
 A=/opt/arh-tool; N="$HOME/team"; W="$HOME/work"; T="$A/tools/ops/team.py"; H=/opt/arh-hooks/session_start.py
-if [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -f "$N/.arh-team" ] && [ ! -e /etc/arh-test-host ] && [ ! -e /etc/pve ] && ps -eo args | grep -qE '^([^ ]*/)?(claude|[0-9][0-9.]*) (rc|remote-control)( |$)' && [ "$(git -C "$A" remote get-url origin 2>/dev/null)" = https://github.com/t0m0h1r0/ai-research-harness.git ] && python3 -I "$A/tools/ops/arh_env.py" --work "$W" update --tag v0.8.1 && { [ "$(sha256sum "$H.before-team" 2>/dev/null | cut -c1-64)" != ad12310d1e1da99a4d8b00db7adc2da15966da9821f326ca34800f27fc53f99e ] || { [ ! -e "$H.before-team.v063" ] && mv "$H.before-team" "$H.before-team.v063"; }; } && python3 -I "$T" hook && python3 -I "$T" fix "$N" && python3 -I "$T" check "$N"; then echo "== 用意できた：上の行を P 統括に"; else echo "=== 止めた：上の行を P 統括に（止まった所より後ろは流れていない）"; fi
+if [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -f "$N/.arh-team" ] && [ ! -e /etc/arh-test-host ] && [ ! -e /etc/pve ] && ps -eo args | grep -qE '^([^ ]*/)?(claude|[0-9][0-9.]*) (rc|remote-control)( |$)' && [ "$(git -C "$A" remote get-url origin 2>/dev/null)" = https://github.com/t0m0h1r0/ai-research-harness.git ] && python3 -I "$A/tools/ops/arh_env.py" --work "$W" update --tag v0.8.1 && { [ "$(sha256sum "$H.before-team" 2>/dev/null | cut -c1-64)" != ad12310d1e1da99a4d8b00db7adc2da15966da9821f326ca34800f27fc53f99e ] || { [ ! -e "$H.before-team.v063" ] && mv "$H.before-team" "$H.before-team.v063"; } || { echo "=== 古い控えを退けられない（$H.before-team.v063 が既に在るなど）"; false; }; } && python3 -I "$T" hook && python3 -I "$T" fix "$N" && python3 -I "$T" check "$N"; then echo "== 用意できた：上の行を P 統括に"; else echo "=== 止めた：上の行を P 統括に（止まった所より後ろは流れていない）"; fi
 ```
 止まった時は、直す前に P 統括に伝える。直した後に同じ文をもう 1 度貼ってよい（済んだ段は何もせずに通る）。
 
@@ -51,9 +51,9 @@ if [ -f /opt/arh-tool-local/leak-local.toml ] && [ -f "$W/.arh-env" ] && [ -f "$
 A=/opt/arh-tool; H=/opt/arh-hooks/session_start.py; S="$HOME/team/.claude/settings.json"; V=a20a042bd9b9cd66d947731abcd7021def409bca
 HS=16c85c919f57991d955f4e6721b05585de36a144215e660157c86e3b08711237; SS=b71cd375cfe28e7f5c59b569c6ff86572c57d214115a141d41fab6999beecd6f
 sum(){ sha256sum "$1" 2>/dev/null | cut -c1-64; }
-{ [ "$(sum "$H")" = $HS ] || { [ "$(sum "$H.before-team")" = $HS ] && cp -p "$H.before-team" "$H.tmp" && mv "$H.tmp" "$H"; }; } && { [ "$(sum "$S")" = $SS ] || { B=$(for f in "$S".before-*; do [ "$(sum "$f")" = $SS ] && printf '%s\n' "$f"; done | head -1); [ -n "$B" ] && cp -p "$B" "$S.tmp" && mv "$S.tmp" "$S"; }; } && git -C "$A" checkout -q "$V" && printf '%s\n' "$V" > /opt/arh-tool-local/pin && (cd "$A" && sh arh/hooks/pre-push origin none </dev/null) && echo "== v0.8.0 に戻した" || echo "=== 戻せていない：上の行を P 統括に"
+{ [ "$(sum "$H")" = $HS ] || { [ "$(sum "$H.before-team")" = $HS ] && mv "$H.before-team" "$H"; }; } && { [ "$(sum "$S")" = $SS ] || { B=$(for f in "$S".before-*; do [ "$(sum "$f")" = $SS ] && printf '%s\n' "$f"; done | head -1); [ -n "$B" ] && cp -p "$B" "$S.tmp" && mv "$S.tmp" "$S"; }; } && git -C "$A" checkout -q "$V" && printf '%s\n' "$V" > /opt/arh-tool-local/pin && (cd "$A" && sh arh/hooks/pre-push origin none </dev/null) && echo "== v0.8.0 に戻した" || echo "=== 戻せていない：上の行を P 統括に"
 ```
-hook と場所の設定は、v0.8.0 の時の中身と一致する物だけを戻す。一致する控えが無ければ、そこで止まる（道具は v0.8.1 のまま）。
+hook と場所の設定は、v0.8.0 の時の中身と一致する物だけを戻す。hook の控えは元の名に戻すので、その後に用意の文をもう 1 度貼れる。順は hook → 設定 → 道具で、一致する控えが無い所で止まる（後ろは v0.8.1 のまま）。
 `python3 -I "$A/tools/ops/team.py" off` は使わない（動いている 5 役の場所ごと退ける）。
 
 ## 版に残る限り（リリースの文にも書く）
