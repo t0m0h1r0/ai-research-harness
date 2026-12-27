@@ -1,0 +1,555 @@
+== 隔離：10 項目とも通った
+claude rc
+
+### 1 控えが今の形（v0.6.3）：貼る→貼る→戻す→戻す→貼る
+  新しい版は手元に無い（取得が要る）
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-1
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  -- 設定の差
+     11a12,23
+     >     "SessionStart": [
+     >       {
+     >         "matcher": "resume",
+     >         "hooks": [
+     >           {
+     >             "type": "command",
+     >             "command": "python3 -I /opt/arh-tool/tools/ops/hooks/session_start.py",
+     >             "timeout": 10
+     >           }
+     >         ]
+     >       }
+     >     ],
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 既に写しも pin も c3299e9（何も替えていない）
+     == 始めの hook は、既にこの版（何も替えていない）
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-2
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 settings.json.before-2 
+
+### 2 控えが無い
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-1
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063  | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json settings.json.before-1 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063  | 設定 b71cd375cfe2 | 置き場 session_start.py | .claude agents settings.json settings.json.before-1 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-2
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063  | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json settings.json.before-1 settings.json.before-2 
+
+### 3 古い控えと .v063 が両方在る
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     === 古い控えを退けられない（/opt/arh-hooks/session_start.py.before-team.v063 が既に在るなど）
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+  （.v063 を除いた）
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-1
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+
+### 3b .v063 だけ在る
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-1
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-2
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 settings.json.before-2 
+
+### 4 控えが知らない中身
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     === TEAM STOP：/opt/arh-hooks/session_start.py.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え edff58f2a441 v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え edff58f2a441 v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     === TEAM STOP：/opt/arh-hooks/session_start.py.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え edff58f2a441 v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+
+### 4b 控えが空
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     === TEAM STOP：/opt/arh-hooks/session_start.py.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え e3b0c44298fc v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え e3b0c44298fc v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+
+### 4c 控えがディレクトリ
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     === TEAM STOP：/opt/arh-hooks/session_start.py.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え  v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+
+### 4d 控えが切れたリンク
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     === TEAM STOP：/opt/arh-hooks/session_start.py.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え  v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+
+### 5 hook の段の途中（控えだけ v0.8.0、本体はまだ v0.8.0）で落ちた形
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     === TEAM STOP：/opt/arh-hooks/session_start.py.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+  もう 1 度
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 既に写しも pin も c3299e9（何も替えていない）
+     === TEAM STOP：/opt/arh-hooks/session_start.py.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     === TEAM STOP：/opt/arh-hooks/session_start.py.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+
+### 5b hook の段の書きかけ（.arh-new）が残る
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     === TEAM STOP：FileExistsError：[Errno 17] File exists: '/opt/arh-hooks/session_start.py.arh-new' ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.arh-new session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+  もう 1 度
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 既に写しも pin も c3299e9（何も替えていない）
+     === TEAM STOP：/opt/arh-hooks/session_start.py.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.arh-new session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.arh-new session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     === TEAM STOP：/opt/arh-hooks/session_start.py.before-team が既に在り、今の写しがこの版でもない（人が見る。何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.arh-new session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+
+### 6 設定の段の途中（名を替えた後、書く前）で落ちた形
+  （設定を無くした。.before-1 は在る）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定  | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json.before-1 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-2
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 settings.json.before-2 
+
+### 6b 設定の書きかけ（settings.json.arh-new）が残る
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-1
+     === TEAM STOP：FileExistsError：[Errno 17] File exists: '@H@/team/.claude/settings.json.arh-new' ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定  | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json.arh-new settings.json.before-1 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.arh-new settings.json.before-1 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-2
+     === TEAM STOP：FileExistsError：[Errno 17] File exists: '@H@/team/.claude/settings.json.arh-new' ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定  | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json.arh-new settings.json.before-1 settings.json.before-2 
+
+### 7 場所に settings.local.json（余り）が在る
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-1
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 手を付けていない（人が見る）：.claude/settings.local.json（余り（版に無い））
+     余り（版に無い）	.claude/settings.local.json
+     == 違う：.claude/settings.local.json
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 settings.local.json 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 settings.local.json 
+
+### 7b 場所の設定が、始めから v0.8.0 の物と違う
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-1
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  >> 戻す文
+     === 戻せていない：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+
+### 8 承認の記録が無い
+  >> 用意の文
+     === RELEASE STOP：#1 に v0.8.1 の承認の記録（1 行目が固定の形の、マージの役のコメント）が無い ===（何も替えていない）
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+
+### 8b GitHub の読みが落ちている
+  >> 用意の文
+     === RELEASE STOP：読めない（HTTP 503） ===（何も替えていない）
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+
+### 9 門の本体が通らない（一覧が壊れている）
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     === 止めた：替えた後の確かめが通らないので、替える前（写し a20a042・pin a20a042）に戻した。上の行を B に ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+  >> 戻す文
+     {"mode": "pre-push", "error": "ローカルの設定を読めない"}
+     === 戻せていない：上の行を P 統括に
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+
+### 10 checkout の後、pin の前で落ちた形
+  [状態] 道具 c3299e93 pin a20a042b 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     === 止めた：門の無い・使われないクローンが在るか、pin がそろわない（restore.py --check-gates の終了 1）。何も替えていない ===
+        | --- | --- | --- |
+        | 共通 | basilisk-cupy | ひな形と同じ |
+        | A | session-a/basilisk-cupy | ひな形と同じ |
+        == pin と道具の版：一致しない・読めない（ひな形：読めた）
+        == 門の無い・使われないクローン：0（入れるのは各クローンの持ち主）
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 c3299e93 pin a20a042b 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     == 替える前：写し a20a042・pin a20a042
+     == 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+     == 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+     == 前の物を残した：@H@/team/.claude/settings.json.before-2
+     == 版に戻した：@H@/team/.claude/settings.json
+     == 版と同じ
+     == 版と同じ
+     == 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 settings.json.before-2 
+
+### 11 写しに手の変更
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     === 止めた：写しに手の変更が在る（何も替えていない） ===
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 a20a042b pin a20a042b 変更 1 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+  >> 戻す文
+     {"mode": "pre-push", "error": "道具に変更がある（固定の版のままでない）"}
+     === 戻せていない：上の行を P 統括に
+  [状態] 道具 a20a042b pin a20a042b 変更 1 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+
+### 12 門の無いクローンが在る
+  >> 用意の文
+     == 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+     === 止めた：門の無い・使われないクローンが在るか、pin がそろわない（restore.py --check-gates の終了 1）。何も替えていない ===
+        | --- | --- | --- |
+        | 共通 | basilisk-cupy | ひな形と同じ |
+        | A | session-a/basilisk-cupy | 無い |
+        == pin と道具の版：一致（ひな形：読めた）
+        == 門の無い・使われないクローン：1（入れるのは各クローンの持ち主）
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+
+### 13 ここが研究のホストでない形（.arh-env が無い）
+  >> 用意の文
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+  -- その場所で戻す文（v0.8.1 が入った所）
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+
+### 13b claude rc の処理が無い
+  >> 用意の文
+     === 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063  | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team | .claude agents settings.json 
+
+### 14 戻す文：v0.8.0 の控えが壊れている（道具と hook は v0.8.1）
+  >> 戻す文
+     === 戻せていない：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え edff58f2a441 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+
+### 15 戻す文：別の控え .before-2 が後から在る・余計な中身の .before-1
+  >> 戻す文
+     {
+       "mode": "pre-push",
+       "local_forbidden": "ローカルの禁止の値 1 件",
+       "findings": []
+     }
+     == v0.8.0 に戻した
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 settings.json.before-3 
+
+### 16 端末の形（bash -i に貼る）と HOME が空
+== 流す版：v0.8.1（c3299e9）、承認：#1 のコメント 8114511610
+== 読む物：クローンの pre-push の門・検査：2
+== 読む物：各役割が手で流す道具（漏えいの検査・待ちの記録・Meter）：全ての役割
+== 替える前：写し a20a042・pin a20a042
+== 替えた：写しも pin も c3299e9。push の前の門（写しの版＝pin・写しに変更なし・漏えいの検査が動く）を、門の本体で流して通った
+== 始めの hook を替えた：/opt/arh-hooks/session_start.py（前の物は .before-team）
+== 前の物を残した：@H@/team/.claude/settings.json.before-1
+== 版に戻した：@H@/team/.claude/settings.json
+== 版と同じ
+== 版と同じ
+== 用意できた：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+=== 止めた：上の行を P 統括に（止まった所より後ろは流れていない）
+  [状態] 道具 a20a042b pin a20a042b 変更 0 | hook 16c85c919f57 | 控え  v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+
+### 17 mv が mv -i の別名の端末
+bash-5.2$ <"=== 戻せていない：上の行を P 統括に"
+mv: overwrite '/opt/arh-hooks/session_start.py'? === 戻せていない：上の行を P 統括に
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+
+### 18 混ざった間の門（team_gate）：道具 v0.8.1・hook と設定は v0.8.0、とその逆
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "止めた（体制の照らし）：【K 整備】の主のモデルが claude-opus-5-6、固定は claude-sonnet-5-6。仕事を続けず、この事だけをユーザーに 1 行で知らせる（モデルと深さを選び直すのは人）。"}}
+  門の出力の終了 0（出力が無ければ許す）
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "止めた（体制の照らし）：【K 整備】の主のモデルが claude-opus-5-6、固定は claude-sonnet-5-6。仕事を続けず、この事だけをユーザーに 1 行で知らせる（モデルと深さを選び直すのは人）。"}}
+  門の出力の終了 0（出力が無ければ許す）
+  （わざと CLAUDE.md を外す）
+{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "止めた（体制の照らし）：親の場所の CLAUDE.md が、体制の正本の版と違う（どちらかが無い時も）。仕事を続けず、この事だけをユーザーに 1 行で知らせる。直すのは人：python3 -I /opt/arh-tool/tools/ops/team.py fix @H@/team"}}
+  門の出力の終了 0（出力が無ければ許す）
+
+== 偽の送り先に来た問い合わせの種類
+     38 api.github.com /repos/t0m0h1r0/ai-research-harness/issues/1/comments?per_page=100&since=2026-12-25T07:08:19Z
+     39 api.github.com /repos/t0m0h1r0/ai-research-harness/releases/tags/v0.8.1
+      1 api.github.com /x
+     60 github.com /t0m0h1r0/ai-research-harness.git/HEAD
+     60 github.com /t0m0h1r0/ai-research-harness.git/info/refs?service=git-upload-pack
+    132 github.com /t0m0h1r0/ai-research-harness.git/objects/…
+== 隔離：10 項目とも通った
+
+### 18 混ざった間の門：固定のモデル（許す）と違うモデル（拒む）
+  道具も設定も v0.8.0 / claude-sonnet-5-6：許す
+  道具も設定も v0.8.0 / claude-opus-5-5：deny
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 16c85c919f57 | 控え ad12310d1e1d v063 ad12310d1e1d | 設定 b71cd375cfe2 | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json 
+  道具 v0.8.1・hook と設定 v0.8.0（3 の段で止まった形） / claude-sonnet-5-6：許す
+  道具 v0.8.1・hook と設定 v0.8.0（3 の段で止まった形） / claude-opus-5-5：deny
+  [状態] 道具 c3299e93 pin c3299e93 変更 0 | hook 4de839ed1eb8 | 控え 16c85c919f57 v063 ad12310d1e1d | 設定 69f347c53c4a | 置き場 session_start.py session_start.py.before-team session_start.py.before-team.v063 | .claude agents settings.json settings.json.before-1 
+  全部 v0.8.1 / claude-sonnet-5-6：許す
+  全部 v0.8.1 / claude-opus-5-5：deny
