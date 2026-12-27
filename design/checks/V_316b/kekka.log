@@ -237,3 +237,43 @@ fix の後も門は同じ
   終了 0
 ### 6 登録の命令をそのまま流す（切り替えなし）
   終了 0 出力なし
+
+######## 全部の試験と、守りを外した形
+32cd627 促し：待ちの回は返さず、上限は鍵の中で数え、壊れた行は飛ばす。場所の設定の Stop の登録を試験する（#315）
+0
+全部の試験 終了 0 Ran 1838 tests in 131.110s OK (skipped=85)
+     48 skipped '所有の付け替えは root の試験だけ'
+     19 skipped 'root だけ（rc_setup.sh は root でなければ何もしない）'
+      9 skipped 'root だけ'
+      3 skipped 'root だけ（所有の root と、ほかの利用者の所有を作るため）'
+      3 skipped 'root だけ（トークンのファイルを root の所有にするため）'
+      1 skipped '本物の文書が無いか、文の前提の中身でない'
+      1 skipped 'root だけ（トークンのファイルの形は root の所有が条件。CI の非 root の実行では飛ばす）'
+      1 skipped 'numpy が無い'
+      8 OK
+      3 OK （コア 1 つ）
+替えない形 → OK
+同じ回の 2 度目を通さない → FAILED (failures=1)
+背後の処理を見ない → FAILED (failures=2)
+M1：pending を見ない → FAILED (failures=1)
+M1：起こしの予約を見ない → FAILED (failures=1)
+印を見ない → FAILED (failures=1)
+鍵を取らない → FAILED (failures=2)
+M2：鍵の中で数え直さない → FAILED (failures=2)
+M2：鍵が取れなくても進む → OK
+先に不明を置かない → FAILED (failures=1)
+1 日 3 回を外す → FAILED (failures=1)
+60 分を外す → FAILED (failures=2)
+計算の要る票を外さない → FAILED (failures=1)
+ほかの役の票も拾う → FAILED (failures=2)
+番号の形を見ない → FAILED (failures=1)
+記録のリンクをたどる → FAILED (failures=1)
+M7：壊れた 1 行で黙る → FAILED (failures=1)
+M7：切れた行の後に改行しない → FAILED (failures=1)
+M7：短い書き込みを見ない → FAILED (failures=1)
+M7：日付にできない数を通す → FAILED (errors=1)
+書き手を見ない → FAILED (failures=1)
+確かめ待ちを外さない → FAILED (failures=1)
+M5：Stop の登録を消す → FAILED (errors=1)
+M5：上限を 5 秒にする → FAILED (failures=1)
+M5：無いファイルを指す → FAILED (failures=1)
