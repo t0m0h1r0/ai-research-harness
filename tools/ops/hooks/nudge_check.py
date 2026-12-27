@@ -3,7 +3,8 @@
 
 切り方は 1 か所：5 役の場所の `.arh-nudge`。中身が `send` なら止めて返し、`record` なら返さず記録だけ（試験と、置いた直後の確かめ用）。
 無い・ほかの字なら、何も読まずに終わる。
-返すのは固定の 1 行で、入るのは確かめた形の番号だけ（題・本文・外の字は入れない）。
+返すのは固定の 1 行で、入るのは、確かめた形の番号と、そのまま流せる命令（道はこの hook の場所から作る。役は札の在る字だけ）。
+題・本文・外の字は入れない。
 返さない時：同じ回の 2 度目／背後の処理が動いているか待ちの状態／自分の起こしの予約が在る／始められる票が無い（書き手が信じられる票で、確かめ待ち・ユーザー待ちでない物）／
 役ごとに 1 日 3 回・60 分の間・同じ票 1 日 1 回の上限／計算の要る票（台帳をここから読めない）／利用枠が読めないか少ない／
 GitHub が読めない・時間切れ・記録が読めない・書けない。どの失敗も、何もせずに終わる。
@@ -21,6 +22,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -40,7 +42,8 @@ PER_DAY, GAP_MIN, CACHE_MIN = 3, 60, 30
 LOCK, LOCK_WAIT = "nudge-usage.lock", PROBE_TIMEOUT + 1   # ほかの役の問いが終わるまで待つ上限（秒）
 MARK = "ARH_NUDGE_PROBE"             # 利用枠を読む問いの中だと示す環境の印（hook の輪を切る）
 WEEK = 7 * 24 * 3600
-LINE = "始められる票が {item} に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。"
+LINE = "始められる票が {item} に在る（`{cmd}` で確かめる）。始められない訳が在れば、そのまま終えてよい。"
+PLAN = os.path.join(os.path.dirname(HERE), "plan.py")     # 行に書く道。5 役の場所からは名だけでは開けない
 ID = re.compile(r"(?:ccd-two-phase|ai-research-harness)#[1-9][0-9]*")
 ROLE = re.compile(r"[a-z]")
 JST = _dt.timezone(_dt.timedelta(hours=9))
@@ -70,6 +73,16 @@ def ready_now(run) -> list[tuple[str, str, bool]] | None:
                 if ROLE.fullmatch(str(r["owner"])) and ID.fullmatch(str(r["id"]))]
     except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
         return None
+
+
+def line(item: str, role: str) -> str:
+    """返す 1 行。命令は `--brief`：題を出すのは、書き手が信じられる票だけ。"""
+    return LINE.format(item=item, cmd=f"python3 -I {shlex.quote(PLAN)} --brief --role {role}")
+
+
+def has_card(role: str) -> bool:
+    tool = os.environ.get("ARH_TOOL", "/opt/arh-tool")
+    return os.path.isfile(os.path.join(tool, "profiles", "basilisk-cupy", "roles", role.upper() + ".md"))
 
 
 def limits() -> dict:
@@ -213,7 +226,7 @@ def decide(d: object, run=subprocess.run, now: float | None = None) -> dict | No
         return None
     who, place = role_of(d["cwd"]), in_team(d["cwd"])
     word = mode(place) if place else ""
-    if who is None or not word:
+    if who is None or not word or not has_card(who[0]):
         return None
     role, now = who[0], time.time() if now is None else now
     path = os.path.join(place, LOG)
@@ -228,7 +241,7 @@ def decide(d: object, run=subprocess.run, now: float | None = None) -> dict | No
         item = None if past is None else choose(past, word, role, own, now)
         if item is None or not append(path, dict(at=now, role=role, item=item, mode=word)):
             return None
-    return {"decision": "block", "reason": LINE.format(item=item)} if word == "send" else None
+    return {"decision": "block", "reason": line(item, role)} if word == "send" else None
 
 
 def main() -> int:

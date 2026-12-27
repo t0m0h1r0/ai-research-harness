@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -58,7 +59,18 @@ class Base(unittest.TestCase):
 
 class SendTests(Base):
     def test_one_fixed_line_with_only_the_number(self):
-        self.assertEqual(self.go(run=fake([{**K1, "title": "外の字"}])), {"decision": "block", "reason": N.LINE.format(item="ccd-two-phase#1")})
+        self.assertEqual(self.go(run=fake([{**K1, "title": "外の字"}])), {"decision": "block", "reason": N.line("ccd-two-phase#1", "k")})
+
+    def test_line_names_a_command_that_exists(self):
+        argv = shlex.split(self.go()["reason"].split("`")[1])
+        self.assertEqual(argv, ["python3", "-I", os.path.join(ROOT, "tools", "ops", "plan.py"), "--brief", "--role", "k"])
+        self.assertTrue(os.path.isfile(argv[2]))                     # 道具の置き方が替わったら、ここで落ちる
+
+    def test_only_roles_with_a_card(self):
+        os.makedirs(os.path.join(self.place, "session-z"))
+        run = fake([{**K1, "owner": "z"}])
+        self.assertIsNone(N.decide({"cwd": os.path.join(self.place, "session-z")}, run, T0))
+        self.assertEqual(run.calls, [])
 
     def test_nothing_to_start(self):
         run = fake([{**K1, "owner": "t"}, {**K1, "compute": True}, {**K1, "id": "承認：マージしてよい"}])
@@ -244,7 +256,8 @@ class FiveAtOnceTests(Base):
 
     def test_five_roles_end_together(self):
         got, asked, roles = self.together("pktnv")
-        self.assertEqual(got, [N.LINE.format(item=f"ccd-two-phase#{n}") for n in range(1, 6)])
+        plan = os.path.join(os.path.dirname(self.place), "tool", "tools", "ops", "plan.py")
+        self.assertEqual(got, [N.LINE.format(item=f"ccd-two-phase#{n}", cmd=f"python3 -I {shlex.quote(plan)} --brief --role {r}") for n, r in enumerate("pktnv", 1)])
         self.assertEqual((asked, roles), ("1\n", sorted("pktnv")))          # 5 役で問いは 1 回
 
     def test_one_role_ending_four_times_at_once_gets_one_line(self):
