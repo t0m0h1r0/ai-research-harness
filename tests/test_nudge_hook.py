@@ -103,9 +103,13 @@ class RecordTests(Base):
     def test_log_symlink_is_not_followed(self):
         target = os.path.join(self.place, "other")
         os.symlink(target, os.path.join(self.place, N.LOG))
-        with self.assertRaises(OSError):
-            N.decide({"cwd": self.cwd}, fake(self.rows), T0)
+        self.turn()                                  # 読めない記録は、何も書かない側に倒れる
         self.assertFalse(os.path.exists(target))
+        with open(target, "w", encoding="utf-8") as f:
+            f.write("")
+        with self.assertRaises(OSError):             # 先が在っても、リンクは追わない（main が受けて、何もしない）
+            N.decide({"cwd": self.cwd}, fake(self.rows), T0)
+        self.assertEqual(os.path.getsize(target), 0)
 
 
 class SendTests(Base):
