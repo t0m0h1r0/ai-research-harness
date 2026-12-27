@@ -1,11 +1,14 @@
 """tools/ops/hooks/nudge_check.py（#315）の試験。GitHub・Claude は呼ばない。"""
+import fcntl
 import json
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -113,6 +116,58 @@ class SendTests(Base):
         self.assertEqual([c[0] for c in run.calls].count("claude"), 1)
         self.assertIsNotNone(self.go(T0 + 1800))
 
+    def test_probe_is_marked_and_marked_runs_do_nothing(self):
+        seen = {}
+
+        def run(argv, **kw):
+            if argv[0] == "claude":
+                seen.update(kw["env"])
+                with open(os.path.join(self.place, N.CACHE), encoding="utf-8") as f:
+                    seen["cache"] = json.load(f)
+            return fake()(argv, **kw)
+        self.assertIsNotNone(self.go(run=run))
+        self.assertEqual((seen[N.MARK], seen["cache"]), ("1", {"at": T0}))      # 問う前に「不明」が在る
+        self.assertIn("--no-session-persistence", N.PROBE)
+        inner = fake()
+        with mock.patch.dict(os.environ, {N.MARK: "1"}):
+            self.assertIsNone(self.go(T0 + 7200, inner))
+        self.assertEqual(inner.calls, [])
+
+    def test_cache_from_a_moment_later_is_used(self):
+        self.write(N.CACHE, json.dumps({"at": T0 + 2}))
+        run = fake()
+        self.assertIsNone(self.go(run=run))
+        self.assertNotIn("claude", [c[0] for c in run.calls])
+
+    def test_held_or_linked_lock_never_asks(self):
+        run = fake()
+        with open(os.path.join(self.place, N.LOCK), "w") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            with mock.patch.object(N, "LOCK_WAIT", 0.3):
+                self.assertIsNone(self.go(run=run))
+        os.remove(os.path.join(self.place, N.LOCK))
+        os.symlink(os.path.join(self.place, "other"), os.path.join(self.place, N.LOCK))
+        self.assertIsNone(self.go(run=run))
+        self.assertNotIn("claude", [c[0] for c in run.calls])
+
+    def test_hanging_probe_is_stopped_and_not_repeated(self):
+        note = os.path.join(self.place, "pid")
+        hang = [sys.executable, "-c", f"import os,time; open({note!r},'w').write(str(os.getpid())); time.sleep(60)"]
+
+        def run(argv, **kw):
+            return subprocess.run(argv, **kw) if argv == hang else fake()(argv, **kw)
+        with mock.patch.object(N, "PROBE", hang), mock.patch.object(N, "PROBE_TIMEOUT", 2):
+            start = time.monotonic()
+            self.assertIsNone(self.go(run=run))
+            self.assertLess(time.monotonic() - start, 10)
+            with open(note) as f:
+                pid = int(f.read())
+            with self.assertRaises(ProcessLookupError):
+                os.kill(pid, 0)
+            os.remove(note)
+            self.assertIsNone(self.go(T0 + 60, run))
+            self.assertFalse(os.path.exists(note))
+
     def test_broken_or_linked_record_never_sends(self):
         self.write(N.LOG, "{broken\n")
         self.assertIsNone(self.go())
@@ -145,9 +200,9 @@ class FiveAtOnceTests(Base):
         rows = [{"owner": r, "id": f"ccd-two-phase#{n}", "compute": False} for n, r in enumerate("pktnv", 1)]
         with open(os.path.join(tool, "tools", "ops", "plan.py"), "w", encoding="utf-8") as f:
             f.write(f"print({json.dumps(json.dumps(rows))})\n")
-        import time
+        asked = os.path.join(d, "asked")
         with open(os.path.join(bin_, "claude"), "w", encoding="utf-8") as f:
-            f.write("#!/bin/sh\ncat <<'X'\n" + event(resets=time.time() + 3 * 86400) + "\nX\n")
+            f.write(f"#!/bin/sh\necho 1 >> '{asked}'\nsleep 1\ncat <<'X'\n" + event(resets=time.time() + 3 * 86400) + "\nX\n")
         os.chmod(os.path.join(bin_, "claude"), 0o755)
         env = {"PATH": bin_ + ":/usr/bin:/bin", "HOME": d, "ARH_TOOL": tool}
         hook = os.path.join(tool, "tools", "ops", "hooks", "nudge_check.py")
@@ -167,6 +222,8 @@ class FiveAtOnceTests(Base):
         self.assertEqual(got, [N.LINE.format(item=f"ccd-two-phase#{n}") for n in range(1, 6)])
         with open(os.path.join(self.place, N.LOG), encoding="utf-8") as f:
             self.assertEqual(sorted(json.loads(x)["role"] for x in f), sorted("pktnv"))
+        with open(asked, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "1\n")                              # 5 役で問いは 1 回
 
 
 if __name__ == "__main__":
