@@ -58,10 +58,12 @@ def files(team: _roles.Team, place: str) -> dict[str, bytes]:
     if rules is None:
         raise Stop("版に CLAUDE.md が無い（体制の文書がまだ main に無い）")
     gate, start = os.path.join(HERE, "hooks", "team_gate.py"), os.path.join(HERE, "hooks", "session_start.py")
+    nudge = os.path.join(HERE, "hooks", "nudge_check.py")           # 場所の .arh-nudge が無ければ、何もしない
     deep = {m: {"effortLevel": e} for m, e in team.main_efforts().items()}
     settings = {"autoMemoryEnabled": False, **({"modelSettings": deep} if deep else {}),
                 "hooks": {"SessionStart": [{"matcher": "resume", "hooks": [                      # 利用者の設定の hook は「再開」で働かない
                     {"type": "command", "command": f"python3 -I {shlex.quote(start)}", "timeout": 10}]}],
+                          "Stop": [{"hooks": [{"type": "command", "command": f"python3 -I {shlex.quote(nudge)}", "timeout": 10}]}],
                           "PreToolUse": [{"matcher": "*", "hooks": [
                     {"type": "command", "command": f"python3 -I {shlex.quote(gate)} {shlex.quote(place)}", "timeout": 10, "onFailure": "block"}]}]}}
     out = {_roles.MARK: (PROFILE_NAME + "\n").encode(), "CLAUDE.md": rules,
