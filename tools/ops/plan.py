@@ -353,6 +353,14 @@ def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
     return out
 
 
+def ready(state: dict, res: dict) -> list[dict]:
+    """今すぐ始められる票（促しの hook が読む。#315）：始める票のうち、書き手が OWNER・MEMBER・COLLABORATOR で、
+    確かめ待ち（needs:*）とユーザー待ち（needs-user）の札が無い物。出すのは役の字・番号・計算が要るかだけ。"""
+    trusted = {f"{repo}#{x['number']}" for repo, items in state["items"].items() for x in items if x.get("author_association") in problems.TRUSTED}
+    return [{"owner": t["owner"], "id": t["id"], "compute": bool(t["core"])} for t, _ in res["start"]
+            if t["owner"] and t["id"] in trusted and not any(n == "needs-user" or n.startswith("needs:") for n in t["labels"])]
+
+
 def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     ap = argparse.ArgumentParser(prog="plan.py")
     ap.add_argument("--ledger", help="計算の台帳の show を出す命令（読むだけの物）")
@@ -362,6 +370,7 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     ap.add_argument("--profile", default=_roles.PROFILE)
     ap.add_argument("--role", default="")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--ready", action="store_true", help="今すぐ始められる票の役と番号だけ（JSON）")
     ap.add_argument("--brief", action="store_true", help="会話の始めの短い行だけ（問題 3・始める票 3）")
     a = ap.parse_args(argv)
     try:
@@ -384,6 +393,9 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     except (OSError, ValueError, KeyError, problems.Unreadable) as e:
         print(f"=== PLAN STOP：読めない（{type(e).__name__}：{e}）。始める票が無い、とは読まない ===", file=out)
         return 2
+    if a.ready:
+        print(json.dumps(ready(state, res)), file=out)
+        return 0
     if a.json:
         print(json.dumps(res, ensure_ascii=False, indent=1), file=out)
     else:

@@ -73,6 +73,11 @@ class PlaceTests(Base):
         self.assertIs(s["autoMemoryEnabled"], False)
         h = s["hooks"]["PreToolUse"][0]
         self.assertEqual((h["matcher"], h["hooks"][0]["onFailure"]), ("*", "block"))
+        stop = s["hooks"]["Stop"][0]["hooks"][0]              # 回の終わりの促し（#315）：道具の写しの中の、在るファイルを指す
+        script = stop["command"].split()[-1]
+        self.assertEqual((stop["command"].split()[:2], script), (["python3", "-I"], os.path.join(self.tool, "tools", "ops", "hooks", "nudge_check.py")))
+        self.assertTrue(os.path.isfile(script))
+        self.assertEqual(stop["timeout"], 25)
         self.assertIn(f"\nmodel: {OPUS}\n", open(os.path.join(self.place, ".claude", "agents", "opus.md")).read())
         self.assertEqual(sorted(n for n in os.listdir(self.place) if n.startswith("session-")), [f"session-{r}" for r in "knptv"])
         self.assertEqual(self.team("check", self.place)[0], 0)

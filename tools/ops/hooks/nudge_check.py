@@ -1,0 +1,245 @@
+#!/usr/bin/env python3
+"""始められる票が在るのに回を終える役を、1 回だけ止めて 1 行を返す（Stop の hook。#315）。効いたかは測っていない。
+
+切り方は 1 か所：5 役の場所の `.arh-nudge`。中身が `send` なら止めて返し、`record` なら返さず記録だけ（試験と、置いた直後の確かめ用）。
+無い・ほかの字なら、何も読まずに終わる。
+返すのは固定の 1 行で、入るのは確かめた形の番号だけ（題・本文・外の字は入れない）。
+返さない時：同じ回の 2 度目／背後の処理が動いているか待ちの状態／自分の起こしの予約が在る／始められる票が無い（書き手が信じられる票で、確かめ待ち・ユーザー待ちでない物）／
+役ごとに 1 日 3 回・60 分の間・同じ票 1 日 1 回の上限／計算の要る票（台帳をここから読めない）／利用枠が読めないか少ない／
+GitHub が読めない・時間切れ・記録が読めない・書けない。どの失敗も、何もせずに終わる。
+上限は、鍵を取ってから記録を読み直して数える（同じ役が同時に終わっても破れない）。記録の壊れた行は飛ばして、残りの行で数える。
+利用枠は、送る候補が在る時だけ小さい `claude -p` を 1 回流して読み、30 分持ち回る。出るのは週の枠（5 時間の枠は、出た時だけ見る）。
+同じ 5 役の場所では 30 分に 1 回まで：鍵を取ってから持ち回りを読み、問う前に「不明」を書く（問いの途中で止められても、繰り返さない）。
+問いは道具を持たず、場所の設定・hook を読まず、会話を保存しない。問いの中でこの hook が起きても、印（`ARH_NUDGE_PROBE`）を見て何もしない。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as _dt
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+sys.path.insert(0, os.path.dirname(HERE))
+from session_start import in_team, role_of  # noqa: E402
+import usage_now  # noqa: E402
+
+TIMEOUT, PROBE_TIMEOUT = 8, 12       # 秒。設定の hook の上限は 25 秒
+RECORD_LOCK, RECORD_WAIT = "nudge-record.lock", 2          # 回数を数えて書く間の鍵と、待つ上限（秒）
+SWITCH, LOG, CACHE = ".arh-nudge", "nudge-record.jsonl", "nudge-usage.json"
+PER_DAY, GAP_MIN, CACHE_MIN = 3, 60, 30
+LOCK, LOCK_WAIT = "nudge-usage.lock", PROBE_TIMEOUT + 1   # ほかの役の問いが終わるまで待つ上限（秒）
+MARK = "ARH_NUDGE_PROBE"             # 利用枠を読む問いの中だと示す環境の印（hook の輪を切る）
+WEEK = 7 * 24 * 3600
+LINE = "始められる票が {item} に在る（plan.py で確かめる）。始められない訳が在れば、そのまま終えてよい。"
+ID = re.compile(r"(?:ccd-two-phase|ai-research-harness)#[1-9][0-9]*")
+ROLE = re.compile(r"[a-z]")
+JST = _dt.timezone(_dt.timedelta(hours=9))
+# 利用枠を読む問いは、場所の設定・hook・道具を読ませない
+# 問いの文は `-p` の直後に置く（`--tools` の後ろに置くと、道具の名と読まれて流れない）
+PROBE = [*usage_now.CMD[:2], usage_now.CMD[-1], *usage_now.CMD[2:-1], "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence", "--tools", ""]
+
+
+def mode(place: str) -> str:
+    try:
+        with open(os.path.join(place, SWITCH), encoding="utf-8") as f:
+            word = f.read(32).strip()
+    except (OSError, ValueError):
+        return ""
+    return word if word in ("record", "send") else ""
+
+
+def ready_now(run) -> list[tuple[str, str, bool]] | None:
+    """[(役の字, 番号, 計算が要るか)]。読めなければ None（無い、とは読まない）。"""
+    tool = os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "tools", "ops", "plan.py")
+    try:
+        p = run([sys.executable, "-I", tool, "--ready"], capture_output=True, text=True, timeout=TIMEOUT, stdin=subprocess.DEVNULL)
+        rows = json.loads(p.stdout) if p.returncode == 0 else None
+        if not isinstance(rows, list):
+            return None
+        return [(r["owner"], r["id"], r["compute"] is not False) for r in rows
+                if ROLE.fullmatch(str(r["owner"])) and ID.fullmatch(str(r["id"]))]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+        return None
+
+
+def limits() -> dict:
+    tool = os.environ.get("ARH_TOOL", "/opt/arh-tool")
+    with open(os.path.join(tool, "profiles", "basilisk-cupy", "project.toml"), "rb") as f:
+        return tomllib.load(f)["plan"]
+
+
+def cached(path: str, now: float) -> dict | None:
+    """30 分以内の持ち回り。同時に終わる役の時刻は前後するので、差の向きは見ない。"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+        if abs(now - d["at"]) < CACHE_MIN * 60:
+            return d
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def store(place: str, d: dict) -> None:
+    fd, tmp = tempfile.mkstemp(prefix=CACHE, dir=place)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(d, f)
+    os.replace(tmp, os.path.join(place, CACHE))
+
+
+def probe(run) -> dict:
+    """小さい問いを 1 回流す。時間切れは、起こした子 1 つを run が止める。読めなければ空。"""
+    try:
+        with tempfile.TemporaryDirectory(prefix="arh-nudge-") as tmp:
+            p = run(PROBE, capture_output=True, text=True, timeout=PROBE_TIMEOUT, cwd=tmp, stdin=subprocess.DEVNULL,
+                    env={**os.environ, MARK: "1"})
+        return usage_now.windows((p.stdout or "").splitlines())
+    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+        return {}
+
+
+@contextlib.contextmanager
+def locked(place: str, name: str, wait: float):
+    """場所の鍵。時間内に取れたかを返す。閉じると解ける（途中で止められても同じ）。"""
+    fd = os.open(os.path.join(place, name), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        end, held = time.monotonic() + wait, False
+        while not held:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+            except BlockingIOError:
+                if time.monotonic() >= end:
+                    break
+                time.sleep(0.1)
+        yield held
+    finally:
+        os.close(fd)
+
+
+def usage(place: str, run, now: float) -> dict | None:
+    """利用枠の数字（30 分まで持ち回る）。読めない事も持ち回る。鍵が時間内に取れなければ None。"""
+    path = os.path.join(place, CACHE)
+    with locked(place, LOCK, LOCK_WAIT) as held:
+        if not held:
+            return None
+        d = cached(path, now)
+        if d is None:
+            store(place, {"at": now})                   # 先に「不明」を置く
+            d = {"at": now, **probe(run)}
+            store(place, d)
+        return d
+
+
+def quota_ok(place: str, run, now: float) -> bool:
+    """週の枠が読めて、残りが在り、使いが経過より速すぎない時だけ真（線は project.toml の [plan]）。分からなければ偽。"""
+    try:
+        cfg, u = limits(), usage(place, run, now) or {}
+        week, five = u.get("seven_day") or {}, u.get("five_hour")
+        used, reset = week.get("used"), week.get("resets_at")
+        if used is None or reset is None or reset <= now:
+            return False
+        passed = 100 * (1 - (reset - now) / WEEK)
+        if used >= cfg["stop"] or used - passed >= cfg["ahead"]:
+            return False
+        if five and five.get("resets_at", 0) > now and (five.get("used") is None or five["used"] >= cfg["five_hour"]):
+            return False
+        return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return False
+
+
+def history(path: str) -> list[dict] | None:
+    """前の記録。無ければ []、在るのに開けなければ None。壊れた行は飛ばす（1 行で全役がずっと黙らないように）。"""
+    if not os.path.lexists(path):
+        return []
+    out = []
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for ln in f:
+                try:
+                    d = json.loads(ln)
+                    row = {"at": float(d["at"]), "role": str(d["role"]), "item": str(d["item"]), "mode": str(d["mode"])}
+                except (ValueError, KeyError, TypeError, OverflowError, RecursionError):
+                    continue
+                if 0 <= row["at"] < 1e11:                 # 日付にできない数は、壊れた行
+                    out.append(row)
+    except OSError:
+        return None
+    return out
+
+
+def append(path: str, row: dict) -> bool:
+    """記録に 1 行足す。書き切れた時だけ真。前の行が途中で切れていれば、改行してから書く。"""
+    fd = os.open(path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        size = os.fstat(fd).st_size
+        data = (json.dumps(row) + "\n").encode()
+        if size and os.pread(fd, 1, size - 1) != b"\n":
+            data = b"\n" + data
+        return os.write(fd, data) == len(data)
+    finally:
+        os.close(fd)
+
+
+def choose(past: list[dict], word: str, role: str, own: list[str], now: float) -> str | None:
+    day = lambda at: _dt.datetime.fromtimestamp(at, JST).date()                                  # noqa: E731
+    mine = [d for d in past if d["role"] == role and d["mode"] == word]
+    today = [d for d in mine if day(d["at"]) == day(now)]
+    if len(today) >= PER_DAY or (mine and now - mine[-1]["at"] < GAP_MIN * 60):
+        return None
+    return next((i for i in own if i not in {d["item"] for d in today}), None)
+
+
+def decide(d: object, run=subprocess.run, now: float | None = None) -> dict | None:
+    """返す時は {"decision": "block", "reason": 1 行}、ほかは None。"""
+    if os.environ.get(MARK):
+        return None
+    if not isinstance(d, dict) or d.get("stop_hook_active") is True or not isinstance(d.get("cwd"), str):
+        return None
+    if any(isinstance(t, dict) and t.get("status") in ("running", "pending") for t in (d.get("background_tasks") or [])):
+        return None
+    if d.get("session_crons"):                       # 自分の起こしの予約が在る＝待ちの回
+        return None
+    who, place = role_of(d["cwd"]), in_team(d["cwd"])
+    word = mode(place) if place else ""
+    if who is None or not word:
+        return None
+    role, now = who[0], time.time() if now is None else now
+    path = os.path.join(place, LOG)
+    past, got = history(path), ready_now(run)
+    if past is None or got is None:
+        return None
+    own = [i for o, i, compute in got if o == role and not compute]
+    if choose(past, word, role, own, now) is None or (word == "send" and not quota_ok(place, run, now)):
+        return None
+    with locked(place, RECORD_LOCK, RECORD_WAIT) as held:          # 読み直して数え、書けてから返す
+        past = history(path) if held else None
+        item = None if past is None else choose(past, word, role, own, now)
+        if item is None or not append(path, dict(at=now, role=role, item=item, mode=word)):
+            return None
+    return {"decision": "block", "reason": LINE.format(item=item)} if word == "send" else None
+
+
+def main() -> int:
+    try:
+        got = decide(json.load(sys.stdin))
+        if got:
+            print(json.dumps(got, ensure_ascii=False))
+    except Exception:                                    # noqa: BLE001  どんな異常でも、回の終わりを邪魔しない
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
