@@ -57,10 +57,12 @@ def files(team: _roles.Team, place: str) -> dict[str, bytes]:
     rules = _roles.read(os.path.join(team.place, "CLAUDE.md"))
     if rules is None:
         raise Stop("版に CLAUDE.md が無い（体制の文書がまだ main に無い）")
-    gate = os.path.join(HERE, "hooks", "team_gate.py")
+    gate, start = os.path.join(HERE, "hooks", "team_gate.py"), os.path.join(HERE, "hooks", "session_start.py")
     deep = {m: {"effortLevel": e} for m, e in team.main_efforts().items()}
     settings = {"autoMemoryEnabled": False, **({"modelSettings": deep} if deep else {}),
-                "hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+                "hooks": {"SessionStart": [{"matcher": "resume", "hooks": [                      # 利用者の設定の hook は「再開」で働かない
+                    {"type": "command", "command": f"python3 -I {shlex.quote(start)}", "timeout": 10}]}],
+                          "PreToolUse": [{"matcher": "*", "hooks": [
                     {"type": "command", "command": f"python3 -I {shlex.quote(gate)} {shlex.quote(place)}", "timeout": 10, "onFailure": "block"}]}]}}
     out = {_roles.MARK: (PROFILE_NAME + "\n").encode(), "CLAUDE.md": rules,
            ".claude/settings.json": (json.dumps(settings, ensure_ascii=False, indent=2) + "\n").encode()}
