@@ -143,6 +143,79 @@ class OnceTests(Base):
         self.assertIn("ok-1.a・ほか 2 本", got)
 
 
+def me(**kae):
+    """この試験のプロセスが書いた行の欄（None は欄を消す）。"""
+    with open(f"/proc/{os.getpid()}/stat") as f:
+        start = f.read().rsplit(")", 1)[1].split()[19]
+    d = dict(pid=os.getpid(), start=start, boot=N.boot_id(), ns=N.pid_ns())
+    d.update(kae)
+    return {k: v for k, v in d.items() if v is not None}
+
+
+class GoneScriptTests(Base):
+    """台本が落ちて走行中のまま残った本。"""
+
+    def running(self, writer, *more):
+        rows = [dict(utc="2026-12-27T00:00:00Z", e="yotei", kumi={"M4": ["a", "b"]}, watashisaki="P"),
+                dict(utc="2026-12-27T00:00:01Z", e="走行中", names=["a"], **writer), *more]
+        with open(self.record, "w", encoding="utf-8") as f:
+            f.writelines(json.dumps(r, ensure_ascii=False) + "\n" for r in rows)
+
+    def dead(self):
+        p = subprocess.Popen([sys.executable, "-I", "-c", "pass"])
+        p.wait()
+        return me(pid=p.pid)
+
+    def test_alive_is_quiet(self):
+        self.running(me())
+        self.assertIsNone(self.go())
+
+    def test_gone_and_reused_pid_and_other_boot_are_suspected(self):
+        for name, writer in (("居ない", self.dead()), ("PID の使い回し", me(start="1")), ("別の起動", me(boot="x", ns=None, start=None))):
+            with self.subTest(name):
+                self.running(writer)
+                if os.path.exists(os.path.join(self.place, "tome-record.jsonl")):
+                    os.remove(os.path.join(self.place, "tome-record.jsonl"))
+                got = self.go()["reason"]
+                self.assertIn("止まった疑いの本（台本が居ない） a｜", got)
+                self.assertIsNone(self.go())
+
+    def test_cannot_tell_is_not_counted(self):
+        for name, writer in (("名前空間が違う", me(ns="pid:[1]")), ("刻みが無い", me(start=None)), ("boot が無い", me(boot=None)),
+                             ("名前空間が無い", me(ns=None)), ("pid が無い", me(pid=None)), ("pid の形", me(pid="x")), ("欄が全部無い", {})):
+            with self.subTest(name):
+                self.running(writer)
+                self.assertIsNone(self.go())
+
+    def test_proc_that_cannot_be_read_is_not_counted(self):
+        self.running(me(start="1"))
+        real = open
+
+        def no(path, *a, **kw):
+            if str(path).endswith("/stat"):
+                raise PermissionError(path)
+            return real(path, *a, **kw)
+        with mock.patch("builtins.open", no):
+            self.assertIsNone(self.go())
+
+    def test_the_start_message_does_not_count_as_the_report(self):
+        self.running(self.dead())
+        self.send("a を流し始めた", at=T0)
+        self.assertIsNotNone(self.go())
+
+    def test_a_report_after_the_start_counts(self):
+        self.running(self.dead())
+        self.send("組 M4｜止まった本 a", at=T0)
+        self.assertIsNone(self.go())
+
+    def test_written_as_stopped_by_the_next_script_is_the_same_notice(self):
+        writer = self.dead()
+        self.running(writer)
+        self.assertIsNotNone(self.go())
+        self.running(writer, dict(utc="2027-01-01T00:00:00Z", e="止まった", names=["a"], **me()))
+        self.assertIsNone(self.go())
+
+
 class SentTests(Base):
     """② 送った後は止まらない。"""
 

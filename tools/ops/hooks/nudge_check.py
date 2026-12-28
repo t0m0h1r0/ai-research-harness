@@ -18,6 +18,8 @@ GitHub が読めない・時間切れ・記録が読めない・書けない。�
 それより後の時刻に、会話どうしの送りの道具で、その名の全部を含む本文を誤りなく送った呼び出しが会話の記録に無ければ、回の終わりを止めて固定の
 1 行を返す。同じ知らせで止めるのは 1 回だけで、止めた事を書けない時は止めない。役は会話の題（#332）、読めなければ場所の名。指図と窓口の役
 （P 統括）は止めない。読めない・壊れている・どんな異常でも通す。安全の境界ではない。
+台本が落ちて走行中のまま残った本は「止まった疑い」として数える（run_names の read と同じ見分け）。居るか確かめられない本（欄が無い・PID の
+名前空間が違う・/proc が読めない）は数えない：走っている本に止まった知らせを送らせないため。run_names の show は「分からない」で鳴る。
 """
 
 from __future__ import annotations
@@ -101,10 +103,46 @@ def listed(place: str, role: str) -> list[str]:
     return list(out)[:RECORDS]
 
 
+def boot_id() -> str | None:
+    try:
+        with open("/proc/sys/kernel/random/boot_id") as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def pid_ns() -> str | None:
+    try:
+        return os.readlink("/proc/self/ns/pid")
+    except OSError:
+        return None
+
+
+def alive(e: dict) -> bool | None:
+    """記録の行を書いたプロセスが、True：居る／False：居ない／None：分からない（研究の run_names.ikiteru と同じ見分け）。"""
+    boot = boot_id()
+    if e.get("boot") and boot and e["boot"] != boot:
+        return False
+    if not (e.get("pid") and e.get("start") and e.get("boot") and e.get("ns")) or not boot or e["ns"] != pid_ns():
+        return None
+    try:
+        with open(f"/proc/{int(e['pid'])}/stat") as f:
+            x = f.read().rsplit(")", 1)[1].split()
+        return x[0] not in "ZX" and x[19] == e["start"]          # 同じ PID でも刻みが違えば、別のプロセス
+    except (FileNotFoundError, ProcessLookupError):
+        return False
+    except (OSError, ValueError, TypeError, IndexError, OverflowError):
+        return None
+
+
+def writer(e: dict) -> tuple:
+    return (e.get("pid"), e.get("start"), e.get("boot"), e.get("ns"))
+
+
 def notices(path: str) -> list[dict]:
-    """1 つの記録の知らせ（組ごと）：止まった本・始めない本と、その状態になった一番後の時刻。"""
+    """1 つの記録の知らせ（組ごと）：止まった本・止まった疑いの本・始めない本と、その状態になった一番後の時刻。"""
     kumi: dict[str, list[str]] = {}
-    state: dict[str, tuple[str, float]] = {}
+    state: dict[str, tuple[str, float, dict, bool]] = {}              # 状態・時刻・行・落ちた後に見つかった物か
     for ln in plain_file(path, RECORD_MAX).split("\n"):
         try:
             e = json.loads(ln)
@@ -115,17 +153,26 @@ def notices(path: str) -> list[dict]:
                     kumi[k] = list(dict.fromkeys(kumi.get(k, []) + v))
             elif kind in ("走行中", "済み", "止まった", "始めない"):
                 for x in e["names"]:
-                    if state.get(str(x), ("", 0))[0] != kind:           # 同じ状態の書き直しは、新しい知らせにしない
-                        state[str(x)] = (kind, at)
+                    old = state.get(str(x))
+                    if old and old[0] == kind:                          # 同じ状態の書き直しは、新しい知らせにしない
+                        if kind == "走行中":
+                            state[str(x)] = (kind, at, e, False)         # 書き手は新しい方
+                    elif kind == "止まった" and old and old[0] == "走行中" and writer(old[2]) != writer(e):
+                        state[str(x)] = (kind, old[1], e, True)          # 前の台本の走行中を、後の台本が止まったと書いた：同じ知らせ
+                    else:
+                        state[str(x)] = (kind, at, e, False)
         except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             continue
     out = []
     for k, names in kumi.items():
-        a, b = ([x for x in names if state.get(x, ("",))[0] == s] for s in ("止まった", "始めない"))
-        if a or b:
-            at = max(state[x][1] for x in a + b)
-            key = hashlib.sha256(json.dumps([path, k, a, b, at]).encode()).hexdigest()
-            out.append(dict(key=key, kumi=k, tomatta=a, hajimenai=b, at=at))
+        got = {x: state[x] for x in names if x in state}
+        u = [x for x, s in got.items() if s[3] or (s[0] == "走行中" and alive(s[2]) is False)]
+        a, b = ([x for x, s in got.items() if s[0] == kind and x not in u] for kind in ("止まった", "始めない"))
+        if a or u or b:
+            at = max(got[x][1] for x in a + u + b)
+            both = [x for x in names if x in a or x in u]           # 疑いが後で「止まった」と書かれても、鍵は同じ
+            key = hashlib.sha256(json.dumps([path, k, both, b, at]).encode()).hexdigest()
+            out.append(dict(key=key, kumi=k, tomatta=a, utagai=u, hajimenai=b, at=at))
     return out
 
 
@@ -180,8 +227,9 @@ def sends(path: str) -> list[tuple[float, str]] | None:
 
 def carried(n: dict, sent: list[tuple[float, str]]) -> bool:
     """知らせより後の 1 回の送りに、止まった本と始めない本の名が全部在るか（名の一部への当たりは数えない）。"""
-    names = [re.compile(rf"(?<![A-Za-z0-9_.-]){re.escape(x)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])") for x in n["tomatta"] + n["hajimenai"]]
-    return any(at > n["at"] and all(p.search(body) for p in names) for at, body in sent)
+    names = [re.compile(rf"(?<![A-Za-z0-9_.-]){re.escape(x)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])") for x in n["tomatta"] + n["utagai"] + n["hajimenai"]]
+    word = "止まった" if n["utagai"] else ""        # 疑いの時刻は走り始め：始めを伝えた送りを、止まった知らせと数えない
+    return any(at > n["at"] and word in body and all(p.search(body) for p in names) for at, body in sent)
 
 
 def keys(path: str) -> set[str] | None:
@@ -205,7 +253,8 @@ def tome_line(found: list[dict]) -> str:
     def names(xs: list[str]) -> str:
         ok = [x for x in xs if NAME.fullmatch(x)][:NAMES]
         return "・".join(ok + ([f"ほか {len(xs) - len(ok)} 本"] if len(xs) > len(ok) else [])) or "無し"
-    what = [f"組 {n['kumi'] if NAME.fullmatch(n['kumi']) else '（名は出さない）'}｜止まった本 {names(n['tomatta'])}｜始まらない本 {names(n['hajimenai'])}"
+    what = [f"組 {n['kumi'] if NAME.fullmatch(n['kumi']) else '（名は出さない）'}｜止まった本 {names(n['tomatta'])}"
+            + (f"｜止まった疑いの本（台本が居ない） {names(n['utagai'])}" if n["utagai"] else "") + f"｜始まらない本 {names(n['hajimenai'])}"
             for n in found[:GROUPS]]
     return TOME_LINE.format(what="／".join(what) + (f"／ほか {len(found) - GROUPS} 組" if len(found) > GROUPS else ""))
 
