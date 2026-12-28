@@ -111,7 +111,8 @@ def notices(path: str) -> list[dict]:
             at, kind = stamp(e["utc"]), e["e"]
             if kind == "yotei":
                 new = {str(k): [str(x) for x in v] for k, v in e["kumi"].items()}
-                kumi.update(new)
+                for k, v in new.items():                                # 予定を重ねた時は、名を足し合わせる（run_names と同じ）
+                    kumi[k] = list(dict.fromkeys(kumi.get(k, []) + v))
             elif kind in ("走行中", "済み", "止まった", "始めない"):
                 for x in e["names"]:
                     if state.get(str(x), ("", 0))[0] != kind:           # 同じ状態の書き直しは、新しい知らせにしない

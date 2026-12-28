@@ -110,6 +110,12 @@ class OnceTests(Base):
             f.write(json.dumps({"utc": "2027-01-01T00:00:00Z", "e": "止まった", "names": ["MA_h_36_2"]}, ensure_ascii=False) + "\n")
         self.assertIsNone(self.go())
 
+    def test_a_second_plan_line_does_not_drop_names(self):
+        with open(self.record, "a", encoding="utf-8") as f:
+            f.write(json.dumps({"utc": "2027-01-01T00:00:00Z", "e": "yotei", "kumi": {"M4": ["new"]}}) + "\n")
+            f.write(json.dumps({"utc": "2027-01-01T00:00:00Z", "e": "渡す", "line": "x"}, ensure_ascii=False) + "\n")
+        self.assertIn("MA_h_36_2", self.go()["reason"])
+
     def test_sends_that_do_not_count(self):
         for name, kw in (("名が 1 つ欠けた", dict(body="MA_h_36_2 MA_l_36_3")), ("名の一部に当たるだけ", dict(body="MA_h_36_2 MA_l_36_3 MA_h_36_30")),
                          ("知らせより前", dict(body=FULL, at=T0 - 5)), ("誤りで終わった", dict(body=FULL, result={"is_error": True})),
