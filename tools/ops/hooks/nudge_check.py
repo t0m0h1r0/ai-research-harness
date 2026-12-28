@@ -12,6 +12,12 @@ GitHub が読めない・時間切れ・記録が読めない・書けない。�
 利用枠は、送る候補が在る時だけ小さい `claude -p` を 1 回流して読み、30 分持ち回る。出るのは週の枠（5 時間の枠は、出た時だけ見る）。
 同じ 5 役の場所では 30 分に 1 回まで：鍵を取ってから持ち回りを読み、問う前に「不明」を書く（問いの途中で止められても、繰り返さない）。
 問いは道具を持たず、場所の設定・hook を読まず、会話を保存しない。問いの中でこの hook が起きても、印（`ARH_NUDGE_PROBE`）を見て何もしない。
+
+**停止の知らせの止め**（研究 #1046 段 2。上の促しより先に見る：走りの担当は背後の処理を持つため）。切り方は 5 役の場所の `.arh-tome`（無ければ何も
+読まない。`.arh-nudge` とは別）。走りの道具（研究の run_names）が `.arh-hashiri` に足した記録のうち、自分の役の物に、止まった本か始めない本が在り、
+それより後の時刻に、会話どうしの送りの道具で、その名の全部を含む本文を誤りなく送った呼び出しが会話の記録に無ければ、回の終わりを止めて固定の
+1 行を返す。同じ知らせで止めるのは 1 回だけで、止めた事を書けない時は止めない。役は会話の題（#332）、読めなければ場所の名。指図と窓口の役
+（P 統括）は止めない。読めない・壊れている・どんな異常でも通す。安全の境界ではない。
 """
 
 from __future__ import annotations
@@ -19,10 +25,12 @@ from __future__ import annotations
 import contextlib
 import datetime as _dt
 import fcntl
+import hashlib
 import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,7 +40,9 @@ import tomllib
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
-from session_start import in_team, role_of  # noqa: E402
+from session_start import in_team, role_of, talk_role  # noqa: E402
+import roles as _roles  # noqa: E402
+import team_gate  # noqa: E402
 import usage_now  # noqa: E402
 
 TIMEOUT, PROBE_TIMEOUT = 8, 12       # 秒。設定の hook の上限は 25 秒
@@ -50,6 +60,197 @@ JST = _dt.timezone(_dt.timedelta(hours=9))
 # 利用枠を読む問いは、場所の設定・hook・道具を読ませない
 # 問いの文は `-p` の直後に置く（`--tools` の後ろに置くと、道具の名と読まれて流れない）
 PROBE = [*usage_now.CMD[:2], usage_now.CMD[-1], *usage_now.CMD[2:-1], "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence", "--tools", ""]
+
+
+# ---------------------------------------------------------------- 停止の知らせ（研究 #1046 段 2）
+
+TOME, HASHIRI = ".arh-tome", ".arh-hashiri"                       # 切り方の印と、走りの記録の一覧（run_names が足す）
+TOME_LOG, TOME_LOCK = "tome-record.jsonl", "tome-record.lock"     # 止めた（か、送ったと見た）知らせ
+LIST_MAX, RECORD_MAX, TALK_MAX = 1 << 18, 4 << 20, 64 << 20       # 読む上限（バイト）。一覧と会話の記録は末から
+RECORDS, GROUPS, NAMES = 100, 5, 10                               # 見る記録の数、1 行に入れる組と本の数
+NAME = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+TOME_LINE = "走りが止まったか始まらない本が在り、送った記録が無い。P 統括へ 1 行送る（値は書かない）：{what}"
+
+
+def plain_file(path: str, limit: int, tail: bool = False) -> str:
+    """普通のファイルだけを読む（FIFO などで止まらない）。上限を超える物は、末から読むか、読まない（OSError）。"""
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or (st.st_size > limit and not tail):
+            raise OSError("読まない")
+        f.seek(max(0, st.st_size - limit))
+        return f.read(limit).decode("utf-8", errors="replace")
+
+
+def stamp(text: str) -> float:
+    return _dt.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp()
+
+
+def listed(place: str, role: str) -> list[str]:
+    """一覧のうち、担当が role の記録の道（新しい方から RECORDS 本まで。重なりは 1 つ）。"""
+    out: dict[str, None] = {}
+    for ln in reversed(plain_file(os.path.join(place, HASHIRI), LIST_MAX, tail=True).split("\n")):
+        try:
+            d = json.loads(ln)
+            path, who = d["path"], d["role"]
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+        if who == role and isinstance(path, str) and os.path.isabs(path):
+            out.setdefault(path)
+    return list(out)[:RECORDS]
+
+
+def notices(path: str) -> list[dict]:
+    """1 つの記録の知らせ（組ごと）：止まった本・始めない本と、その状態になった一番後の時刻。"""
+    kumi: dict[str, list[str]] = {}
+    state: dict[str, tuple[str, float]] = {}
+    for ln in plain_file(path, RECORD_MAX).split("\n"):
+        try:
+            e = json.loads(ln)
+            at, kind = stamp(e["utc"]), e["e"]
+            if kind == "yotei":
+                new = {str(k): [str(x) for x in v] for k, v in e["kumi"].items()}
+                kumi.update(new)
+            elif kind in ("走行中", "済み", "止まった", "始めない"):
+                for x in e["names"]:
+                    if state.get(str(x), ("", 0))[0] != kind:           # 同じ状態の書き直しは、新しい知らせにしない
+                        state[str(x)] = (kind, at)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+            continue
+    out = []
+    for k, names in kumi.items():
+        a, b = ([x for x in names if state.get(x, ("",))[0] == s] for s in ("止まった", "始めない"))
+        if a or b:
+            at = max(state[x][1] for x in a + b)
+            key = hashlib.sha256(json.dumps([path, k, a, b, at]).encode()).hexdigest()
+            out.append(dict(key=key, kumi=k, tomatta=a, hajimenai=b, at=at))
+    return out
+
+
+def send_tool(name: object) -> bool:
+    return isinstance(name, str) and (name == "SendMessage" or (name.startswith("mcp__") and name.endswith("__send_message")))
+
+
+def failed(block: dict) -> bool:
+    """送りの結果が誤りか。結果の本文が {"success": false} の形も誤り。"""
+    if block.get("is_error"):
+        return True
+    body = block.get("content")
+    for text in [body] if isinstance(body, str) else [x.get("text") for x in body or [] if isinstance(x, dict)]:
+        try:
+            if json.loads(text).get("success") is False:
+                return True
+        except (ValueError, TypeError, AttributeError, RecursionError):
+            pass
+    return False
+
+
+def sends(path: str) -> list[tuple[float, str]] | None:
+    """会話の記録の、誤りなく終わった送りの (時刻, 本文)。記録として読めなければ None。主の会話の行だけ。"""
+    called: dict[str, tuple[float, str]] = {}
+    done, readable = [], False
+    for ln in plain_file(path, TALK_MAX, tail=True).split("\n"):
+        use = "SendMessage" in ln or "send_message" in ln
+        answer = bool(called) and '"tool_result"' in ln and any(i in ln for i in called)
+        if readable and not use and not answer:
+            continue
+        try:
+            d = json.loads(ln)
+            if not isinstance(d, dict):
+                continue
+            readable = True
+            if d.get("isSidechain"):
+                continue
+            for c in d["message"]["content"]:
+                if not isinstance(c, dict):
+                    continue
+                if c.get("type") == "tool_use" and d.get("type") == "assistant" and send_tool(c.get("name")):
+                    body = "\n".join(v for k, v in c["input"].items() if k in ("message", "content") and isinstance(v, str))
+                    called[str(c["id"])] = (stamp(d["timestamp"]), body)
+                elif c.get("type") == "tool_result" and d.get("type") == "user" and c.get("tool_use_id") in called:
+                    got = called.pop(c["tool_use_id"])
+                    if not failed(c):
+                        done.append(got)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+            continue
+    return done if readable else None
+
+
+def carried(n: dict, sent: list[tuple[float, str]]) -> bool:
+    """知らせより後の 1 回の送りに、止まった本と始めない本の名が全部在るか（名の一部への当たりは数えない）。"""
+    names = [re.compile(rf"(?<![A-Za-z0-9_.-]){re.escape(x)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])") for x in n["tomatta"] + n["hajimenai"]]
+    return any(at > n["at"] and all(p.search(body) for p in names) for at, body in sent)
+
+
+def keys(path: str) -> set[str] | None:
+    """止めた知らせの記録。無ければ空、在るのに読めなければ None。壊れた行は飛ばす。"""
+    if not os.path.lexists(path):
+        return set()
+    out = set()
+    try:
+        text = plain_file(path, RECORD_MAX)
+    except OSError:
+        return None
+    for ln in text.split("\n"):
+        try:
+            out.add(str(json.loads(ln)["key"]))
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+    return out
+
+
+def tome_line(found: list[dict]) -> str:
+    def names(xs: list[str]) -> str:
+        ok = [x for x in xs if NAME.fullmatch(x)][:NAMES]
+        return "・".join(ok + ([f"ほか {len(xs) - len(ok)} 本"] if len(xs) > len(ok) else [])) or "無し"
+    what = [f"組 {n['kumi'] if NAME.fullmatch(n['kumi']) else '（名は出さない）'}｜止まった本 {names(n['tomatta'])}｜始まらない本 {names(n['hajimenai'])}"
+            for n in found[:GROUPS]]
+    return TOME_LINE.format(what="／".join(what) + (f"／ほか {len(found) - GROUPS} 組" if len(found) > GROUPS else ""))
+
+
+def duty_role(d: dict, place: str) -> str:
+    """この会話の役（題が先、読めなければ場所の名）。今の役でない・指図か窓口の役なら ""。"""
+    path = str(d.get("transcript_path") or "")
+    who = talk_role(d["cwd"], team_gate.transcript_title(path) if os.path.isfile(path) else "")
+    team = _roles.load(env=False)
+    if who is None or who[0] not in tuple(team.current):
+        return ""
+    return "" if {"direct", "user"} & set(team.rows[who[0]].get("duties") or []) else who[0]
+
+
+def stopped(d: dict, now: float) -> dict | None:
+    """停止の知らせを送っていない担当の回を、知らせごとに 1 回だけ止める。"""
+    place = in_team(d["cwd"])
+    if not place or not os.path.lexists(os.path.join(place, TOME)):
+        return None
+    role = duty_role(d, place)
+    if not role:
+        return None
+    found = []
+    for path in listed(place, role):
+        try:
+            found += notices(path)
+        except (OSError, ValueError):
+            continue
+    log = os.path.join(place, TOME_LOG)
+    seen = keys(log)
+    if seen is None or not (found := [n for n in found if n["key"] not in seen]):
+        return None
+    sent = sends(str(d.get("transcript_path") or ""))
+    if sent is None:
+        return None
+    with locked(place, TOME_LOCK, RECORD_WAIT) as held:
+        seen = keys(log) if held else None
+        if seen is None:
+            return None
+        found = [n for n in found if n["key"] not in seen]
+        due = [n for n in found if not carried(n, sent)]
+        wrote = all(append(log, dict(at=now, role=role, key=n["key"], what="block" if n in due else "sent")) for n in found)
+        after = keys(log)                                             # 読み返せる時だけ止める（次の回に繰り返さないため）
+        if not due or not wrote or after is None or any(n["key"] not in after for n in due):
+            return None
+    return {"decision": "block", "reason": tome_line(due)}
 
 
 def mode(place: str) -> str:
@@ -220,6 +421,12 @@ def decide(d: object, run=subprocess.run, now: float | None = None) -> dict | No
         return None
     if not isinstance(d, dict) or d.get("stop_hook_active") is True or not isinstance(d.get("cwd"), str):
         return None
+    try:
+        got = stopped(d, time.time() if now is None else now)      # 下の早く返る条件より先に見る
+    except Exception:                                    # noqa: BLE001  どんな異常でも通す。下の促しは替えない
+        got = None
+    if got:
+        return got
     if any(isinstance(t, dict) and t.get("status") in ("running", "pending") for t in (d.get("background_tasks") or [])):
         return None
     if d.get("session_crons"):                       # 自分の起こしの予約が在る＝待ちの回
