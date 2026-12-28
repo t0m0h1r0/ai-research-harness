@@ -95,7 +95,7 @@ class ArhEnvTests(unittest.TestCase):
         self.assertNotIn("gho_", out)                                          # gh の出力（値）は出さない
 
     def test_doctor_names_each_miss_and_the_next_command(self):
-        self.w.codes.update({"restore.py": 1, "gh": 1, "claude": 127, "envmark.py": 2, "memo.py:t": 1})
+        self.w.codes.update({"restore.py": 1, "gh": 1, "claude": 127, "envmark.py": 2, "memo.py:d": 1})
         with open(os.path.join(self.w.opt, "arh-tool-local", "pin"), "w") as f:
             f.write("0" * 40 + "\n")
         with open(os.path.join(self.w.opt, "arh-tool", "stray.txt"), "w") as f:
@@ -103,13 +103,21 @@ class ArhEnvTests(unittest.TestCase):
         code, out = self.w.main("doctor")
         self.assertEqual(code, 1)
         for item in ("push の前の門と pin（全てのクローン）", "共有の写しの版 ＝ pin", "共有の写しに手の変更が無い",
-                     "gh のログイン", "Claude Code", "環境の印", "作業の紙（T）"):
+                     "gh のログイン", "Claude Code", "環境の印", "作業の紙（D）"):
             self.assertIn(f"| {item} | 外れ |", out)
             self.assertIn(f"== 次に流す命令（{item}）：", out)
-        self.assertIn("| 作業の紙（K） | 通った |", out)
+        self.assertIn("| 作業の紙（A） | 通った |", out)
         self.assertIn("別の環境を指す", out)
-        self.assertNotIn("作業の紙（A）", out)                              # 前の役の紙の行は出さない
         self.assertIn("== 外れ：7", out)
+
+    def test_doctor_papers_only_for_current_roles(self):
+        """前の役の作業の紙は見ない（書く人が居ないので、いつも外れになる）。"""
+        keep = arh_env.TEAM
+        arh_env.TEAM = type("T", (), {"current": "de", "duty": staticmethod(keep.duty)})()
+        self.addCleanup(setattr, arh_env, "TEAM", keep)
+        out = self.w.main("doctor")[1]
+        self.assertIn("作業の紙（D）", out)
+        self.assertNotIn("作業の紙（A）", out)
 
     def test_doctor_version_rows(self):
         """#328：main が先なのは知らせ。リリース・hook の写し・場所の写しの違いは外れ。"""
