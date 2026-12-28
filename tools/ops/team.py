@@ -265,7 +265,7 @@ def line(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
                 drift.append(f"場所の写し（{', '.join(bad[:3])}{' ほか' if len(bad) > 3 else ''}）")
         except (Stop, OSError, ValueError):
             drift.append("場所の写し（照らせない）")
-    tail = "無い" if not drift else f"{'・'.join(drift)}。{team.title(team.lead('user'))} と {team.title(team.lead('merge'))} へ"
+    tail = "無い" if not drift else f"{'・'.join(drift)}。{team.title(team.lead('user'))}と {team.title(team.lead('merge'))}へ"
     print(f"【版】規則と道具 v{version}（{head[:7] or '読めない'}）。ずれ：{tail}。", file=out)
     return 0
 

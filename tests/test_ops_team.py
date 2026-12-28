@@ -345,7 +345,7 @@ class VersionTests(Base):
                 self.write(path, "0" * 40 + "\n")
                 t = self.line()
                 self.assertIn(word, t)
-                self.assertRegex(t, "。.+ と .+ へ。$")
+                self.assertRegex(t, "。.+と .+へ。$")
                 with open(path, "wb") as f:
                     f.write(before)
         self.assertIn("ずれ：無い", self.line())
