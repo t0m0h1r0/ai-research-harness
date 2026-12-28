@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -142,12 +143,24 @@ def _is_probe_only(cmd: str) -> bool:
     return not re.search(r"(>|\b(rm|mv|cp|git\s+(commit|push|merge)|python3?|bash\s+\S+\.sh|make|pytest)\b)", cmd)
 
 
+# 引用符の外の \x（そのまま）・単一の引用符・二重の引用符を、左から順に切り出す
+QUOTED = re.compile(r"""(\\.|'[^']*'|"(?:[^"\\]|\\.)*")""", re.S)
+
+
+def _key(cmd: str) -> str:
+    """数え方の鍵（#320）：命令の**全部の字**の要約値。引用符の外の空白の並びだけを 1 つにそろえ、引用符の中は替えない。
+    命令の字そのものは、状態の置き場に残さない。"""
+    parts = QUOTED.split(cmd.strip())
+    text = "".join(p if i % 2 else re.sub(r"\s+", " ", p) for i, p in enumerate(parts))
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
 def repeated(session: str, cmd: str, now: float, state_dir: str = STATE_DIR) -> str | None:
-    """同じ会話で、同じ確かめだけの命令を WINDOW 秒の間に REPEAT 回より多く流したか（置き換えの防ぎ）。"""
-    cmd = strip_text(cmd)
-    if not session or not _is_probe_only(cmd):
+    """同じ会話で、同じ確かめだけの命令を WINDOW 秒の間に REPEAT 回より多く流したか（置き換えの防ぎ）。
+    数える対象かは、本文・引用符の中を取り除いた字で決める。同じ命令かは、取り除く前の字で決める。"""
+    if not session or not _is_probe_only(strip_text(cmd)):
         return None
-    key = re.sub(r"\s+", " ", cmd.strip())[:300]
+    key = _key(cmd)
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", session)[:80]
     path = os.path.join(state_dir, safe + ".json")
     try:

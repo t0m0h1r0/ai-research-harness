@@ -136,6 +136,41 @@ class DecideTests(unittest.TestCase):
         self.assertIsNone(self.dec(cmd, session="s2", now=1100.0))                # 会話ごとに数える
         self.assertIsNone(self.dec(cmd, now=1000.0 + nw.WINDOW + 200))            # 窓の外は数えない
 
+    def _burst(self, cmds, session):
+        """続けて流した時に、何番目が止まったか（1 始まり。止まらなければ None）。"""
+        for i, c in enumerate(cmds):
+            if self.dec(c, session=session, now=2000.0 + i) is not None:
+                return i + 1
+        return None
+
+    def test_different_searches_are_counted_apart(self):                        # #320
+        many = {
+            "single": [f"git grep -n '{w}' -- docs/n.md" for w in "abcdef"],
+            "double": [f'git grep -n "{w}" -- docs/n.md' for w in "abcdef"],
+            "tail": ["grep -n a " + "p" * 300 + w for w in "abcdef"],
+            "inside-spaces": ["grep -n 'a b' f", "grep -n 'a  b' f", "grep -n 'a   b' f", "grep -n 'a    b' f"],
+            "substitution": [f'ls "$(cat {w})"' for w in "abcdef"],
+        }
+        for name, cmds in many.items():
+            with self.subTest(name):
+                self.assertIsNone(self._burst(cmds, name))
+
+    def test_the_same_probe_stops_at_the_same_count(self):                      # #320：直す前と同じ回数
+        for i, cmd in enumerate(["git grep -n 'a' -- d", 'gh api "repos/o/r" -q .x', "grep -n a " + "p" * 400]):
+            with self.subTest(cmd=cmd[:40]):
+                self.assertEqual(self._burst([cmd] * 6, f"same{i}"), nw.REPEAT + 1)
+        spaced = ["ls  -l 'a b'", "ls -l  'a b'", "ls\t-l 'a b'", "  ls -l 'a b' "]   # 引用符の外の空白の違いは同じ物
+        self.assertEqual(self._burst(spaced, "spaces"), nw.REPEAT + 1)
+
+    def test_state_keeps_no_command_text(self):                                 # #320
+        for i in range(nw.REPEAT):
+            self.dec("grep -n 'SECRETWORD' plainfile", session="st", now=3000.0 + i)
+        for name in os.listdir(self.tmp.name):
+            with open(os.path.join(self.tmp.name, name)) as f:
+                text = f.read()
+            for word in ("SECRETWORD", "plainfile", "grep"):
+                self.assertNotIn(word, text)
+
     def test_quoted_probe_words_are_not_counted(self):
         # 投稿の本文（引用符の中）の確かめの語は、連打に数えない（E の #142 の重要 1 の類型）
         for i in range(nw.REPEAT + 3):
