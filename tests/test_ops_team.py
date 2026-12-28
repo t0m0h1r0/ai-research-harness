@@ -401,20 +401,17 @@ class RoleFromTalkTests(Base):
         return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
 
     def test_the_waits_table_follows_the_talk_in_all_three_places(self):
-        t = self.talk("【K 整備】", SONNET)
         for name, cwd in self.forms("k", "p"):
-            for how, d in (("題", {"session_title": "【K 整備】"}), ("記録", {"transcript_path": t})):
-                with self.subTest(name, how=how):
-                    got = self.text(cwd, **d)
-                    self.assertIn("【役割 K の待ちの今の状態", got)
-                    self.assertIn(f"表 --work {self.place} table k", got)
-                    self.assertIn("--brief --role k", got)
-                    self.assertNotIn("役割 P の", got)
+            with self.subTest(name):
+                got = self.text(cwd, session_title="【K 整備】")
+                self.assertIn("【役割 K の待ちの今の状態", got)
+                self.assertIn(f"表 --work {self.place} table k", got)
+                self.assertIn("--brief --role k", got)
+                self.assertNotIn("役割 P の", got)
 
     def test_an_unreadable_title_falls_back_to_the_place(self):
-        t = self.talk(None, SONNET)
-        for d in ({}, {"session_title": "CREST の仕事"}, {"session_title": "K3 の窓"}, {"session_title": "【Z 何か】"}, {"transcript_path": t},
-                  {"transcript_path": os.path.join(self.base, "none.jsonl")}, {"transcript_path": "a\0b"}):
+        t = self.talk("【K 整備】", SONNET)                     # 始めの hook は、会話の記録を開かない（題は入力の session_title だけ）
+        for d in ({}, {"session_title": "CREST の仕事"}, {"session_title": "K3 の窓"}, {"session_title": "【Z 何か】"}, {"transcript_path": t}):
             with self.subTest(d=d):
                 self.assertIn("table v", self.text(os.path.join(self.place, "session-v"), **d))
                 got = self.text(self.place, **d)
@@ -448,6 +445,8 @@ class RoleFromTalkTests(Base):
         v = os.path.join(self.place, "session-v")
         spoof = {"type": "user", "message": {"content": '{"type": "custom-title", "customTitle": "【P 統括】"}'}}
         other = {"type": "ai-title", "aiTitle": "【P 統括】"}
+        for p in (os.path.join(self.base, "none.jsonl"), "a\0b"):
+            self.assertEqual(self.hook(transcript_path=p), "", repr(p))
         for title in (None, "CREST の仕事", "K3 の窓"):
             t = self.talk(title, SONNET, extra=[spoof, other])
             self.assertEqual(self.hook(transcript_path=t), "", title)

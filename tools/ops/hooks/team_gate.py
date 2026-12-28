@@ -31,6 +31,7 @@ import roles as _roles  # noqa: E402
 import session_start  # noqa: E402
 
 TAIL = 1 << 20
+TITLE_CHUNK, TITLE_MAX = 1 << 20, 16 << 20          # 記録の末から題を探す、1 回の読みと上限（バイト）
 WAIT = 20                      # 0.1 秒ずつ
 FAMILY = re.compile(r"claude-(opus|sonnet|fable)-")
 
@@ -69,9 +70,35 @@ def model_of(p: dict) -> str:
     return ""
 
 
+def transcript_title(path: str) -> str:
+    """会話の記録の、最後の題（型が custom-title・agent-name の行）。読めない・無い時は ""。本文の中の同じ字は読まない。"""
+    try:
+        with open(path, "rb") as f:
+            end = pos = f.seek(0, os.SEEK_END)
+            rest = b""
+            while pos > 0 and end - pos < TITLE_MAX:
+                n = min(TITLE_CHUNK, pos)
+                pos -= n
+                f.seek(pos)
+                lines = (f.read(n) + rest).split(b"\n")
+                rest = lines.pop(0) if pos > 0 else b""          # 先頭の切れた行は、次の読みにつなぐ
+                for ln in reversed(lines):
+                    if b'"custom-title"' not in ln and b'"agent-name"' not in ln:
+                        continue
+                    try:
+                        d = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if isinstance(d, dict) and d.get("type") in ("custom-title", "agent-name"):
+                        return str(d.get("customTitle") or d.get("agentName") or "")
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
 def talk_of(path: str, team: _roles.Team) -> str:
     """会話の記録の題の頭の、今の役の ID。読めなければ ""。"""
-    r = session_start.title_role(session_start.transcript_title(path)) if path else ""
+    r = session_start.title_role(transcript_title(path)) if path else ""
     return r if r in tuple(team.current) else ""
 
 
