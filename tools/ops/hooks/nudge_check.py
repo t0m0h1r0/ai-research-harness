@@ -18,8 +18,8 @@ GitHub が読めない・時間切れ・記録が読めない・書けない。�
 それより後の時刻に、会話どうしの送りの道具で、その名の全部を含む本文を誤りなく送った呼び出しが会話の記録に無ければ、回の終わりを止めて固定の
 1 行を返す。同じ知らせで止めるのは 1 回だけで、止めた事を書けない時は止めない。役は会話の題（#332）、読めなければ場所の名。指図と窓口の役
 （P 統括）は止めない。読めない・壊れている・どんな異常でも通す。安全の境界ではない。
-台本が落ちて走行中のまま残った本は「止まった疑い」として数える（run_names の read と同じ見分け）。居るか確かめられない本（欄が無い・PID の
-名前空間が違う・/proc が読めない）は数えない：走っている本に止まった知らせを送らせないため。run_names の show は「分からない」で鳴る。
+台本が落ちて走行中のまま残った本は「止まった疑い」として数える（run_names の read と同じ見分け。先に起動の印を見て、今の起動と違えば居ない：
+機械か入れ物の再起動）。居るか確かめられない本（印や欄が無い・読めない・同じ起動で PID の名前空間が違う・/proc が読めない）は数えない：走っている本に止まった知らせを送らせないため。run_names の show は「分からない」で鳴る。
 """
 
 from __future__ import annotations
@@ -118,17 +118,32 @@ def pid_ns() -> str | None:
         return None
 
 
+def proc_start(pid: int) -> str:
+    """/proc の始まりの刻み。終わった物は ""。読めなければ例外。"""
+    with open(f"/proc/{int(pid)}/stat") as f:
+        x = f.read().rsplit(")", 1)[1].split()
+    return "" if x[0] in "ZX" else x[19]
+
+
+def init_mark() -> str | None:
+    """起動の印の片方：/proc/1 の始まりの刻み（入れ物の再起動で替わる）。読めなければ None。"""
+    try:
+        return proc_start(1) or None
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def alive(e: dict) -> bool | None:
     """記録の行を書いたプロセスが、True：居る／False：居ない／None：分からない（研究の run_names.ikiteru と同じ見分け）。"""
-    boot = boot_id()
-    if e.get("boot") and boot and e["boot"] != boot:
+    boot, init = boot_id(), init_mark()
+    if any(e.get(k) and now and e[k] != now for k, now in (("boot", boot), ("init", init))):     # 起動の印を先に見る
         return False
-    if not (e.get("pid") and e.get("start") and e.get("boot") and e.get("ns")) or not boot or e["ns"] != pid_ns():
+    if not (e.get("boot") and e.get("init") and boot and init):
+        return None
+    if not (e.get("pid") and e.get("start") and e.get("ns")) or e["ns"] != pid_ns():
         return None
     try:
-        with open(f"/proc/{int(e['pid'])}/stat") as f:
-            x = f.read().rsplit(")", 1)[1].split()
-        return x[0] not in "ZX" and x[19] == e["start"]          # 同じ PID でも刻みが違えば、別のプロセス
+        return proc_start(e["pid"]) == e["start"]               # 同じ PID でも刻みが違えば、別のプロセス
     except (FileNotFoundError, ProcessLookupError):
         return False
     except (OSError, ValueError, TypeError, IndexError, OverflowError):
@@ -136,7 +151,7 @@ def alive(e: dict) -> bool | None:
 
 
 def writer(e: dict) -> tuple:
-    return (e.get("pid"), e.get("start"), e.get("boot"), e.get("ns"))
+    return (e.get("pid"), e.get("start"), e.get("boot"), e.get("init"), e.get("ns"))
 
 
 def notices(path: str) -> list[dict]:

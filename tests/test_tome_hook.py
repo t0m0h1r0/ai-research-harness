@@ -147,7 +147,7 @@ def me(**kae):
     """この試験のプロセスが書いた行の欄（None は欄を消す）。"""
     with open(f"/proc/{os.getpid()}/stat") as f:
         start = f.read().rsplit(")", 1)[1].split()[19]
-    d = dict(pid=os.getpid(), start=start, boot=N.boot_id(), ns=N.pid_ns())
+    d = dict(pid=os.getpid(), start=start, boot=N.boot_id(), init=N.init_mark(), ns=N.pid_ns())
     d.update(kae)
     return {k: v for k, v in d.items() if v is not None}
 
@@ -179,6 +179,28 @@ class GoneScriptTests(Base):
                 got = self.go()["reason"]
                 self.assertIn("止まった疑いの本（台本が居ない） a｜", got)
                 self.assertIsNone(self.go())
+
+    def test_another_start_of_the_container_is_counted_before_the_namespace(self):
+        self.running(me(init="1x", ns="pid:[1]"))                   # 作り物の印。再起動の後は、名前空間も違う
+        got = self.go()["reason"]
+        self.assertIn("止まった疑いの本（台本が居ない） a｜", got)
+        for value in (N.boot_id(), N.pid_ns()):                     # 環境の識別は、返す行にも、止めた記録にも出ない
+            self.assertNotIn(value, got)
+            with open(os.path.join(self.place, "tome-record.jsonl"), encoding="utf-8") as f:
+                self.assertNotIn(value, f.read())
+
+    def test_same_start_and_the_script_is_there(self):
+        self.running(me())
+        self.assertIsNone(self.go())
+
+    def test_no_start_mark_is_not_counted(self):
+        for name, writer in (("init が無い", me(init=None, start="1")), ("印が両方無い", me(init=None, boot=None, start="1"))):
+            with self.subTest(name):
+                self.running(writer)
+                self.assertIsNone(self.go())
+        self.running(me(start="1"))                                 # 今の印が読めない
+        with mock.patch.object(N, "init_mark", return_value=None):
+            self.assertIsNone(self.go())
 
     def test_cannot_tell_is_not_counted(self):
         for name, writer in (("名前空間が違う", me(ns="pid:[1]")), ("刻みが無い", me(start=None)), ("boot が無い", me(boot=None)),
