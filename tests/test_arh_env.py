@@ -38,11 +38,28 @@ class World:
                                    env=GIT_ENV).stdout.strip()
         with open(os.path.join(self.opt, "arh-tool-local", "pin"), "w") as f:
             f.write(self.head + "\n")
+        self.release = self.head                    # 偽の release_check.py が返す版
+        hooks = os.path.join(self.opt, "arh-hooks")
+        src = os.path.join(tool, "tools", "ops", "hooks")
+        os.makedirs(hooks)
+        os.makedirs(src)
+        for n in ("session_start.py", "no_wait.py"):
+            for d in (hooks, src):
+                with open(os.path.join(d, n), "w") as f:
+                    f.write(n + "\n")
+        subprocess.run(g + ["add", "-A"], check=True, env=GIT_ENV)        # 写しに手の変更が無い形
+        subprocess.run(g + ["commit", "-qm", "hooks"], check=True, env=GIT_ENV)
+        self.head = self.release = subprocess.run(["git", "-C", tool, "rev-parse", "HEAD"], capture_output=True, text=True,
+                                                  env=GIT_ENV).stdout.strip()
+        with open(os.path.join(self.opt, "arh-tool-local", "pin"), "w") as f:
+            f.write(self.head + "\n")
 
     def run(self, argv, **kw):
         self.calls.append(list(argv))
         if argv[0] == "git":
             return subprocess.run(argv, env=GIT_ENV, **kw)
+        if argv[0] == "gh" and argv[1] == "api":
+            return subprocess.CompletedProcess(argv, self.codes.get("compare", 0), "19\n", "")
         if argv[0] == "gh":
             c = self.codes.get("gh", 0)
             return subprocess.CompletedProcess(argv, c, "Logged in. Token: gho_" + "x" * 8 + "\n", "")
@@ -52,6 +69,8 @@ class World:
         name = os.path.basename(argv[2])                                       # python3 -I <道具>
         key = name + ("" if name != "memo.py" else ":" + argv[-1])
         c = self.codes.get(key, self.codes.get(name, 0))
+        if name == "release_check.py" and c == 0:
+            return subprocess.CompletedProcess(argv, 0, f"== 流す版：v0.8.3（{self.release[:7]}）\n{self.release}\n", "")
         return subprocess.CompletedProcess(argv, c, f"{name} の出力\n", "")
 
     def main(self, cmd):
@@ -91,6 +110,42 @@ class ArhEnvTests(unittest.TestCase):
         self.assertIn("別の環境を指す", out)
         self.assertIn("== 外れ：7", out)
 
+    def test_doctor_papers_only_for_current_roles(self):
+        """前の役の作業の紙は見ない（書く人が居ないので、いつも外れになる）。"""
+        keep = AE.TEAM
+        AE.TEAM = __import__("copy").copy(keep)
+        AE.TEAM.current = keep.current.replace("a", "")
+        self.addCleanup(setattr, AE, "TEAM", keep)
+        out = self.w.main("doctor")[1]
+        self.assertIn("作業の紙（D）", out)
+        self.assertNotIn("作業の紙（A）", out)
+
+    def test_doctor_version_rows(self):
+        """#328：main が先なのは知らせ。リリース・hook の写し・場所の写しの違いは外れ。"""
+        code, out = self.w.main("doctor")
+        self.assertEqual(code, 0, out)
+        self.assertIn("| main は写しの何 commit 先か | 知らせ | 19 commit 先 |", out)
+        self.assertIn("| 場所の写し（team.py check） | 知らせ |", out)
+        self.w.release = "0" * 40
+        code, out = self.w.main("doctor")
+        self.assertEqual(code, 1)
+        self.assertIn("：更新漏れ", out)
+        self.assertIn("== 外れ：1", out)
+        self.w.release = self.w.head
+        with open(os.path.join(self.w.opt, "arh-hooks", "no_wait.py"), "w") as f:
+            f.write("古い\n")
+        os.makedirs(os.path.join(self.w.home, "team"))
+        open(os.path.join(self.w.home, "team", ".arh-team"), "w").close()
+        self.w.codes["team.py"] = 1
+        code, out = self.w.main("doctor")
+        self.assertIn("| hook の写し ＝ 共有の写し | 外れ | 違う・無い：no_wait.py |", out)
+        self.assertIn("| 場所の写し（team.py check） | 外れ |", out)
+        self.assertIn("== 外れ：2", out)
+        self.w.codes.update({"release_check.py": 1, "compare": 1, "team.py": 0})
+        code, out = self.w.main("doctor")
+        self.assertIn("最新のリリースを読めない", out)
+        self.assertIn("| main は写しの何 commit 先か | 知らせ | 読めない |", out)
+
     def test_doctor_never_writes_the_shared_copy_index(self):
         """#240 E 7528447165 と同じ守り：共有の写しの .git/index を書き換えない（--no-optional-locks）。"""
         tool = os.path.join(self.w.opt, "arh-tool")
@@ -126,7 +181,8 @@ class ArhEnvTests(unittest.TestCase):
         self.w.main("status")
         self.w.main("doctor")
         self.assertEqual(sorted(os.walk(self.w.root)), before)
-        self.assertFalse([c for c in self.w.calls if c[0] == "gh" and c[1:2] != ["auth"]])
+        gh = [c for c in self.w.calls if c[0] == "gh" and c[1:2] != ["auth"]]
+        self.assertTrue(all(c[1] == "api" and "/compare/" in c[2] and c[3:] == ["--jq", ".ahead_by"] for c in gh), gh)
 
 
 if __name__ == "__main__":

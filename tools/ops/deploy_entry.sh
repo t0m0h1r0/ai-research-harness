@@ -13,7 +13,7 @@
 # 止まった時は `=== DEPLOY STOP step=<段> ===` と、次に流す命令の 1 行。
 set -u
 ENTRY_REV=${ENTRY_REV:-}
-RC_SHA=958df12deb17fd83274dcc5d6b451f2975ef8ae87a473f0b87c5c9b23946fe6d                       # この版の tools/ops/release_check.py の SHA-256（試験が照らす）
+RC_SHA=1d90b999934e324b5c5aa16327c3d5dad11a082094187105a5a05cb271fe77fc                       # この版の tools/ops/release_check.py の SHA-256（試験が照らす）
 REPO=https://github.com/t0m0h1r0/ai-research-harness
 stop() { echo "=== DEPLOY STOP step=$1 ==="; echo "== 次：$2"; exit 1; }
 # 1：ホストの検査（利用者の文の版 4 と同じ 4 つの条件）
