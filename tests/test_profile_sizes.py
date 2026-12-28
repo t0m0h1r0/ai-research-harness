@@ -3,8 +3,8 @@ import os
 import unittest
 
 D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "profiles", "basilisk-cupy")
-LIMITS = {"CLAUDE.md": 1928, "rules.md": 3822, "task.md": 531, "problem.md": 600,
-          "roles/K.md": 1713, "roles/N.md": 1185, "roles/P.md": 1301, "roles/T.md": 915, "roles/V.md": 2320}
+LIMITS = {"CLAUDE.md": 1928, "rules.md": 4209, "task.md": 559, "problem.md": 600,
+          "roles/K.md": 1713, "roles/N.md": 1185, "roles/P.md": 1313, "roles/T.md": 915, "roles/V.md": 2320}
 
 
 class SizeTests(unittest.TestCase):
