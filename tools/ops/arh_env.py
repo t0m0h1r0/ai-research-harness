@@ -17,6 +17,8 @@ status：環境の印（envmark.py status）・役割の状態（role.py status�
   どれかが読めなくても、ほかは出す（読めない段は「読めない」）。終了 0（読めた）／1（読めない段が在る）。
 doctor：前提の確かめ（読むだけ。何も直さない）。門と pin・共有の写しの版と変更・gh のログインの有無（値は出さない）・
   Claude Code の版・印の状態・各役割の作業の紙の在り（memo.py check）。外れた所ごとに「次に流す命令」を 1 行で出す。
+  版の行（#328）：最新の承認済みのリリースと写し（違えば「更新漏れ」）・hook の写し（session_start.py・no_wait.py）・場所の写し
+  （team.py check）。main が写しの何 commit 先かは「知らせ」で、外れに数えない。
   終了 0（全て通った）／1（外れが在る）。
 status・doctor は書く物が無い（GitHub・印・作業の場所・設定のどれにも書かない）。
 backup：preserve.py を呼ぶだけ（置き先は非公開の保全の置き場。追記だけ）。
@@ -287,8 +289,46 @@ def status(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     return 1 if unread else 0
 
 
+HARNESS = "t0m0h1r0/ai-research-harness"
+
+
+def version_rows(a: argparse.Namespace, run: Callable[..., Any], home: str, head: str) -> list[tuple[str, bool | None, str, str]]:
+    """4 つの版の見分けの行（#328）。通ったの None は「知らせ」（外れに数えない）。head は共有の写しの版（読めなければ ""）。"""
+    rows: list[tuple[str, bool | None, str, str]] = []
+    tool_dir = os.path.join(a.opt, "arh-tool")
+    code, text = call(run, tool("release_check.py"), timeout=300)
+    lines = text.strip().splitlines()
+    T = lines[-1] if code == 0 and lines and re.fullmatch(r"[0-9a-f]{40}", lines[-1]) else ""
+    if T:
+        m = re.search(r"流す版：(v[0-9.]+)", lines[0])
+        seen = f"リリース {m.group(1) if m else '?'}（{T[:7]}）・写し {head[:7] or '読めない'}" + ("" if head == T else "：更新漏れ")
+    else:
+        seen = "最新のリリースを読めない：" + (lines[0][:80] if lines else "出力が無い")
+    rows.append(("最新のリリース ＝ 共有の写し", bool(T) and head == T, seen,
+                 f"python3 -I {HERE}/arh_env.py --work {a.work} update（承認の後に人が流す）"))
+    off = []
+    for name in ("session_start.py", "no_wait.py"):
+        got = _sha_file(os.path.join(a.opt, "arh-hooks", name))
+        if got is None or got != _sha_file(os.path.join(tool_dir, "tools", "ops", "hooks", name)):
+            off.append(name)
+    rows.append(("hook の写し ＝ 共有の写し", not off, "違う・無い：" + "・".join(off) if off else "同じ（session_start.py・no_wait.py）",
+                 f"hook の写しを置き直す承認済みの文を {TEAM.title(TEAM.lead('merge'))} に聞く（session_start.py は team.py hook）"))
+    place = _roles.place_of(a.work) or _roles.place_of(os.path.join(home, "team"))
+    if place:
+        team_py = os.path.join(tool_dir, "tools", "ops", "team.py")
+        code, text = call(run, [sys.executable, "-I", team_py, "check", place])
+        rows.append(("場所の写し（team.py check）", code == 0, (text.strip().splitlines() or ["読めない"])[-1][:120],
+                     f"python3 -I {team_py} fix {place}（人が流す）"))
+    else:
+        rows.append(("場所の写し（team.py check）", None, "新しい体制の場所が無い（照らしていない）", ""))
+    code, text = call(run, ["gh", "api", f"repos/{HARNESS}/compare/{head}...main", "--jq", ".ahead_by"]) if head else (None, "")
+    ahead = text.strip() if code == 0 and text.strip().isdigit() else ""
+    rows.append(("main は写しの何 commit 先か", None, f"{ahead} commit 先" if ahead else "読めない", ""))
+    return rows
+
+
 def doctor(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> int:
-    rows: list[tuple[str, bool, str, str]] = []                 # (項目, 通った, 読んだ物, 次に流す命令)
+    rows: list[tuple[str, bool | None, str, str]] = []          # (項目, 通った, 読んだ物, 次に流す命令)
     code, _ = call(run, tool("restore.py", "--work", a.work, "--opt", a.opt, "--check-gates"))
     rows.append(("push の前の門と pin（全てのクローン）", code == 0, f"終了 {code}",
                  f"python3 -I {HERE}/restore.py --work {a.work} --check-gates（門の無いクローンは、その持ち主が門を置く）"))
@@ -315,14 +355,16 @@ def doctor(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     rows.append(("環境の印", c5 == 0, {0: "この環境が書いてよい", 2: "別の環境を指す", 3: "印が無い", 4: "この環境が手放した"}.get(
         c5 if c5 is not None else -1, "読めない"), f"python3 -I {HERE}/envmark.py --work {a.work} status（別の環境を指す時は、"
                                                   "その環境が止まった事を人が確かめてから claim）"))
-    for r in ROLES:
+    for r in TEAM.current:                          # 前の役の紙は、書く人が居ないので見ない
         c6, _ = call(run, tool("memo.py", "--work", a.work, "check", r))
         rows.append((f"作業の紙（{r.upper()}）", c6 == 0, f"終了 {c6}", f"役割 {r.upper()} が作業の紙を書く（memo.py template）"))
+    h = head.strip() if c1 == 0 and re.fullmatch(r"[0-9a-f]{40}", head.strip()) else ""
+    rows += version_rows(a, run, home, h)
     print("| 項目 | 結果 | 読んだ物 |", file=out)
     print("| --- | --- | --- |", file=out)
     for name, ok, seen, _ in rows:
-        print(f"| {name} | {'通った' if ok else '外れ'} | {seen} |", file=out)
-    bad = [(n, nxt) for n, ok, _, nxt in rows if not ok]
+        print(f"| {name} | {'知らせ' if ok is None else '通った' if ok else '外れ'} | {seen} |", file=out)
+    bad = [(n, nxt) for n, ok, _, nxt in rows if ok is False]
     for n, nxt in bad:
         print(f"== 次に流す命令（{n}）：{nxt}", file=out)
     print(f"== 外れ：{len(bad)}", file=out)

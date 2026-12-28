@@ -12,6 +12,8 @@ F の harness #65）。規約・研究の目的・いまのタスク・未解決
 - #272 の順 4（G 7881423538 の 5 節、B 7881428376 の受け）：役割の次の作業（`waits.py next <役割> --json`）から、主・次・予備の
   それぞれの先頭の READY を足す。table と並んで流し（2 つの糸。それぞれ TIMEOUT 秒）、合わせても設定の上限の内に収める。
   読めない時は「確かめられなかった」で、「作業が無い」とは書かない。各欄は MAX_FIELD 字で切る（コメントの文をそのまま流し込まない）。
+- #328：`team.py line <cwd>` の 1 行（動いている規則と道具の版、pin・場所の写し・hook の写しのずれ。網を使わない）を、決まった文の
+  すぐ後に足す。ほかの 2 つと並んで流す。`team.py models` が、会話の記録のこの行を読む。
 """
 
 from __future__ import annotations
@@ -163,6 +165,23 @@ def board(cwd: str, title: str = "", run=subprocess.run) -> str:
     return head + "\n".join(_cut(ln) for ln in p.stdout.strip().splitlines()[:10])
 
 
+def version_line(cwd: str, run=subprocess.run) -> str:
+    """動いている版とずれの 1 行（team.py line。#328）。読めなければ「確かめられなかった」で、「ずれは無い」とは書かない。"""
+    tool = os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "tools", "ops", "team.py")
+    bad = "\n\n【版】確かめられなかった（{}）。ずれが無い、とは読まない。"
+    try:
+        p = run([sys.executable, "-I", tool, "line", cwd or "."], capture_output=True, text=True, timeout=TIMEOUT,
+                stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return bad.format(f"{TIMEOUT} 秒で打ち切った")
+    except OSError as e:
+        return bad.format(type(e).__name__)
+    first = ((p.stdout or "").strip().splitlines() or [""])[0]
+    if p.returncode != 0 or not first.startswith("【版】"):
+        return bad.format(f"終了 {p.returncode}")
+    return "\n\n" + first[:600]
+
+
 def sections(cwd: str, title: str = "") -> str:
     """待ちの表と次の作業を並んで読む（それぞれの異常は、それぞれの節に閉じる）。新しい体制の場所では、次の作業の代わりに board。"""
     def safe(fn, label):
@@ -170,11 +189,13 @@ def sections(cwd: str, title: str = "") -> str:
             return fn(cwd)
         except Exception as e:                   # noqa: BLE001
             return f"\n\n【{label}】確かめられなかった（{type(e).__name__}）。" + ("待ちは全て「分からない」として扱う。\n" + NOTE
-                                                                                 if label == "待ちの今の状態" else "作業が無い、とは読まない。")
-    with ThreadPoolExecutor(max_workers=2) as ex:
+                                                                                 if label == "待ちの今の状態" else "ずれが無い、とは読まない。"
+                                                                                 if label == "版" else "作業が無い、とは読まない。")
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        v = ex.submit(safe, version_line, "版")
         a = ex.submit(safe, waits_table, "待ちの今の状態")
         b = ex.submit(safe, (lambda c: board(c, title)) if in_team(cwd) else work_section, "次の作業")
-        return a.result() + b.result()
+        return v.result() + a.result() + b.result()
 
 
 def output(extra: str = "", text: str = TEXT) -> dict:
