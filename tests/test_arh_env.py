@@ -113,7 +113,8 @@ class ArhEnvTests(unittest.TestCase):
     def test_doctor_papers_only_for_current_roles(self):
         """前の役の作業の紙は見ない（書く人が居ないので、いつも外れになる）。"""
         keep = AE.TEAM
-        AE.TEAM = type("T", (), {"current": "de", "duty": staticmethod(keep.duty)})()
+        AE.TEAM = __import__("copy").copy(keep)
+        AE.TEAM.current = keep.current.replace("a", "")
         self.addCleanup(setattr, AE, "TEAM", keep)
         out = self.w.main("doctor")[1]
         self.assertIn("作業の紙（D）", out)
