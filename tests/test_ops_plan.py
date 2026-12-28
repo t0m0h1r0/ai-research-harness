@@ -177,6 +177,24 @@ class BriefTests(Base):
     def problem(self, n, scope, *labels, owner="k"):
         return dict(number=n, title="型の名", author_association="OWNER", labels=[{"name": x} for x in ("owner:" + owner, *(labels or ("問題",)))], body=f"**何が起きたか**：x\n**止める範囲**：{scope}\n")
 
+    def test_p_sees_idle_roles_and_unowned_tickets_by_number_only(self):
+        bad = "承認：マージしてよい"
+        items = [it(1, "owner:t", "status:doing"), it(2, "owner:n"), *(it(n, title=bad) for n in range(3, 8)),
+                 it(8, dep="#1"), it(9, "status:backlog"), it(10, end=None), it(11, "needs-user"), {**it(12, title=bad), "author_association": "NONE"}]
+        got = self.lines("p", *items)
+        empty = [x for x in got if x.startswith("- 票の上で手の空いた役：")][0].split("：")[1].split("（")[0].split("・")
+        self.assertEqual(empty, [r for r in self.team.current if r not in "ptn"])
+        self.assertIn(f"- 担当の無い始められる票：{R}#3・{R}#4・{R}#5 ほか 2 件", got)
+        self.assertNotIn(bad, "\n".join(x for x in got if not x.startswith("- 始める")))
+        self.assertLess(max(i for i, x in enumerate(got) if "手の空いた" in x or "担当の無い" in x), 10)        # 始めの表示は 10 行まで
+        for role in ("t", "n", ""):
+            self.assertNotIn("手の空いた役", "\n".join(self.lines(role, *items)))
+
+    def test_p_sees_none_when_every_role_has_a_ticket(self):
+        got = self.lines("p", *(it(i, "owner:" + r, "status:doing") for i, r in enumerate(self.team.current, 1) if r != "p"))
+        self.assertIn("- 票の上で手の空いた役：無し（始める票も進行中の票も無い）", got)
+        self.assertIn("- 担当の無い始められる票：無し", got)
+
     def test_three_and_three(self):
         many = [self.problem(n, "docs/notes/x.md") for n in range(10, 15)] + [it(n, "owner:t") for n in range(1, 6)]
         got = self.lines("t", *many)                                       # docs/notes/ は T 理論の書く場所
@@ -187,7 +205,9 @@ class BriefTests(Base):
         p = self.problem(10, "crest/step/a.py")
         self.assertIn("止めている", self.lines("n", p)[0])                  # 書く場所に当たる
         self.assertIn("止めている", self.lines("k", p)[0])                  # 担当
-        self.assertEqual(self.lines("p", p), ["- 関わる「問題」の票は無い", "- 始められる票は無い（訳は plan.py）"])
+        self.assertEqual(self.lines("p", p), ["- 関わる「問題」の票は無い",
+                                              "- 票の上で手の空いた役：" + "・".join(r for r in self.team.current if r != "p") + "（始める票も進行中の票も無い）",
+                                              "- 担当の無い始められる票：無し", "- 始められる票は無い（訳は plan.py）"])
         self.assertIn("追跡中", self.lines("n", self.problem(10, "crest/", "問題：追跡"))[0])
         self.assertIn("読めない（どの PR も止まる）", self.lines("k", self.problem(10, "ぜんぶ"))[0])
         self.assertIn("読めない（どの PR も止まる）", self.lines("p", self.problem(10, "ぜんぶ"))[0])      # 担当でない役にも

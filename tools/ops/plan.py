@@ -350,10 +350,28 @@ def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
     hidden |= unseen | {t["id"] for t, _ in start if t["id"] not in trusted}
     mine = [x for x in start if x[0]["id"] in trusted]
     out += [f"- 始める：{t['id']} {plain(t['title'])}" + (f"（{'・'.join(notes)}）" if notes else "") for t, notes in mine[:3]]
+    if role == "p":
+        out += spare(state, res, team)
     out.append("- 台帳と利用枠は見ていない（始める前に plan.py）" if mine else "- 始められる票は無い（訳は plan.py）")
     if hidden:
         out.append(f"- 書き手が確かめられない票 {len(hidden)} 件は、ここに出さない")
     return out
+
+
+def spare(state: dict, res: dict, team: _roles.Team) -> list[str]:
+    """P 統括の始めの表示の 2 行（harness#315）：票の上で手の空いた役と、担当の無い始められる票。役の字と番号だけ。
+    手が空く＝その役の開いた票に status:doing が無く、始める票も無い（会話が動いているかは見ない）。"""
+    rows = [(x, ticket(repo, x, team)) for repo, items in state["items"].items() for x in items]
+    open_ = {t["id"] for _, t in rows}
+    busy = {t["owner"] for _, t in rows if "status:doing" in t["labels"]} | {t["owner"] for t, _ in res["start"]}
+    empty = [r for r in team.current if r != "p" and r not in busy]
+    stay = {"type:epic", "status:doing", "status:review", "status:decision", "status:backlog", "needs-user"}
+    free = [t["id"] for _, t in rows
+            if t["trusted"] and not t["pr"] and not any(n.startswith("owner:") or n in stay for n in t["labels"])
+            and t["dep_known"] and t["end"] and not any(d in open_ and not soft for d, soft in t["deps"])]
+    more = f" ほか {len(free) - 3} 件" if len(free) > 3 else ""
+    return [f"- 票の上で手の空いた役：{'・'.join(empty) or '無し'}（始める票も進行中の票も無い）",
+            f"- 担当の無い始められる票：{'・'.join(free[:3]) or '無し'}{more}"]
 
 
 def ready(state: dict, res: dict) -> list[dict]:
