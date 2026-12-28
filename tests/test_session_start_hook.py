@@ -39,12 +39,13 @@ class SessionStartHookTests(unittest.TestCase):
         self.assertIn("additionalContext", json.loads(p.stdout)["hookSpecificOutput"])
 
     def test_reads_and_writes_nothing_itself(self):
-        """その 97＋#272 の順 4：hook が呼ぶのは waits.py の table・next と plan.py --brief（どれも読むだけ）の 3 つだけ。hook 自身はファイル・網を開かない。"""
+        """その 97＋#272 の順 4：hook が呼ぶのは waits.py の table・next と plan.py --brief・team.py line（どれも読むだけ）の 4 つだけ。hook 自身はファイル・網を開かない。"""
         with open(HOOK) as f:
             src = f.read()
         for bad in ("open(", "os.system", "urllib", "socket", "Popen", "shell=True", '"take"', '"done"', '"set"', '"clear"'):
             self.assertNotIn(bad, src)
-        self.assertEqual(src.count("run(["), 3)
+        self.assertEqual(src.count("run(["), 4)
+        self.assertIn('tool, "line", cwd', src)
         self.assertIn('tool, "--brief", *(["--role", role]', src)
         self.assertIn('"table", role]', src)
         self.assertIn('"next", role, "--json"]', src)
@@ -257,6 +258,28 @@ class NextWorkInHookTests(unittest.TestCase):
         self.assertIn("== 表（偽）", t)
         self.assertIn("- 次：x（K3・完了＝―）", t)
         self.assertLess(took, 7.5, f"{took:.1f} 秒")
+
+
+class VersionLineTests(unittest.TestCase):
+    """#328：動いている版とずれの 1 行。読めない時は「ずれは無い」と書かない。"""
+    def test_line_and_failures(self):
+        def ok(argv, **kw):
+            self.assertEqual((argv[1], argv[-2:], kw["timeout"]), ("-I", ["line", "/w/session-v"], SS.TIMEOUT))
+            return subprocess.CompletedProcess(argv, 0, "【版】規則と道具 v9.9.9（abcdef0）。ずれ：無い。\n", "")
+        self.assertEqual(SS.version_line("/w/session-v", run=ok), "\n\n【版】規則と道具 v9.9.9（abcdef0）。ずれ：無い。")
+
+        def fails(code, out):
+            return lambda argv, **kw: subprocess.CompletedProcess(argv, code, out, "")
+
+        def slow(argv, **kw):
+            raise subprocess.TimeoutExpired("x", 7)
+
+        def gone(argv, **kw):
+            raise OSError("x")
+        for run_ in (fails(2, ""), fails(0, "別の字"), fails(1, "【版】x"), slow, gone):
+            t = SS.version_line("/w", run=run_)
+            self.assertIn("【版】確かめられなかった", t)
+            self.assertIn("ずれが無い、とは読まない", t)
 
 
 class CutTests(unittest.TestCase):

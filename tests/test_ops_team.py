@@ -299,6 +299,80 @@ class GateTests(Base):
         self.assertEqual(self.team("models", self.place)[0], 1)
 
 
+class VersionTests(Base):
+    """#328：始めの表示の 1 行（team.py line）と、models が読む版。写し・pin・hook の写し・場所の写しのずれを作り、どれも見つかる事。
+    main が先なだけでは外れない事は、line が main と網を読まない事で。"""
+    def setUp(self):
+        super().setUp()
+        self.build()
+        self.opt = os.path.join(self.d, "opt")
+        os.makedirs(self.opt)
+        os.rename(self.tool, os.path.join(self.opt, "arh-tool"))
+        self.tool = os.path.join(self.opt, "arh-tool")
+        self.prof = os.path.join(self.tool, "profiles", "basilisk-cupy")
+        self.write(os.path.join(self.tool, "arh", "__init__.py"), '__version__ = "9.9.9"\n')
+        self.git("init", "-q", "-b", "main")
+        self.write(os.path.join(self.tool, ".gitignore"), "__pycache__/\n")
+        self.git("add", "-A")
+        self.git("commit", "-qm", "a")
+        self.head = self.git("rev-parse", "HEAD")
+        self.pin = self.write(os.path.join(self.opt, "arh-tool-local", "pin"), self.head + "\n")
+        for n in ("session_start.py", "no_wait.py"):
+            os.makedirs(os.path.join(self.opt, "arh-hooks"), exist_ok=True)
+            shutil.copy(os.path.join(self.tool, "tools", "ops", "hooks", n), os.path.join(self.opt, "arh-hooks", n))
+        shutil.rmtree(self.place)                                    # 道具を移した後の道で、場所の写しを作り直す
+        self.build()
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.tool, "-c", "user.name=t", "-c", "user.email=t-at-example", "-c", "commit.gpgsign=false", *args],
+                              check=True, capture_output=True, text=True,
+                              env={"PATH": "/usr/bin:/bin", "HOME": self.home, "GIT_CONFIG_NOSYSTEM": "1"}).stdout.strip()
+
+    def line(self):
+        code, out = self.team("line", os.path.join(self.place, "session-v"))
+        self.assertEqual(code, 0, out)
+        return out.strip()
+
+    def test_each_drift_is_named(self):
+        self.assertEqual(self.line(), f"【版】規則と道具 v9.9.9（{self.head[:7]}）。ずれ：無い。")
+        for path, word in ((self.pin, "pin（"), (os.path.join(self.opt, "arh-hooks", "no_wait.py"), "hook の写し（no_wait.py）"),
+                           (os.path.join(self.opt, "arh-hooks", "session_start.py"), "hook の写し（session_start.py）"),
+                           (os.path.join(self.place, "CLAUDE.md"), "場所の写し（CLAUDE.md）"),
+                           (os.path.join(self.tool, "arh", "__init__.py"), "写しに手の変更")):
+            with self.subTest(word):
+                with open(path, "rb") as f:
+                    before = f.read()
+                self.write(path, "0" * 40 + "\n")
+                t = self.line()
+                self.assertIn(word, t)
+                self.assertRegex(t, "。.+と .+へ。$")
+                with open(path, "wb") as f:
+                    f.write(before)
+        self.assertIn("ずれ：無い", self.line())
+
+    def test_models_reads_the_last_start_line(self):
+        sid = os.path.join(self.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", self.place), "s1.jsonl")
+
+        def start(text):
+            return {"type": "attachment", "attachment": {"type": "hook_additional_context", "hookEvent": "SessionStart", "content": [text]}}
+
+        def table(*rows):
+            answer = {"type": "assistant", "message": {"model": OPUS}}
+            self.write(sid, "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in [*rows, answer]))
+            code, out = self.team("models", self.place, "--opt", self.opt)
+            self.assertEqual(code, 0, out)
+            return out
+        now = f"【正本から立ち上がる】\n\n【版】規則と道具 v9.9.9（{self.head[:7]}）。ずれ：無い。"
+        old = "【正本から立ち上がる】\n\n【版】規則と道具 v9.9.8（1234567）。ずれ：無い。"
+        self.assertIn(f"{self.head[:7]}（写しと同じ）", table(start(old), start(now)))
+        self.assertIn("1234567：読み直しが要る", table(start(now), start(old)))
+        self.assertIn("版の行が無い：読み直しが要る", table(start("【正本から立ち上がる】")))
+        talk = {"type": "user", "message": {"content": now}}                      # 会話の文の同じ字は読まない
+        out = table(start(old), talk)
+        self.assertIn("1234567：読み直しが要る", out)
+        self.assertIn("読み直しが要る会話 1", out)
+
+
 class StartTextTests(Base):
     def setUp(self):
         super().setUp()

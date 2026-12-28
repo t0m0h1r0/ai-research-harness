@@ -7,6 +7,7 @@
   1. リリース：GitHub の公開の API の「最新のリリース」（--tag の時はそのタグのリリース）。下書き・試しのリリースは取らない。
      リリースの無いタグ・main の先頭は取らない。
   2. タグ → commit：`git ls-remote` でタグの指す commit の 40 桁（注釈つきのタグは ^{} の先）。
+     v0.8.3 からは、その commit の arh/__init__.py の版の字がタグと同じ事も照らす（#328）。
   3. 承認の記録：#1 の、1 行目が固定の形のコメント（F の決め）：先頭が `【F`・`**<タグ> のリリースの承認。**` を含み・
      同じ行に、その commit の 40 桁が在る。書き手が持ち主・協力者・編集されていない。同じタグの承認が 2 つ以上で、
      commit が食い違えば止まる（タグを動かした時：F の決めの「稽古の注入」）。
@@ -19,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import re
 import subprocess
@@ -41,6 +43,7 @@ API = "https://api.github.com"
 TRUSTED = {"OWNER", "MEMBER", "COLLABORATOR"}
 TAG_RE = re.compile(r"v\d+\.\d+\.\d+")
 SHA40 = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{40}(?![0-9a-fA-F])")
+VERSIONED = (0, 8, 3)                       # この版から、タグと arh/__init__.py の版の字が同じ事を照らす（前の版の字は 0.0.1 のまま）
 
 
 class Stop(Exception):
@@ -123,9 +126,23 @@ def approval(comments: list[dict], tag: str, commit: str) -> int:
     return int(c.get("id") or 0)
 
 
+def version_matches(get: Callable[[str], Any], tag: str, commit: str) -> None:
+    """タグの commit の arh/__init__.py の __version__ が、タグと同じ字か（#328）。"""
+    if tuple(int(x) for x in tag[1:].split(".")) < VERSIONED:
+        return
+    r = get(f"repos/{REPO}/contents/arh/__init__.py?ref={commit}")
+    if not isinstance(r, dict):
+        raise Stop("版の字（arh/__init__.py）を読めない")
+    text = base64.b64decode(r.get("content") or "").decode("utf-8")
+    m = re.search(r'^__version__\s*=\s*"([^"\n]+)"', text, re.M)
+    if not m or "v" + m.group(1) != tag:
+        raise Stop(f"版の字とタグが違う（字 {m.group(1)[:20] if m else '無い'}・タグ {tag}）")
+
+
 def verify(get: Callable[[str], Any], run: Callable[..., Any], tag: str | None = None) -> tuple[str, str, int]:
     t, since = release(get, tag)
     commit = tag_commit(run, t)
+    version_matches(get, t, commit)
     cid = approval(get(f"repos/{REPO}/issues/1/comments?per_page=100&since={since}"), t, commit)
     return t, commit, cid
 
