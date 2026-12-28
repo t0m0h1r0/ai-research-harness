@@ -373,6 +373,115 @@ class VersionTests(Base):
         self.assertIn("読み直しが要る会話 1", out)
 
 
+class RoleFromTalkTests(Base):
+    """#332：役を、作業の場所の名でなく会話の題から読む。親の場所・役の場所・ほかの役の場所の 3 形で、待ちの表とモデルの照らしを見る。"""
+    def setUp(self):
+        super().setUp()
+        self.build()
+        self.fake("waits.py", "print('表 ' + ' '.join(sys.argv[1:]))")
+        self.fake("plan.py", "print('- 始める：' + ' '.join(sys.argv[1:]))")
+        self.base = os.path.join(self.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", self.place))
+
+    def fake(self, name, body):
+        self.write(os.path.join(self.tool, "tools", "ops", name), "import sys\n" + body + "\n")
+
+    def forms(self, own, other):
+        return (("親の場所", self.place), ("役の場所", os.path.join(self.place, f"session-{own}")), ("ほかの役の場所", os.path.join(self.place, f"session-{other}")))
+
+    def talk(self, title, model, sid="s1", kind="custom-title", extra=()):
+        key = {"custom-title": "customTitle", "agent-name": "agentName"}[kind]
+        rows = ([{"type": kind, key: title, "sessionId": sid}] if title is not None else []) + list(extra)
+        rows.append({"type": "assistant", "message": {"model": model}})
+        return self.write(os.path.join(self.base, sid + ".jsonl"), "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+
+    def text(self, cwd, **d):
+        p = subprocess.run([sys.executable, "-I", os.path.join(self.tool, "tools", "ops", "hooks", "session_start.py")],
+                           input=json.dumps({"cwd": cwd, **d}), capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "HOME": self.home, "ARH_TOOL": self.tool})
+        return json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+
+    def test_the_waits_table_follows_the_talk_in_all_three_places(self):
+        t = self.talk("【K 整備】", SONNET)
+        for name, cwd in self.forms("k", "p"):
+            for how, d in (("題", {"session_title": "【K 整備】"}), ("記録", {"transcript_path": t})):
+                with self.subTest(name, how=how):
+                    got = self.text(cwd, **d)
+                    self.assertIn("【役割 K の待ちの今の状態", got)
+                    self.assertIn(f"表 --work {self.place} table k", got)
+                    self.assertIn("--brief --role k", got)
+                    self.assertNotIn("役割 P の", got)
+
+    def test_an_unreadable_title_falls_back_to_the_place(self):
+        t = self.talk(None, SONNET)
+        for d in ({}, {"session_title": "CREST の仕事"}, {"session_title": "K3 の窓"}, {"session_title": "【Z 何か】"}, {"transcript_path": t},
+                  {"transcript_path": os.path.join(self.base, "none.jsonl")}, {"transcript_path": "a\0b"}):
+            with self.subTest(d=d):
+                self.assertIn("table v", self.text(os.path.join(self.place, "session-v"), **d))
+                got = self.text(self.place, **d)
+                self.assertNotIn("待ちの今の状態", got)
+                self.assertNotIn("--role", got)
+
+    def test_outside_the_new_place_the_title_is_not_read(self):
+        got = self.text(os.path.join(self.home, "work", "session-v"), session_title="【K 整備】")
+        self.assertIn("table v", got)
+        self.assertNotIn("table k", got)
+
+    def test_the_model_check_follows_the_talk_in_all_three_places(self):
+        for title, own, other, right, wrong in (("【K 整備】", "k", "v", SONNET, OPUS), ("【P 統括】", "p", "t", OPUS, SONNET)):
+            for name, cwd in self.forms(own, other):
+                with self.subTest(title, place=name):
+                    self.assertEqual(self.hook(cwd, transcript_path=self.talk(title, right)), "")
+                    self.assertIn(f"{title}の主のモデルが {wrong}", self.hook(cwd, transcript_path=self.talk(title, wrong)))
+                    got = self.hook(cwd, effort={"level": "xhigh"}, transcript_path=self.talk(title, right))
+                    self.assertIn(f"{title}の主の深さが xhigh", got)
+        self.assertIn("【K 整備】の主のモデル", self.hook(transcript_path=self.talk("【K 整備】", OPUS, kind="agent-name")))
+        self.assertIn("【K 整備】の主のモデル", self.hook(self.home, transcript_path=self.talk("【K 整備】", OPUS)))       # 場所の外へ cd しても
+
+    def test_a_title_never_loosens_the_check_of_the_place(self):
+        """題の役と場所の役が違えば両方を照らす。場所の名だけで拒んだ形は、題が在っても拒む。"""
+        for title, cwd, model, who in (("【K 整備】", "p", SONNET, "【P 統括】"), ("【P 統括】", "v", OPUS, "【V 検証】"), ("【P 統括】", "v", SONNET, "【P 統括】")):
+            with self.subTest(title, cwd=cwd):
+                got = self.hook(os.path.join(self.place, f"session-{cwd}"), transcript_path=self.talk(title, model))
+                self.assertIn(f"{who}の主のモデルが {model}", got)
+
+    def test_an_unreadable_title_leaves_the_check_as_it_was(self):
+        v = os.path.join(self.place, "session-v")
+        spoof = {"type": "user", "message": {"content": '{"type": "custom-title", "customTitle": "【P 統括】"}'}}
+        other = {"type": "ai-title", "aiTitle": "【P 統括】"}
+        for title in (None, "CREST の仕事", "K3 の窓"):
+            t = self.talk(title, SONNET, extra=[spoof, other])
+            self.assertEqual(self.hook(transcript_path=t), "", title)
+            self.assertEqual(self.hook(v, transcript_path=t), "", title)
+            self.assertIn("【V 検証】の主のモデル", self.hook(v, transcript_path=self.talk(title, OPUS)), title)
+
+    def test_the_last_title_counts_even_far_from_the_end(self):
+        big = [{"type": "user", "message": {"content": "x" * (3 << 20)}}]
+        self.assertIn("【K 整備】の主のモデル", self.hook(transcript_path=self.talk("【K 整備】", OPUS, extra=big)))
+        renamed = [{"type": "custom-title", "customTitle": "【P 統括】"}]
+        self.assertEqual(self.hook(transcript_path=self.talk("【K 整備】", OPUS, extra=renamed)), "")
+
+    def test_a_helper_is_not_bound_to_the_talk_role(self):
+        t = self.talk("【K 整備】", SONNET)
+        self.write(os.path.join(self.base, "s1", "subagents", "agent-q1.jsonl"), json.dumps({"type": "assistant", "message": {"model": OPUS}}) + "\n")
+        self.assertEqual(self.hook(transcript_path=t, agent_id="q1"), "")
+        code, out = self.team("models", self.place)
+        self.assertEqual(code, 0, out)
+
+    def test_models_checks_the_talk_role_wherever_it_worked(self):
+        for i, (name, cwd) in enumerate(self.forms("k", "p")):
+            with self.subTest(name):
+                shutil.rmtree(self.base, ignore_errors=True)
+                row = [{"type": "user", "cwd": cwd, "message": {"content": "x"}}]
+                self.talk("【K 整備】", SONNET, extra=row)
+                self.assertEqual(self.team("models", self.place)[0], 0)
+                self.talk("【K 整備】", OPUS, extra=row)
+                code, out = self.team("models", self.place)
+                self.assertEqual(code, 1, out)
+                self.assertIn(f"【K 整備】の主のモデルが {OPUS}", out)
+        self.talk(None, OPUS)
+        self.assertEqual(self.team("models", self.place)[0], 0)
+
+
 class StartTextTests(Base):
     def setUp(self):
         super().setUp()
@@ -398,8 +507,8 @@ class StartTextTests(Base):
         self.assertIn("docs/operations.md", old)
         self.assertNotIn("問題と、始める票", old)
 
-    def test_the_role_comes_from_the_place_or_the_title(self):
-        for cwd, title, want in ((os.path.join(self.place, "session-v"), "【K 整備】", "--role v"), (self.place, "【K 整備】", "--role k"), (self.place, "[V 検証]", "--role v"),
+    def test_the_role_comes_from_the_title_or_the_place(self):
+        for cwd, title, want in ((os.path.join(self.place, "session-v"), "【K 整備】", "--role k"), (os.path.join(self.place, "session-v"), "CREST の仕事", "--role v"), (self.place, "【K 整備】", "--role k"), (self.place, "[V 検証]", "--role v"),
                                  (self.place, "T 理論", "--role t")):
             self.assertIn(want, self.text(cwd, session_title=title), title)
         for title in ("CREST の仕事", "", None):

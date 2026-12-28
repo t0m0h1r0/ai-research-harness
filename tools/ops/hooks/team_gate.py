@@ -5,6 +5,8 @@
   1. 親の場所の CLAUDE.md が、体制の正本の版（profiles の CLAUDE.md）と違う・無い。
   2. 動いているモデルの版が、project.toml の固定と違う。モデルは、入力の `model`（新しい版の Claude Code）か、会話の記録の最後の応答で
      読む。opus・sonnet・fable の系の物は [subagents].models の版だけ。役の場所（session-<ID>）では、主はその役の model だけ。
+     #332：会話の題の頭（【V …】）の役でも、場所に依らず主の model と深さを照らす。題の役と場所の役が違う時は、両方を照らす
+     （片方でも違えば拒む。今まで拒んだ形を通さないため）。題が読めなければ、場所の役だけ。
      始めの 1 回は、応答の記録が書かれるのを少し（2 秒まで）待つ。それでも無ければ、次の道具の前に照らす。ほかの系（検索の取り次ぎなど、固定の無い物）には何もしない。
   3. 主の深さが、project.toml の役の effort と違う（入力の `effort.level` で読む）。副の深さが、
      [subagents].efforts と違う（決まっている系だけ）。
@@ -24,7 +26,9 @@ import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
+sys.path.insert(0, HERE)
 import roles as _roles  # noqa: E402
+import session_start  # noqa: E402
 
 TAIL = 1 << 20
 WAIT = 20                      # 0.1 秒ずつ
@@ -63,6 +67,12 @@ def model_of(p: dict) -> str:
             return got
         time.sleep(0.1)
     return ""
+
+
+def talk_of(path: str, team: _roles.Team) -> str:
+    """会話の記録の題の頭の、今の役の ID。読めなければ ""。"""
+    r = session_start.title_role(session_start.transcript_title(path)) if path else ""
+    return r if r in tuple(team.current) else ""
 
 
 def why_model(got: str, team: _roles.Team, role: str) -> str:
@@ -108,7 +118,11 @@ def decide(p: object, place: str) -> dict | None:
             return deny(f"親の場所の CLAUDE.md が、体制の正本の版と違う（どちらかが無い時も）。{fix}")
         role, model = "" if p.get("agent_id") else _roles.role_in(cwd, place), model_of(p)
         role = role if role in tuple(team.current) else ""
-        why = why_model(model, team, role) or why_effort(p, model, team, role)
+        talk = "" if p.get("agent_id") else talk_of(str(p.get("transcript_path") or ""), team)
+        why = ""
+        if talk and talk != role:                                # 会話の役で照らす（先に見て、拒む文に会話の役を出す）
+            why = why_model(model, team, talk) or why_effort(p, model, team, talk)
+        why = why or why_model(model, team, role) or why_effort(p, model, team, role)       # 場所の役の照らしは、そのまま
         if why:
             return deny(f"{why}。仕事を続けず、この事だけをユーザーに 1 行で知らせる（モデルと深さを選び直すのは人）。")
     except Exception as e:                                       # noqa: BLE001

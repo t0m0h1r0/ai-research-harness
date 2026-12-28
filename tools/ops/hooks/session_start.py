@@ -4,6 +4,8 @@ F の harness #65）。規約・研究の目的・いまのタスク・未解決
 正本から読み直させる。決まった文に、**その役割の待ちの今の状態の短い表**を足す（ユーザーの指示その 97、#1 B 7529504915：
 始めの hook から、共通の待ちの確かめ〔waits.py table：会話の更新・統合のコマンド・K3 と同じ 1 つの判定〕を呼ぶ）。
 - 役割は、入力の cwd（無ければ今の場所）の中の `session-<役割の 1 字>` で読む。分からなければ、表を足さない（文だけ）。
+- #332：新しい体制の場所（.arh-team）の中では、**会話の題の頭**（【V …】）の役を先に読み、読めない時だけ場所の名で読む。題は入力の
+  `session_title`、無ければ会話の記録（`transcript_path`）の最後の題の行。役と数えるのは、その場所に `session-<ID>` が在る字だけ。
 - 呼ぶのは `python3 -I <共有の道具>/tools/ops/waits.py --work <作業の場所> table <役割>` の 1 つだけ。**待ちが無い時は、
   GitHub を読まずに終わる**（table の作り）。書く物は無い。
 - **異常の時も立ち上がりを止めない**：決めた時間（TIMEOUT 秒。Claude の設定の hook の上限 SETTINGS_TIMEOUT より 2 秒以上短い：v0.6.3）で打ち切り、GitHub に繋がらない・回数の上限・認証・命令の
@@ -31,6 +33,8 @@ MAX_TABLE = 3000                                   # 表の文字の上限（文
 MAX_FIELD = 120                                    # 次の作業の 1 つの欄の字数の上限
 PRIOS = ("主", "次", "予備")
 SHOW = ("READY", "依存待ち", "RUNNING", "COMPUTING", "WAITING", "REVIEW", "BLOCKED", "FROZEN")
+TITLE_HEAD = re.compile(r"\s*[【\[(（]?\s*([A-Z])(?![A-Za-z0-9])")   # 題の頭の役の字（K3 などの語は役と読まない）
+TITLE_CHUNK, TITLE_MAX = 1 << 20, 16 << 20          # 記録の末から題を探す、1 回の読みと上限（バイト）
 
 TEXT = """【正本から立ち上がる（基盤の hook。会話の始め・/clear・圧縮の後に毎回出す）】
 この会話は、始まったか、空になったか、要約で置き換わった。会話の中だけで言われた指示・約束は残っていない前提で、仕事の前に次の正本を読む。
@@ -64,14 +68,56 @@ def role_of(cwd: str) -> tuple[str, str] | None:
     return None
 
 
+def title_role(title: str) -> str:
+    """題の頭の役の字（小文字）。無ければ ""。その役が在るかは、呼ぶ側が見る。"""
+    m = TITLE_HEAD.match(title or "")
+    return m.group(1).lower() if m else ""
+
+
+def transcript_title(path: str) -> str:
+    """会話の記録の、最後の題（型が custom-title・agent-name の行）。読めない・無い時は ""。本文の中の同じ字は読まない。"""
+    try:
+        with open(path, "rb") as f:
+            end = pos = f.seek(0, os.SEEK_END)
+            rest = b""
+            while pos > 0 and end - pos < TITLE_MAX:
+                n = min(TITLE_CHUNK, pos)
+                pos -= n
+                f.seek(pos)
+                lines = (f.read(n) + rest).split(b"\n")
+                rest = lines.pop(0) if pos > 0 else b""          # 先頭の切れた行は、次の読みにつなぐ
+                for ln in reversed(lines):
+                    if b'"custom-title"' not in ln and b'"agent-name"' not in ln:
+                        continue
+                    try:
+                        d = json.loads(ln)
+                    except ValueError:
+                        continue
+                    if isinstance(d, dict) and d.get("type") in ("custom-title", "agent-name"):
+                        return str(d.get("customTitle") or d.get("agentName") or "")
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def talk_role(cwd: str, title: str = "", transcript: str = "") -> tuple[str, str] | None:
+    """(役割, 作業の場所)。新しい体制の場所では会話の題が先、読めなければ場所の名（role_of）。"""
+    place = in_team(cwd)
+    if place:
+        r = title_role(title or (transcript_title(transcript) if transcript else ""))
+        if r and os.path.isdir(os.path.join(place, f"session-{r}")):
+            return r, place
+    return role_of(cwd)
+
+
 def text_for(cwd: str) -> str:
     """新しい体制の親の場所（.arh-team の印）の中なら、その文。ほかは今までの文。"""
     d = in_team(cwd)
     return TEXT if not d else TEXT_TEAM.format(place=d, profile=os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "profiles", "basilisk-cupy"))
 
 
-def waits_table(cwd: str, run=subprocess.run) -> str:
-    who = role_of(cwd)
+def waits_table(cwd: str, run=subprocess.run, who: tuple[str, str] | None = None) -> str:
+    who = who or role_of(cwd)
     if who is None:
         return ""
     role, work = who
@@ -145,11 +191,10 @@ def in_team(cwd: str) -> str:
     return d
 
 
-def board(cwd: str, title: str = "", run=subprocess.run) -> str:
-    """役に関わる「問題」と、始める票（plan.py --brief。#306）。役は、場所の名か会話の題の頭【V …】で読む。読めなければ全役の分。"""
-    who = role_of(cwd)
-    m = re.match(r"\s*[【\[(（]?\s*([A-Z])(?![A-Za-z])", title or "")
-    role = who[0] if who else m.group(1).lower() if m else ""
+def board(cwd: str, title: str = "", run=subprocess.run, transcript: str = "") -> str:
+    """役に関わる「問題」と、始める票（plan.py --brief。#306）。役は talk_role（会話の題が先。#332）。読めなければ全役の分。"""
+    who = talk_role(cwd, title, transcript)
+    role = who[0] if who else ""
     tool = os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "tools", "ops", "plan.py")
     head = f"\n\n【{'役割 ' + role.upper() + ' の' if role else ''}問題と、始める票（基盤の hook：plan.py --brief）】\n"
     bad = "。無い、とは読まない：手で plan.py を流す。"
@@ -182,7 +227,7 @@ def version_line(cwd: str, run=subprocess.run) -> str:
     return "\n\n" + first[:600]
 
 
-def sections(cwd: str, title: str = "") -> str:
+def sections(cwd: str, title: str = "", transcript: str = "") -> str:
     """待ちの表と次の作業を並んで読む（それぞれの異常は、それぞれの節に閉じる）。新しい体制の場所では、次の作業の代わりに board。"""
     def safe(fn, label):
         try:
@@ -191,10 +236,15 @@ def sections(cwd: str, title: str = "") -> str:
             return f"\n\n【{label}】確かめられなかった（{type(e).__name__}）。" + ("待ちは全て「分からない」として扱う。\n" + NOTE
                                                                                  if label == "待ちの今の状態" else "ずれが無い、とは読まない。"
                                                                                  if label == "版" else "作業が無い、とは読まない。")
+    try:
+        who = talk_role(cwd, title, transcript)
+    except Exception:                            # noqa: BLE001  読めなければ、場所の名で読む
+        who = None
+    table = (lambda c: waits_table(c, who=who)) if who and who != role_of(cwd) else waits_table
     with ThreadPoolExecutor(max_workers=3) as ex:
         v = ex.submit(safe, version_line, "版")
-        a = ex.submit(safe, waits_table, "待ちの今の状態")
-        b = ex.submit(safe, (lambda c: board(c, title)) if in_team(cwd) else work_section, "次の作業")
+        a = ex.submit(safe, table, "待ちの今の状態")
+        b = ex.submit(safe, (lambda c: board(c, title, transcript=transcript)) if in_team(cwd) else work_section, "次の作業")
         return v.result() + a.result() + b.result()
 
 
@@ -203,14 +253,16 @@ def output(extra: str = "", text: str = TEXT) -> dict:
 
 
 def main() -> int:
+    transcript = ""
     try:
-        d = json.load(sys.stdin)                 # 使うのは cwd と題だけ（どの始まり方でも同じ文と表）
+        d = json.load(sys.stdin)                 # 使うのは cwd・題・会話の記録の場所だけ（どの始まり方でも同じ文と表）
+        transcript = str(d.get("transcript_path") or "") if isinstance(d, dict) else ""
         title = str(d.get("session_title") or "") if isinstance(d, dict) else ""
         cwd = d.get("cwd") if isinstance(d, dict) and isinstance(d.get("cwd"), str) else os.getcwd()
     except (ValueError, OSError):
         cwd, title = os.getcwd(), ""
     try:
-        extra = sections(cwd, title)
+        extra = sections(cwd, title, transcript)
     except Exception as e:                       # noqa: BLE001  どんな異常でも、立ち上がりを止めない
         extra = f"\n\n【待ちの今の状態】確かめられなかった（{type(e).__name__}）。待ちは全て「分からない」として扱う。\n" + NOTE
     print(json.dumps(output(extra, text_for(cwd)), ensure_ascii=False))

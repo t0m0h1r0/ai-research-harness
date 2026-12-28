@@ -285,7 +285,7 @@ def seen_version(d: dict) -> str | None:
 
 
 def models(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
-    """会話の記録の応答のモデルを数える。会話の識別は出さない。"""
+    """会話の記録の応答のモデルを数える。主は、題の頭の役の model とも照らす。会話の識別は出さない。"""
     base = os.path.join(a.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", a.place))
     paths = sorted(glob.glob(os.path.join(glob.escape(base), "*.jsonl")) + glob.glob(os.path.join(glob.escape(base), "*", "subagents", "*.jsonl")))
     want = head_of(run, os.path.join(a.opt, "arh-tool"))
@@ -314,7 +314,8 @@ def models(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
                 kind = "副 " + str(json.loads(_roles.read(p[:-len(".jsonl")] + ".meta.json") or b"{}").get("agentType") or "不明")
             except ValueError:
                 kind = "副 不明"
-        why = [w for w in (team_gate.why_model(m, team, "") for m in n) if w]
+        role = team_gate.talk_of(p, team) if kind == "主" else ""          # 主は、会話の題の役でも照らす（#332）
+        why = [w for w in (team_gate.why_model(m, team, role) for m in n) if w]
         bad += bool(why)
         if kind != "主":
             read = "―"                                  # 副には始めの表示が無い
