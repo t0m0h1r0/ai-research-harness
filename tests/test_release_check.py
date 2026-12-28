@@ -3,6 +3,7 @@ GitHub の API と git ls-remote は偽（届かない）。"""
 import os as _os, sys as _sys  # noqa: E401
 _sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
 import old_team  # noqa: E402,F401  前の役の文字の試験
+import base64
 import importlib.util
 import io
 import os
@@ -110,6 +111,35 @@ class ReleaseCheckTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class VersionTagTests(unittest.TestCase):
+    """#328：v0.8.3 から、タグの commit の arh/__init__.py の字がタグと同じでなければ止まる。"""
+    def fake(self, text):
+        class F(Fake):
+            def get(self, path):
+                if "/contents/" in path:
+                    assert path.endswith("arh/__init__.py?ref=" + C1)
+                    return {"content": base64.encodebytes(text.encode()).decode()}
+                return super().get(path)
+        return F(rel=dict(REL, tag_name="v0.8.3"), comments=[f_ok("v0.8.3", C1)], refs={"refs/tags/v0.8.3": C1})
+
+    def test_same(self):
+        code, out = run_main(self.fake('"""x"""\n__version__ = "0.8.3"\n'))
+        self.assertEqual(code, 0, out)
+
+    def test_different_or_missing(self):
+        for text in ('__version__ = "0.0.1"\n', "x = 1\n"):
+            code, out = run_main(self.fake(text))
+            self.assertEqual(code, 1, out)
+            self.assertIn("版の字とタグが違う", out)
+
+    def test_the_tree_has_one_version_string_and_the_readme_none(self):
+        root = os.path.dirname(HERE)
+        with open(os.path.join(root, "arh", "__init__.py"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r'(?m)^__version__ = "\d+\.\d+\.\d+"$')
+        with open(os.path.join(root, "README.md"), encoding="utf-8") as f:
+            self.assertNotRegex(f.read(), r"最新のリリースは ?v\d")
 
 
 class HttpCodeTests(unittest.TestCase):
