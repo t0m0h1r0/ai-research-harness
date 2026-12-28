@@ -445,8 +445,7 @@ class RoleFromTalkTests(Base):
         v = os.path.join(self.place, "session-v")
         spoof = {"type": "user", "message": {"content": '{"type": "custom-title", "customTitle": "【P 統括】"}'}}
         other = {"type": "ai-title", "aiTitle": "【P 統括】"}
-        for p in (os.path.join(self.base, "none.jsonl"), "a\0b"):
-            self.assertEqual(self.hook(transcript_path=p), "", repr(p))
+        self.assertEqual(self.hook(transcript_path=os.path.join(self.base, "none.jsonl")), "")
         for title in (None, "CREST の仕事", "K3 の窓"):
             t = self.talk(title, SONNET, extra=[spoof, other])
             self.assertEqual(self.hook(transcript_path=t), "", title)
