@@ -104,8 +104,7 @@ CUR=$(sum "$H")
 if [ "$CUR" != $HS82 ]; then
   [ -n "$NEW" ] && [ -n "$CUR" ] && [ "$CUR" = "$(g show "$NEW:tools/ops/hooks/session_start.py" | sha256sum | cut -c1-64)" ] && [ "$(sum "$H.before-team")" = $HS82 ] || stop "始めの hook の写しか控えが思っていない中身（何も替えていない）"
 fi
-R=$(python3 -I -B "$T" check "$N" 2>&1); case "$R" in *"== 版と同じ"*|*"== 違う："*) ;; *) echo "$R"; stop "5 役の場所を読めない（何も替えていない）" ;; esac
-if printf '%s\n' "$R" | grep '^余り' | grep -vE '[.]claude/agents/[^/]*[.](arh-new|before-[0-9]+)$'; then stop "5 役の場所に版に無い物が在る（消していない。何も替えていない）"; fi
+R=$(python3 -I -B "$T" check "$N" 2>&1); printf '%s\n' "$R" | grep '^余り' | grep -vE '[.]claude/agents/[^/]*[.](arh-new|before-[0-9]+)$' && echo "== 版に無い物が在る（消していない）。道具と hook は戻し、最後の照らしで止まる。人が見る"
 for f in "$H.arh-new" "$H.before-team.arh-new" "$N/CLAUDE.md.arh-new" "$N/.claude/settings.json.arh-new" "$N"/.claude/agents/*.arh-new; do
   if [ -f "$f" ]; then d="$f"; case "$f" in "$N"/.claude/agents/*) d="$N/.claude/${f##*/}" ;; esac; mv "$f" "$d.nokori-$(date +%s)" || stop "書きかけの名を替えられない"; fi
 done
@@ -127,7 +126,7 @@ ARH328
 
 ## 版に残る限り
 - どちらの文も、古い作業の場所（`$HOME/work`）の環境の印 `.arh-env` が無いと止まる（`arh_env.py doctor` は止まらず、環境の印の行が外れになる）。古い作業の場所を片づける時は、この印を残す（移すのは、読む側を直す後の版から）。
-- 5 役の場所の `.claude` に、控えでも書きかけでもない版に無い物（`.claude/agents` の知らないファイル、`settings.local.json`）が在ると、どちらの文も何も替えずに止まる。消さず、人が見る。
+- 5 役の場所の `.claude` に、控えでも書きかけでもない版に無い物（`.claude/agents` の知らないファイル、`settings.local.json`）が在ると、用意の文は何も替えずに止まる。戻す文は、知らせて、始めの hook・道具・pin を v0.8.2 に戻し、最後の照らしで「戻せていない」と出る。どちらも消さない。人が見る。
 - 共有の写しの checkout が途中で切られ、写しに手の変更が残った形では、どちらの文も止まる（人が見る）。
 - 動いている remote-control の処理が無いと、どちらの文も止まる（戻す文も）。
 - 入れ替えの数秒の間、道具のファイルの版がそろわない時がある。その間の始めの表示は「確かめられなかった」と出る事がある。
