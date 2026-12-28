@@ -112,9 +112,9 @@ class ArhEnvTests(unittest.TestCase):
 
     def test_doctor_papers_only_for_current_roles(self):
         """前の役の作業の紙は見ない（書く人が居ないので、いつも外れになる）。"""
-        keep = arh_env.TEAM
-        arh_env.TEAM = type("T", (), {"current": "de", "duty": staticmethod(keep.duty)})()
-        self.addCleanup(setattr, arh_env, "TEAM", keep)
+        keep = AE.TEAM
+        AE.TEAM = type("T", (), {"current": "de", "duty": staticmethod(keep.duty)})()
+        self.addCleanup(setattr, AE, "TEAM", keep)
         out = self.w.main("doctor")[1]
         self.assertIn("作業の紙（D）", out)
         self.assertNotIn("作業の紙（A）", out)
