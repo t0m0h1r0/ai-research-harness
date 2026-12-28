@@ -355,7 +355,7 @@ def doctor(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     rows.append(("環境の印", c5 == 0, {0: "この環境が書いてよい", 2: "別の環境を指す", 3: "印が無い", 4: "この環境が手放した"}.get(
         c5 if c5 is not None else -1, "読めない"), f"python3 -I {HERE}/envmark.py --work {a.work} status（別の環境を指す時は、"
                                                   "その環境が止まった事を人が確かめてから claim）"))
-    for r in ROLES:
+    for r in TEAM.current:                          # 前の役の紙は、書く人が居ないので見ない
         c6, _ = call(run, tool("memo.py", "--work", a.work, "check", r))
         rows.append((f"作業の紙（{r.upper()}）", c6 == 0, f"終了 {c6}", f"役割 {r.upper()} が作業の紙を書く（memo.py template）"))
     h = head.strip() if c1 == 0 and re.fullmatch(r"[0-9a-f]{40}", head.strip()) else ""
