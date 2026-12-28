@@ -31,6 +31,7 @@ SETTINGS_TIMEOUT = 10                              # 秒。Claude の設定の S
 TIMEOUT = 7                                        # 秒。設定の上限より 2 秒以上短く：超えると Claude が hook ごと打ち切り、決まった文も入らない
 MAX_TABLE = 3000                                   # 表の文字の上限（文脈を大きくしない）
 MAX_FIELD = 120                                    # 次の作業の 1 つの欄の字数の上限
+MAX_BOARD = 10                                     # 「問題と、始める票」の行の上限
 PRIOS = ("主", "次", "予備")
 SHOW = ("READY", "依存待ち", "RUNNING", "COMPUTING", "WAITING", "REVIEW", "BLOCKED", "FROZEN")
 TITLE_HEAD = re.compile(r"\s*[【\[(（]?\s*([A-Z])(?![A-Za-z0-9])")   # 題の頭の役の字（K3 などの語は役と読まない）
@@ -180,7 +181,10 @@ def board(cwd: str, title: str = "", run=subprocess.run) -> str:
         return head + f"確かめられなかった（{type(e).__name__}）" + bad
     if p.returncode != 0 or not (p.stdout or "").strip():
         return head + f"確かめられなかった（終了 {p.returncode}）" + bad
-    return head + "\n".join(_cut(ln) for ln in p.stdout.strip().splitlines()[:10])
+    rows = p.stdout.strip().splitlines()
+    if len(rows) > MAX_BOARD:                                        # 落ちる行が在れば、黙って切らない（この 1 行も数える）
+        rows = rows[:MAX_BOARD - 1] + [f"ほか {len(rows) - MAX_BOARD + 1} 行（plan.py --brief で読む）"]
+    return head + "\n".join(_cut(ln) for ln in rows)
 
 
 def version_line(cwd: str, run=subprocess.run) -> str:

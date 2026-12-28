@@ -346,12 +346,12 @@ def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
     if not found:                                    # 隠した物が在る時は「無い」と言わない（門は PR を止め得る）
         out.append(f"- 関わる「問題」の票は、書き手が確かめられない物が {len(unseen)} 件（題は出さない。門は PR を止め得る）" if unseen
                    else "- 関わる「問題」の票は無い")
+    if role == "p":
+        out += spare(state, res, team)          # 始めの表示は 10 行で切れる（session_start.board）：始める票より前に置く
     start = [x for x in res["start"] if not role or x[0]["owner"] == role]
     hidden |= unseen | {t["id"] for t, _ in start if t["id"] not in trusted}
     mine = [x for x in start if x[0]["id"] in trusted]
     out += [f"- 始める：{t['id']} {plain(t['title'])}" + (f"（{'・'.join(notes)}）" if notes else "") for t, notes in mine[:3]]
-    if role == "p":
-        out += spare(state, res, team)
     out.append("- 台帳と利用枠は見ていない（始める前に plan.py）" if mine else "- 始められる票は無い（訳は plan.py）")
     if hidden:
         out.append(f"- 書き手が確かめられない票 {len(hidden)} 件は、ここに出さない")
