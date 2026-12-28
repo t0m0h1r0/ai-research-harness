@@ -12,6 +12,7 @@
 | ログイン | `gh` と Claude Code（端末で、人が） |
 | `HOST.md` | このホストの注意。雛形は `docs/host-notes-template.md`。公開しない |
 | `/opt/arh-tool-local/leak-local.toml` | 漏えいの検査の非公開の禁止の値の一覧。空にしない（無いと投稿も push も止まる） |
+| `/opt/arh-tool-local/ledger.conf` | 台帳のこのホストの値（6 節）。公開しない |
 | `~/.claude/settings.json` | 利用者の設定は人が作る。始めの hook（`/opt/arh-hooks/session_start.py`）の登録も人が入れる |
 
 `leak-local.toml` の形は `forbidden = ["…", "…"]`。少なくとも、`<体制>`・`/opt/arh-tool`・`~/.claude` の絶対パスを入れる。
@@ -57,8 +58,8 @@ python3 -m venv <共通>/venv
 ## 6. 計算の台帳
 研究のリポジトリの `tools/ops/ledger.md` が正本。
 - 台帳を流すクローンは、`<共通>` に専用に 1 つ取り、main のまま置く（作業のクローンは枝を替えるので使わない）。
-- 台帳の置き場（`BUDGET_DIR`）は git の外。`BUDGET_ROOT` は `<体制>` と `<共通>`。`BUDGET_PYTHON` は 5 節の venv の python。
-- これらを入れて `ledger.sh` を呼ぶ 3 行の入口を `<共通>` に作り、`HOST.md` に書く。
+- このホストの値（台帳の置き場・数える場所・止めてよい場所・venv の python）は、人が `/opt/arh-tool-local/ledger.conf` に書く（形は `ledger.md`）。置き場は git の外。
+- 専用のクローンの `tools/ops/ledger.sh` の道を `HOST.md` に書く。
 - 計器（`ledger.sh meter`）を 1 本だけ後ろで流す。`ledger.sh show` が出れば良い。
 
 ## 7. Lean（形式証明を使う時）
