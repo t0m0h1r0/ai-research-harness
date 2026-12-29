@@ -13,6 +13,10 @@
   4 確かめの依頼（needs:）が [plan].checks 件以上なら、確かめを増やす票（重・中で、検証の役の物でない）を始めない。本線の欠け
     （題に「欠け」）は除く。
 依存の欄：`無し` か番号。`#12（未確認）` は、終わっていなくても外さず、順だけを下げる。札が blocked でも、開いた依存が無ければ「始められる」と出す。
+知らせるだけの行（札・順・数え方は替えない。#338）：直し待ちの札 `fix`／依存が輪／札と判定の食い違い（#334。通常の表示と --json だけ）。
+食い違い：status:review・status:doing のままの票・PR に、検証の役の重さつきの判定（verdict.py の WEIGHED）が在る物。書き手が
+OWNER・MEMBER・COLLABORATOR のコメントだけを読み、最新の判定が編集されていれば数えない。PR は今の head を対象に名指す判定だけ。
+Issue は版を照らせないので、判定の後に担当の役のコメントが在れば出さない。読めない物は「不明」と出す。
 """
 
 from __future__ import annotations
@@ -40,6 +44,9 @@ FAMILIES = ("fable", "opus", "sonnet")
 FIELD = re.compile(r"\*\*([^*\n]{1,12}?)(?:（[^）]*）)?\*\*\s*[：:]")
 CHECKING = ("重", "中")
 WEEK, FIVE = 7 * 24.0, 5.0
+FIX_LABEL = "fix"                                   # 直し待ち（status:ready のまま足す札。labels.py の EXTRA）
+MISMATCH = ("status:review", "status:doing")        # この札のままで判定が在れば知らせる（#334）
+TARGET = re.compile(r"対象\s*`?([0-9a-f]{40})")
 
 
 # ---------------------------------------------------------------- 票の読み
@@ -175,6 +182,8 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
             why = "Fable の残りが少ない：証明の欠けだけ"
         if "status:blocked" in L and why is None:
             notes.append("札は blocked だが、開いた依存は無い")
+        if FIX_LABEL in L:
+            notes.append("直し待ち（fix）")
         if "wait:fable" in L and t["model"] != "fable":
             t["model"] = "fable"
         (held.append((t, why)) if why else can.append((t, notes)))
@@ -213,7 +222,105 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
     note = idle(state, use, free, core, gb, start)
     if led:
         note.append(f"重い計算（見積もり {cfg['heavy_core']:g} コア時間以上）：{heavy} 本（上限 {cfg['heavy_runs']} 本。始める票の分を含む）")
+    loops = cycles({i: [d for d, soft in t["deps"] if d in open_ and not soft] for i, t in open_.items()})
+    if loops:
+        note.append("依存が輪：" + "／".join("→".join(x) for x in loops))
     return dict(start=start, held=held, idle=note, checks=checks)
+
+
+def cycles(edges: dict[str, list[str]]) -> list[list[str]]:
+    """依存の輪（始めの番号を末にもう 1 度置く）。出した輪に入った票からは探し直さない。"""
+    out, covered = [], set()
+    for first in sorted(edges):
+        if first in covered:
+            continue
+        back: dict[str, str] = {}                                   # 幅優先で、first へ戻る一番短い道
+        queue = [first]
+        for i in queue:
+            for d in edges[i]:
+                if d not in back:
+                    back[d] = i
+                    queue.append(d)
+        if first not in back:
+            continue
+        path, x = [], back[first]
+        while x != first:
+            path.append(x)
+            x = back[x]
+        out.append([first, *reversed(path), first])
+        covered.update(out[-1])
+    return out
+
+
+# ---------------------------------------------------------------- 札と判定の食い違い（#334。知らせるだけ）
+
+def judged_word(comments: list[dict], judges: tuple[str, ...], owner: tuple[str, ...], head: str | None) -> str | None:
+    """数える判定の語（成る・要修正・言えない）か None。head は PR の今の head（Issue は None）。"""
+    from verdict import TRUSTED, WEIGHED, edited, first_line       # ここだけで読む（--brief・--ready は使わない）
+    trusted = [c for c in comments if c.get("author_association") in TRUSTED]
+    found = [(c.get("created_at") or "", i, c) for i, c in enumerate(trusted)
+             if (c.get("body") or "").lstrip().startswith(judges) and WEIGHED.match(first_line(c.get("body") or ""))]
+    if not found:
+        return None
+    at, _, last = max(found, key=lambda x: x[:2])
+    line = first_line(last["body"])
+    if edited(last):
+        return None
+    if head is not None:
+        m = TARGET.search(line)
+        if not m or m.group(1) != head.lower():
+            return None
+    elif owner and any((c.get("created_at") or "") > at and (c.get("body") or "").lstrip().startswith(owner) for c in trusted):
+        return None
+    return WEIGHED.match(line).group(2)
+
+
+def labelled(state: dict, team: _roles.Team) -> list[tuple[str, int, dict, str]]:
+    """食い違いを見る物：(リポジトリ, 番号, 票, 札)。"""
+    out = []
+    for repo, items in state["items"].items():
+        for it in items:
+            t = ticket(repo, it, team)
+            label = next((x for x in MISMATCH if x in t["labels"]), None)
+            if label:
+                out.append((repo, it["number"], t, label))
+    return out
+
+
+def judged_input(state: dict, team: _roles.Team) -> dict[str, dict | None]:
+    """食い違いを見る物の、コメントと PR の head。読めない物は None（「無い」にしない）。"""
+    out: dict[str, dict | None] = {}
+    for repo, n, t, _ in labelled(state, team):
+        try:
+            comments = problems.gh(f"repos/{problems.OWNER}/{repo}/issues/{n}/comments?per_page=100")
+            head = problems.gh(f"repos/{problems.OWNER}/{repo}/pulls/{n}")["head"]["sha"] if t["pr"] else None
+            out[t["id"]] = dict(comments=comments, head=head) if isinstance(comments, list) else None
+        except Exception:                                            # noqa: BLE001
+            out[t["id"]] = None
+    return out
+
+
+def mismatch(state: dict, team: _roles.Team) -> str:
+    """1 行。state["judged"] は judged_input の形（記録に無い物は不明）。"""
+    read, hit, unknown = state.get("judged") or {}, [], []
+    looked = labelled(state, team)
+    for _, _, t, label in looked:
+        try:
+            got = read[t["id"]]
+            head = got["head"] if t["pr"] else None
+            if t["pr"] and not head:
+                raise ValueError("head が無い")
+            judges = team.heads(team.duty("review_math", team.current) + team.duty("review_quality", team.current))
+            word = judged_word(got["comments"], judges, team.heads(t["owner"]), head)
+        except Exception:                                            # noqa: BLE001
+            unknown.append(t["id"])
+            continue
+        if word:
+            hit.append(f"{t['id']}（{label.split(':')[1]}／{word}）")
+    parts = ["・".join(hit)] if hit else []
+    if unknown:
+        parts.append("不明（コメントか head が読めない）：" + "・".join(unknown))
+    return "札と判定の食い違い：" + ("／".join(parts) or f"見つからない（status:review・status:doing の {len(looked)} 件を見た）")
 
 
 def idle(state: dict, use: dict, free: dict, core, gb, start) -> list[str]:
@@ -288,6 +395,8 @@ def collect(a: argparse.Namespace) -> dict:
     if a.fable:
         left, _, at = a.fable.partition("@")
         s["usage"]["fable"] = dict(left=float(left), at=at or "日付なし")
+    if not (a.brief or a.ready):                    # コメントは通常の表示と --json だけで読む（hook の時間の上限）
+        s["judged"] = judged_input(s, _roles.load(a.profile, env=False))
     return s
 
 
@@ -300,10 +409,13 @@ def show(res: dict, team: _roles.Team, only: str, out) -> None:
         if not mine(res["start"]):
             print("- 始められる票は無い", file=out)
         for t, why in mine(res["held"]):
-            print(f"- 始めない：{t['id']} {t['title']}：{why}", file=out)
+            fix = "（直し待ち）" if FIX_LABEL in t["labels"] else ""
+            print(f"- 始めない：{t['id']} {t['title']}{fix}：{why}", file=out)
     lost = [x[0]["id"] for x in res["start"] + res["held"] if x[0]["owner"] not in tuple(team.current)]
     if lost and not only:
         print("## 担当が無いか、2 つ以上在る票（ラベルを直す）\n- " + "・".join(lost), file=out)
+    if res.get("mismatch"):
+        print("## 札を直す物\n- " + res["mismatch"], file=out)
     print("## 空いている資源と理由\n" + "\n".join("- " + x for x in res["idle"] if x), file=out)
 
 
@@ -393,6 +505,8 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
         if a.brief:
             print("\n".join(brief(state, res, team, a.role.lower())), file=out)
             return 0
+        if not a.ready:
+            res["mismatch"] = mismatch(state, team)
     except (OSError, ValueError, KeyError, problems.Unreadable) as e:
         print(f"=== PLAN STOP：読めない（{type(e).__name__}：{e}）。始める票が無い、とは読まない ===", file=out)
         return 2

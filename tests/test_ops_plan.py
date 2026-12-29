@@ -8,6 +8,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -273,6 +274,108 @@ class InputTests(Base):
         self.assertEqual(UN.windows([json.dumps({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "resetsAt": 9, "rateLimitType": "five_hour"}})]),
                          {"five_hour": {"used": None, "resets_at": 9}})                                    # 割合が出ない時は不明のまま
         self.assertEqual(UN.main(run=lambda cmd, **k: subprocess.CompletedProcess(cmd, 1, "", ""), out=io.StringIO()), 1)
+
+
+class FixAndLoopTests(Base):
+    def test_fix_is_shown_and_changes_nothing_else(self):
+        start, _, res = self.run_(it(1, "owner:t", "status:ready", "fix"), it(2, "owner:t", "status:ready", "fix", dep="#1"))
+        self.assertEqual(start, [1])
+        self.assertIn("直し待ち（fix）", res["start"][0][1])
+        out = io.StringIO()
+        PL.show(res, self.team, "", out)
+        self.assertIn(f"{R}#2 仕事（直し待ち）：依存が終わっていない", out.getvalue())
+
+    def test_a_loop_is_one_line(self):
+        _, _, res = self.run_(it(1, "owner:t", dep="#2"), it(2, "owner:t", dep="#1"), it(3, "owner:t", dep="#4"), it(4, "owner:t", dep="#5"),
+                              it(5, "owner:t", dep="#3"), it(6, "owner:t", dep="#1"))
+        got = [x for x in res["idle"] if x.startswith("依存が輪：")]
+        self.assertEqual(got, [f"依存が輪：{R}#1→{R}#2→{R}#1／{R}#3→{R}#4→{R}#5→{R}#3"])
+
+    def test_a_chain_or_an_unconfirmed_dependency_is_not_a_loop(self):
+        _, _, res = self.run_(it(1, "owner:t"), it(2, "owner:t", dep="#1"), it(3, "owner:t", dep="#2、#1"), it(4, "owner:t", dep="#5（未確認）"), it(5, "owner:t", dep="#4"))
+        self.assertFalse([x for x in res["idle"] if "依存が輪" in x])
+
+
+def said(body, at="2026-12-26T10:00:00Z", who="OWNER", updated=None):
+    return dict(body=body, created_at=at, updated_at=updated or at, author_association=who)
+
+
+SHA, OLD_SHA = "a" * 40, "b" * 40
+
+
+def judgement(word="成る", sha=SHA, **k):
+    return said(f"【V 検証】中 | 対象 {sha} | {word}", **k)
+
+
+class MismatchTests(Base):
+    def line(self, *rows):
+        """rows：(番号, 札, PR の head か None, コメントか None＝読めない)。"""
+        items, judged = [], {}
+        for n, label, head, comments in rows:
+            items.append({**it(n, "owner:t", label), **({"pull_request": {}} if head else {})})
+            judged[f"{R}#{n}"] = None if comments is None else dict(comments=comments, head=head)
+        self.state["items"][R] = items
+        return PL.mismatch({**self.state, "judged": judged}, self.team)
+
+    def test_named_with_label_and_word(self):
+        got = self.line((1, "status:review", None, [judgement()]), (2, "status:doing", None, [judgement("要修正")]), (3, "status:review", SHA, [judgement("言えない")]))
+        self.assertEqual(got, f"札と判定の食い違い：{R}#1（review／成る）・{R}#2（doing／要修正）・{R}#3（review／言えない）")
+
+    def test_what_is_not_counted(self):
+        later = "2026-12-26T11:00:00Z"
+        got = self.line((1, "status:review", None, [judgement(), said("【T 理論】直して出し直す", at=later)]),
+                        (2, "status:review", SHA, [judgement(sha=OLD_SHA)]),
+                        (3, "status:review", None, [judgement(who="NONE")]),
+                        (4, "status:review", None, [judgement(updated=later)]),
+                        (5, "status:review", SHA, [judgement(), judgement(sha=OLD_SHA, at=later)]),
+                        (6, "status:review", None, [said("【T 理論】判定：成る")]),
+                        (7, "status:ready", None, [judgement()]))
+        self.assertEqual(got, "札と判定の食い違い：見つからない（status:review・status:doing の 6 件を見た）")
+
+    def test_a_reply_does_not_hide_a_verdict_on_the_current_head_or_from_outside(self):
+        later = "2026-12-26T11:00:00Z"
+        got = self.line((1, "status:review", SHA, [judgement(), said("【T 理論】了解", at=later)]),
+                        (2, "status:review", None, [judgement(), said("【T 理論】外の字", at=later, who="NONE")]))
+        self.assertIn(f"{R}#1（review／成る）・{R}#2（review／成る）", got)
+
+    def test_unreadable_is_unknown_not_none(self):
+        got = self.line((1, "status:review", None, None))
+        self.assertEqual(got, f"札と判定の食い違い：不明（コメントか head が読めない）：{R}#1")
+        self.assertNotIn("見つからない", got)
+        self.state["items"][R] = [it(1, "owner:t", "status:review")]
+        self.assertIn("不明", PL.mismatch(self.state, self.team))                 # 記録にコメントが無い
+
+    def test_comments_are_read_only_for_the_normal_view(self):
+        """gh は偽物だけ。本物の命令は、呼べば落ちる。"""
+        pr = {**it(2, "owner:t", "status:doing"), "pull_request": {}}
+        asked, broken = [], []
+
+        def fake(path):
+            asked.append(path)
+            if any(x in path for x in broken):
+                raise PL.problems.Unreadable("偽の失敗")
+            if "/comments" in path:
+                return [judgement()]
+            if "/pulls/" in path:
+                return {"head": {"sha": SHA}}
+            return [it(1, "owner:t", "status:review"), pr, it(3, "owner:t")] if f"/{R}/" in path else []
+
+        with mock.patch.object(PL.problems, "gh", fake), mock.patch.object(PL.subprocess, "run", side_effect=AssertionError("本物を呼んだ")), \
+                mock.patch.object(PL, "helpers", return_value=[]), mock.patch.object(PL, "machine", return_value=None):
+            self.assertIs(PL.problems.gh, fake)
+            with self.assertRaises(AssertionError):
+                PL.problems.subprocess.run(["gh"])
+            for flag in ("--brief", "--ready"):
+                self.assertEqual(PL.main([flag, "--profile", FIVE], out=io.StringIO()), 0)
+                self.assertFalse([p for p in asked if "/comments" in p or "/pulls/" in p], flag)
+            out = io.StringIO()
+            self.assertEqual(PL.main(["--profile", FIVE], out=out), 0)
+            self.assertIn(f"札と判定の食い違い：{R}#1（review／成る）・{R}#2（doing／成る）", out.getvalue())
+            self.assertEqual(sum("/comments" in p for p in asked), 2)
+            broken.append("/comments")
+            out = io.StringIO()
+            self.assertEqual(PL.main(["--profile", FIVE], out=out), 0)
+            self.assertIn(f"不明（コメントか head が読めない）：{R}#1・{R}#2", out.getvalue())
 
 
 if __name__ == "__main__":

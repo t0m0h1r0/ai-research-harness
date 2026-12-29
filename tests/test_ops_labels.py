@@ -45,12 +45,12 @@ class LabelTests(unittest.TestCase):
         code, out = self.main("make")
         self.assertEqual((code, self.sent), (0, []))
         self.assertIn("owner:v\t無い（作る：担当：V 検証）", out)
-        self.assertIn("まだ無い物：20", out)
+        self.assertIn("まだ無い物：22", out)
 
     def test_apply_makes_only_the_missing_ones(self):
         code, out = self.main("make", "--apply")
         self.assertEqual(code, 0, out)
-        want = {f"{k}:{r}" for k in ("owner", "needs") for r in "ptnvk"} | {"wait:fable"}
+        want = {f"{k}:{r}" for k in ("owner", "needs") for r in "ptnvk"} | {"wait:fable", "fix"}
         self.assertEqual(sorted(self.sent), sorted((r, n) for r in REPOS for n in want - {"owner:k"}))
         for r in REPOS:
             self.assertEqual((self.labels[r]["owner:a"], self.labels[r]["owner:k"]), ("旧", "手で書いた説明"))
