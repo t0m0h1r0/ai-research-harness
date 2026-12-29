@@ -110,7 +110,7 @@ fallback = "none"
 workdir = "t"
 memory = "per-role"
 runtime = "design"
-write = ["docs/notes/", "docs/theory/", "formal/", "design/"]
+write = ["docs/notes/", "docs/theory/", "formal/", "design/", "docs/crest_theorems.md", "docs/crest_overview.md", "docs/handover_overview.md"]
 former = ["d"]
 duties = ["theory"]
 subagents = { opus = 4, sonnet = 2 }
