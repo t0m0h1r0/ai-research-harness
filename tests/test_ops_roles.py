@@ -108,7 +108,7 @@ class SchemaTests(Base):
                            ('duties = ["merge", "tools"]', 'duties = ["tools"]', "roles.*.duties: merge の役が居ない"),
                            ('duties = ["merge", "tools"]', 'duties = ["merge", "tool"]', "roles.k.duties"),
                            ("[former.roles.a]", "[former.roles.n]", "former.roles.n: 今の役と同じ字"),
-                           ("\nopus = 4\n", "\nopus = 3\n", "subagents.opus: 役ごとの数の和が、合計を超える"),
+                           ("\nopus = 8\n", "\nopus = 7\n", "subagents.opus: 役ごとの数の和が、合計を超える"),
                            ('"中" = [["独立"]]\n', "", "verdicts.中: 必須の項目が無い"),
                            ('"中" = [["独立"]]', '"中" = []', "verdicts.中"),
                            ('efforts = { opus = "high"', 'efforts = { opus = "deep"', "subagents.efforts"),
@@ -305,7 +305,7 @@ class WaitsTests(Base):
     def test_a_new_role_needs_only_the_profile(self):
         text = open(FIVE, encoding="utf-8").read()
         block = re.search(r"\[roles\.t\].*?(?=\n\[roles\.n\])", text, re.S)[0].replace("[roles.t]", "[roles.w]").replace(
-            'workdir = "t"', 'workdir = "w"').replace('former = ["d"]\n', "").replace("subagents = { opus = 2, sonnet = 1 }\n", "").replace("T 理論", "W 執筆")
+            'workdir = "t"', 'workdir = "w"').replace('former = ["d"]\n', "").replace("subagents = { opus = 4, sonnet = 2 }\n", "").replace("T 理論", "W 執筆")
         p = profile(self.d, text + "\n" + block + "\n")
         self.assertEqual(config.validate(tomllib.load(open(p, "rb"))), [])
         self.assertEqual(self.main(p, "set", "w", "verdict", "ccd-two-phase#5")[0], 0)

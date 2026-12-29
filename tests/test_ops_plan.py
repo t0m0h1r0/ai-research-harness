@@ -83,7 +83,7 @@ class OrderTests(Base):
         self.assertEqual(start, [3, 2, 4, 1, 7])                      # 問題 → p0 → 後ろで 2 件待つ 4 → 1 → 未確認の依存が在る 7（短くても後）
 
     def test_small_ones_fill_only_what_the_upper_does_not_wait_for(self):
-        busy = [{"model": "opus"}] * 4
+        busy = [{"model": "opus"}] * 8
         start, held, _ = self.run_(it(1, "owner:t", "priority:p0", model="Opus"), it(2, "owner:t", "priority:p1", model="Opus"), it(3, "owner:t", "priority:p2"), helpers=busy)
         self.assertEqual(start, [3])
         self.assertIn("Opus の副の空き", held[1])
