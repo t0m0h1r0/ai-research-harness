@@ -113,7 +113,7 @@ runtime = "design"
 write = ["docs/notes/", "docs/theory/", "formal/", "design/"]
 former = ["d"]
 duties = ["theory"]
-subagents = { opus = 2, sonnet = 1 }
+subagents = { opus = 4, sonnet = 2 }
 queue = [
   { repo = "research", labels_all = ["owner:t"] },
   { repo = "research", labels_all = ["needs:t"] },
@@ -134,7 +134,7 @@ runtime = "impl"
 write = ["basilisk_cupy/", "crest/", "cases/", "tests/", "design/checks/", "docs/checks/", "docs/figures/", "docs/notes/"]
 former = ["a"]
 duties = ["compute"]
-subagents = { opus = 1, sonnet = 2 }
+subagents = { opus = 2, sonnet = 4 }
 queue = [
   { repo = "research", labels_all = ["owner:n"] },
   { repo = "research", labels_all = ["needs:n"] },
@@ -156,7 +156,7 @@ runtime = "audit"
 write = []
 former = ["c", "e"]
 duties = ["review_math", "review_quality"]
-subagents = { opus = 1, sonnet = 1 }
+subagents = { opus = 2, sonnet = 2 }
 queue = [
   { repo = "research", labels_all = ["owner:v"] },
   { repo = "research", labels_all = ["needs:v"] },
@@ -177,7 +177,7 @@ runtime = "none"
 write = ["docs/notes/", "docs/theory/", "docs/operations.md", "docs/checks/", "docs/figures/", "design/checks/", "tools/ops/", "README.md"]   # now.md と decisions.md は P 統括だけ。基盤のリポジトリは K 整備だけが書く
 former = ["f", "g"]
 duties = ["merge", "tools"]
-subagents = { opus = 0, sonnet = 1 }
+subagents = { opus = 0, sonnet = 2 }
 queue = [
   { repo = "research", labels_all = ["owner:k"] },
   { repo = "research", labels_all = ["needs:k"] },
@@ -190,8 +190,8 @@ priority = 1
 
 # 副の枠の合計と、Fable（全体で 1。P 統括の許可が要る）。副のモデルの版は、副の定義のファイルに番号で書いて固定する。
 [subagents]
-opus = 4
-sonnet = 5
+opus = 8
+sonnet = 10
 fable = 1
 models = { opus = "claude-opus-5-6", sonnet = "claude-sonnet-5-6", fable = "claude-fable-5-2" }
 efforts = { opus = "high", sonnet = "medium", fable = "high" }   # 副の考える深さ（主のモデルに依らず固定）
