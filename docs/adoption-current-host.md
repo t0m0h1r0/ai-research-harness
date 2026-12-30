@@ -42,13 +42,14 @@ H="$(git rev-parse --git-common-dir)/hooks/pre-push"; if [ -n "$(git config --ge
 ## 4. 投稿の前（Issue・PR・コメント）
 本文をファイルに書いてから、検査に通ったときだけ投稿する（`&&` でつなぐ。**パイプで結果を読まない**：パイプは終了の状態を消すので、検出があっても投稿してしまう）。
 ```sh
-python3 -I /opt/arh-tool/arh/leakcheck.py --local /opt/arh-tool-local/leak-local.toml text 本文.md >/dev/null && gh issue comment <番号> --body-file 本文.md
+python3 -I /opt/arh-tool/arh/leakcheck.py --local /opt/arh-tool-local/leak-local.toml text 本文.md >/dev/null && gh issue comment <番号> -R <owner>/<repo> --body-file 本文.md
 ```
+- **行き先のリポジトリは、毎回 `-R <owner>/<repo>` で書く**（番号はリポジトリの間で重なる。指定が漏れると、別のリポジトリの同じ番号に出る：ccd-two-phase#905）。研究のリポジトリでは、包み `tools/ops/post_checked.sh` を使う。
 - **題名も公開される**ので、Issue・PR の作成と題名の編集では、題名も検査する（標準入力で `text -` に渡す。E の判定 PR #29 の Minor 2）：
 ```sh
-LK="python3 -I /opt/arh-tool/arh/leakcheck.py --local /opt/arh-tool-local/leak-local.toml"; T="題名"; printf '%s\n' "$T" | $LK text - >/dev/null && $LK text 本文.md >/dev/null && gh pr create --title "$T" --body-file 本文.md
+LK="python3 -I /opt/arh-tool/arh/leakcheck.py --local /opt/arh-tool-local/leak-local.toml"; T="題名"; printf '%s\n' "$T" | $LK text - >/dev/null && $LK text 本文.md >/dev/null && gh pr create -R <owner>/<repo> --title "$T" --body-file 本文.md
 ```
-  （`printf … | $LK text -` のパイプは入力を渡すだけで、終了の状態は `$LK` のもの。`&&` は `$LK` の終了の状態で止まる）。Issue の作成は `gh issue create --title "$T" --body-file 本文.md`。PR の本文の編集も本文の検査の後に。
+  （`printf … | $LK text -` のパイプは入力を渡すだけで、終了の状態は `$LK` のもの。`&&` は `$LK` の終了の状態で止まる）。Issue の作成は `gh issue create -R <owner>/<repo> --title "$T" --body-file 本文.md`。PR の本文の編集も本文の検査の後に。
 - 検出のときは、出力（場所と規則の名前だけ。値は出ない）を見て本文を直す：`python3 -I /opt/arh-tool/arh/leakcheck.py --local /opt/arh-tool-local/leak-local.toml text 本文.md`。
 
 ## 5. 終了の状態
