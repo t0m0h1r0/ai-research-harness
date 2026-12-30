@@ -4,6 +4,8 @@ F の harness #65）。規約・研究の目的・いまのタスク・未解決
 正本から読み直させる。決まった文に、**その役割の待ちの今の状態の短い表**を足す（ユーザーの指示その 97、#1 B 7529504915：
 始めの hook から、共通の待ちの確かめ〔waits.py table：会話の更新・統合のコマンド・K3 と同じ 1 つの判定〕を呼ぶ）。
 - 役割は、入力の cwd（無ければ今の場所）の中の `session-<役割の 1 字>` で読む。分からなければ、表を足さない（文だけ）。
+- #332：新しい体制の場所（.arh-team）の中では、**会話の題の頭**（【V …】）の役を先に読み、読めない時だけ場所の名で読む。題は入力の
+  `session_title`（この hook はファイルを開かない。無ければ場所の名）。役と数えるのは、その場所に `session-<ID>` が在る字だけ。
 - 呼ぶのは `python3 -I <共有の道具>/tools/ops/waits.py --work <作業の場所> table <役割>` の 1 つだけ。**待ちが無い時は、
   GitHub を読まずに終わる**（table の作り）。書く物は無い。
 - **異常の時も立ち上がりを止めない**：決めた時間（TIMEOUT 秒。Claude の設定の hook の上限 SETTINGS_TIMEOUT より 2 秒以上短い：v0.6.3）で打ち切り、GitHub に繋がらない・回数の上限・認証・命令の
@@ -29,8 +31,10 @@ SETTINGS_TIMEOUT = 10                              # 秒。Claude の設定の S
 TIMEOUT = 7                                        # 秒。設定の上限より 2 秒以上短く：超えると Claude が hook ごと打ち切り、決まった文も入らない
 MAX_TABLE = 3000                                   # 表の文字の上限（文脈を大きくしない）
 MAX_FIELD = 120                                    # 次の作業の 1 つの欄の字数の上限
+MAX_BOARD = 10                                     # 「問題と、始める票」の行の上限
 PRIOS = ("主", "次", "予備")
 SHOW = ("READY", "依存待ち", "RUNNING", "COMPUTING", "WAITING", "REVIEW", "BLOCKED", "FROZEN")
+TITLE_HEAD = re.compile(r"\s*[【\[(（]?\s*([A-Z])(?![A-Za-z0-9])")   # 題の頭の役の字（K3 などの語は役と読まない）
 
 TEXT = """【正本から立ち上がる（基盤の hook。会話の始め・/clear・圧縮の後に毎回出す）】
 この会話は、始まったか、空になったか、要約で置き換わった。会話の中だけで言われた指示・約束は残っていない前提で、仕事の前に次の正本を読む。
@@ -64,14 +68,30 @@ def role_of(cwd: str) -> tuple[str, str] | None:
     return None
 
 
+def title_role(title: str) -> str:
+    """題の頭の役の字（小文字）。無ければ ""。その役が在るかは、呼ぶ側が見る。"""
+    m = TITLE_HEAD.match(title or "")
+    return m.group(1).lower() if m else ""
+
+
+def talk_role(cwd: str, title: str = "") -> tuple[str, str] | None:
+    """(役割, 作業の場所)。新しい体制の場所では会話の題が先、読めなければ場所の名（role_of）。"""
+    place = in_team(cwd)
+    if place:
+        r = title_role(title)
+        if r and os.path.isdir(os.path.join(place, f"session-{r}")):
+            return r, place
+    return role_of(cwd)
+
+
 def text_for(cwd: str) -> str:
     """新しい体制の親の場所（.arh-team の印）の中なら、その文。ほかは今までの文。"""
     d = in_team(cwd)
     return TEXT if not d else TEXT_TEAM.format(place=d, profile=os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "profiles", "basilisk-cupy"))
 
 
-def waits_table(cwd: str, run=subprocess.run) -> str:
-    who = role_of(cwd)
+def waits_table(cwd: str, run=subprocess.run, who: tuple[str, str] | None = None) -> str:
+    who = who or role_of(cwd)
     if who is None:
         return ""
     role, work = who
@@ -146,10 +166,9 @@ def in_team(cwd: str) -> str:
 
 
 def board(cwd: str, title: str = "", run=subprocess.run) -> str:
-    """役に関わる「問題」と、始める票（plan.py --brief。#306）。役は、場所の名か会話の題の頭【V …】で読む。読めなければ全役の分。"""
-    who = role_of(cwd)
-    m = re.match(r"\s*[【\[(（]?\s*([A-Z])(?![A-Za-z])", title or "")
-    role = who[0] if who else m.group(1).lower() if m else ""
+    """役に関わる「問題」と、始める票（plan.py --brief。#306）。役は talk_role（会話の題が先。#332）。読めなければ全役の分。"""
+    who = talk_role(cwd, title)
+    role = who[0] if who else ""
     tool = os.path.join(os.environ.get("ARH_TOOL", "/opt/arh-tool"), "tools", "ops", "plan.py")
     head = f"\n\n【{'役割 ' + role.upper() + ' の' if role else ''}問題と、始める票（基盤の hook：plan.py --brief）】\n"
     bad = "。無い、とは読まない：手で plan.py を流す。"
@@ -162,7 +181,10 @@ def board(cwd: str, title: str = "", run=subprocess.run) -> str:
         return head + f"確かめられなかった（{type(e).__name__}）" + bad
     if p.returncode != 0 or not (p.stdout or "").strip():
         return head + f"確かめられなかった（終了 {p.returncode}）" + bad
-    return head + "\n".join(_cut(ln) for ln in p.stdout.strip().splitlines()[:10])
+    rows = p.stdout.strip().splitlines()
+    if len(rows) > MAX_BOARD:                                        # 落ちる行が在れば、黙って切らない（この 1 行も数える）
+        rows = rows[:MAX_BOARD - 1] + [f"ほか {len(rows) - MAX_BOARD + 1} 行（plan.py --brief で読む）"]
+    return head + "\n".join(_cut(ln) for ln in rows)
 
 
 def version_line(cwd: str, run=subprocess.run) -> str:
@@ -191,9 +213,14 @@ def sections(cwd: str, title: str = "") -> str:
             return f"\n\n【{label}】確かめられなかった（{type(e).__name__}）。" + ("待ちは全て「分からない」として扱う。\n" + NOTE
                                                                                  if label == "待ちの今の状態" else "ずれが無い、とは読まない。"
                                                                                  if label == "版" else "作業が無い、とは読まない。")
+    try:
+        who = talk_role(cwd, title)
+    except Exception:                            # noqa: BLE001  読めなければ、場所の名で読む
+        who = None
+    table = (lambda c: waits_table(c, who=who)) if who and who != role_of(cwd) else waits_table
     with ThreadPoolExecutor(max_workers=3) as ex:
         v = ex.submit(safe, version_line, "版")
-        a = ex.submit(safe, waits_table, "待ちの今の状態")
+        a = ex.submit(safe, table, "待ちの今の状態")
         b = ex.submit(safe, (lambda c: board(c, title)) if in_team(cwd) else work_section, "次の作業")
         return v.result() + a.result() + b.result()
 

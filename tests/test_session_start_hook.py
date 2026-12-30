@@ -282,6 +282,22 @@ class VersionLineTests(unittest.TestCase):
             self.assertIn("ずれが無い、とは読まない", t)
 
 
+class BoardCutTests(unittest.TestCase):
+    """「問題と、始める票」は 10 行まで。落ちる行が在れば、その数を 10 行目に出す。"""
+
+    def rows(self, n):
+        run = lambda argv, **kw: subprocess.CompletedProcess(argv, 0, "".join(f"- {i}\n" for i in range(n)), "")      # noqa: E731
+        return SS.board(".", run=run).strip().splitlines()[1:]
+
+    def test_ten_lines_are_all_shown(self):
+        self.assertEqual(self.rows(10), [f"- {i}" for i in range(10)])
+
+    def test_dropped_lines_are_counted_within_ten(self):
+        for n in (11, 25):
+            with self.subTest(n=n):
+                self.assertEqual(self.rows(n), [f"- {i}" for i in range(9)] + [f"ほか {n - 9} 行（plan.py --brief で読む）"])
+
+
 class CutTests(unittest.TestCase):
     def test_long_field_is_cut_with_a_mark(self):
         n = SS.MAX_FIELD
