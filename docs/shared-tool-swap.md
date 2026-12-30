@@ -14,9 +14,9 @@
 | --- | --- |
 | どれでも | 写しと `pin`（`arh_env.py --work $W update --tag <タグ>`）。場所の設定が直接呼ぶ hook はこの段で替わる |
 | `profiles/basilisk-cupy/`・`team.py`・`roles.py`（または `team.py check $N` が違う） | 5 役の場所の写し（`team.py fix $N`）。副の定義の控え `.before-N` が `.claude/agents/` に残ると `check` が終了 1 になるので、外（`.claude/`）へ移す段を付ける |
-| `tools/ops/hooks/session_start.py` | 始めの hook（先に古い控え `.before-team` の名を替え、`team.py hook`） |
+| `tools/ops/hooks/session_start.py` | 始めの hook の写しが先の版と違う時だけ、古い控え `.before-team` の名を替えて `team.py hook` |
 | `tools/ops/hooks/no_wait.py` | 道具は替えない。別の段を書く（控えを残して置き替える） |
-| `arh/hooks/pre-push`・`tools/ops/research_hooks/g_pre_push.sh` | 各クローンの `.git/hooks/pre-push` は古いまま残り、置き直す道具は無い。持ち主がそれぞれ置き直す段を書く |
+| `arh/hooks/pre-push`・`tools/ops/research_hooks/g_pre_push.sh` | 各クローンの `.git/hooks/pre-push` と、ひな形 `$L/git-template/hooks/pre-push` は古いまま残り、置き直す道具は無い。持ち主がそれぞれ置き直す段を書く |
 | 上のほかの `tools/ops/hooks/` | 利用者の設定がどの写しを指すかを読んでから決める。分からなければ止める |
 
 ## 1. 入れ替えの前の確かめ（K 整備。読むだけ）
@@ -41,6 +41,7 @@
 
 **戻らない物**：
 - 先の版が足した副の定義は、前の版の `fix` では「余り」として残る（`check`・`line` は違うまま。文で外へ移す）。
+- 戻す文の `fix` も `.claude/agents/` に控え `.before-N` を残して終了 1 になるので、同じく外（`.claude/`）へ移す。
 - 動いている会話が読み込んだ物（役の札と決まりの字、場所の `CLAUDE.md`、副の定義、設定）と、動いているジョブが読み込んだ module は、ファイルを戻しても戻らない。
 
 ## 4. 後の健全さの確かめ（K 整備。読むだけ）
@@ -52,7 +53,7 @@
 | push の前の門（写し） | `$A` で `sh arh/hooks/pre-push origin none </dev/null` | 終了 0 |
 | 各役のクローンの門 | `restore.py --check-gates` を `--work $W` と `--work $N` の両方で | 終了 0 で、**全ての行が「ひな形と同じ」**か G のフックの「版と同じ」（終了 0 だけでは古い門が分からない） |
 | 場所の設定が呼ぶ門の hook（`team_gate.py`） | 次の 5 役の会話の道具の呼び出し | 思わぬ拒みが無い |
-| 回の終わりの hook（`nudge_check.py`） | 次の回の終わり | 失敗の表示が無い |
+| 回の終わりの hook（`nudge_check.py`） | 次の回の終わり | この hook は失敗を呑んで終了 0 なので、表示では分からない。「見ていない」と書く |
 | 漏えいの検査 | `python3 -I $A/arh/leakcheck.py --local $L/leak-local.toml text <秘密の無い 1 行のファイル>` | 0 件 |
 | 始めの表示と待ち・問題の表 | 次に始め・圧縮・再開した会話の頭 | 「確かめられなかった」が無い |
 | マージの門 | 開いている PR を `check_merge_ready.py`（`--merge` を付けない） | 判定の行が出る（PR が無ければ、見ていないと書く） |
