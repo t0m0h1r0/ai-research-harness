@@ -2,6 +2,7 @@
 import fcntl
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -83,7 +84,7 @@ class RoleStartTests(unittest.TestCase):
         p = subprocess.run([sys.executable, "-I", TOOL, verb, role, "--approval", approval, "--state", self.state,
                             "--place", self.place, "--claude", os.path.join(self.d, "claude"),
                             "--tmux", os.path.join(self.d, "tmux"), "--transcripts", os.path.join(self.d, "transcripts"),
-                            "--decisions", self.decisions, "--tries", "2"],
+                            "--decisions", self.decisions, "--wait", "1"],
                            capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": self.d, **env})
         return p.returncode, p.stdout
 
@@ -133,27 +134,56 @@ class RoleStartTests(unittest.TestCase):
             self.listing([bad])
             self.assertIn("形の分からない行", self.refused())
 
+    def hold(self):
+        code, out = self.call("hold")
+        self.assertEqual(code, 0, out)
+        return out.split("（止め ")[1].split("）")[0]
+
     def test_held_role_needs_a_newer_release(self):
         self.record("K", dead_pid())
-        self.rows(("役を戻す：K", "200001"))                               # 止める前の戻し
-        self.assertEqual(self.call("hold")[0], 0)
+        self.rows(("役を戻す：K", "200001"), ("役を戻す：K（止め 00000000）", "200004"))     # 止める前の戻し
+        good, self.decisions = self.decisions, os.path.join(self.d, "none.md")
+        word = self.hold()                                                  # decisions の写しに依らず止まる
+        self.decisions = good
+        self.assertEqual(self.hold(), word)                                 # 打ち直しても合図は同じ
         self.assertIn("わざと止めた", self.refused())
-        for old in ("100002", "200001"):
-            self.refused("release", approval=old)
-        self.rows(("役の起動：K", "200002"), ("役を戻す：K", "200003"))
-        self.assertIn("承認の行が無い", self.refused("release", approval="200002"))   # 起動の承認では戻せない
+        for old in ("100002", "200001", "200004"):
+            self.assertIn("承認の行が無い", self.refused("release", approval=old))
+        self.rows((f"役を戻す：K（止め {word}）", "200003"))
         self.assertEqual(self.call("release", approval="200003")[0], 0)
         self.assertIn("使った物", self.refused(approval="100001"))         # 止める前の起動の番号は使えない
+        self.rows(("役の起動：K", "200002"))
         self.assertEqual(self.call("start", approval="200002")[0], 0)
 
-    def test_hold_with_unreadable_decisions(self):
+    def test_hold_does_not_wait_for_the_lock(self):
         self.record("K", dead_pid())
-        good, self.decisions = self.decisions, os.path.join(self.d, "none.md")
-        self.assertEqual(self.call("hold")[0], 3)
-        self.decisions = good
-        self.rows(("役を戻す：K", "200001"))
-        self.assertIn("打ち直す", self.refused("release", approval="200001"))
+        with open(os.path.join(self.state, "lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.hold()
         self.assertIn("わざと止めた", self.refused())
+
+    def test_rows_inside_fences_and_comments(self):
+        self.record("K", dead_pid())
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("```\n| 2027-01-01 | 役の起動：K | 400001 |\n```\n<!--\n| 2027-01-01 | 役の起動：K | 400002 |\n-->\n")
+        for n in ("400001", "400002"):
+            self.assertIn("承認の行が無い", self.refused(approval=n))
+
+    def test_launch_arguments_and_bad_listing(self):
+        self.record("K", dead_pid())
+        with open(os.path.join(self.d, "list.json"), "w") as f:
+            f.write("{}")
+        self.assertIn("一覧が読めない", self.refused())
+        os.remove(os.path.join(self.d, "list.json"))                        # claude が失敗で終わる
+        self.assertIn("一覧が読めない", self.refused())
+        self.listing([])
+        self.assertEqual(self.call("start")[0], 0)
+        with open(os.path.join(self.d, "tmux.log")) as f:
+            argv = json.loads(f.readline())
+        self.assertEqual(argv[:6], ["new-session", "-d", "-s", "crest-main-K", "-c", self.place])
+        inner = shlex.split(argv[6])
+        self.assertEqual([inner[i] for i in (1, 3, 5, 7, 9)],
+                         ["--session-id", "--name", "--model", "--effort", "--remote-control"])
 
     def test_number_used_once(self):
         self.record("K", dead_pid())
@@ -197,6 +227,9 @@ class RoleStartTests(unittest.TestCase):
         self.assertEqual(self.call("adopt")[0], 0)
         self.listing([])
         self.assertIn("残っている", self.refused())
+        self.record("K", 0)                                                 # 版違いなどで「分からない」になった役
+        self.listing([self.row("K")])
+        self.assertIn("分からない", self.refused("adopt"))
 
     def test_no_bulk_and_no_stop(self):
         with open(TOOL, encoding="utf-8") as f:
