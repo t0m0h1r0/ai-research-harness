@@ -25,7 +25,8 @@ from typing import Any, Callable
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import roles as _roles  # noqa: E402
 
-EXTRA = {"wait:fable": ("8b5cf6", "Fable 待ちの票")}
+EXTRA = {"wait:fable": ("8b5cf6", "Fable 待ちの票"),
+         "fix": ("d93f0b", "直し待ち（要修正の判定の後）。status:ready のまま足す")}
 KIND = re.compile(r"(owner|needs):(.*)")
 
 
