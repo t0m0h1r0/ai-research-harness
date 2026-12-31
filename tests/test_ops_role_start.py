@@ -1,4 +1,5 @@
 """tools/ops/role_start.py の試験。偽の claude と偽の tmux だけを使う（本物の道は渡さない。道具に既定の道は無い）。"""
+import fcntl
 import json
 import os
 import shutil
@@ -10,7 +11,6 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 TOOL = os.path.join(ROOT, "tools", "ops", "role_start.py")
-PROJECT = os.path.join(ROOT, "profiles", "basilisk-cupy", "project.toml")
 
 # 偽の claude：agents --json は、置き場の list.json をそのまま出す。
 CLAUDE = """#!%s
@@ -20,9 +20,9 @@ if sys.argv[1:] != ['agents', '--json']:
     sys.exit(9)
 sys.stdout.write(open(os.path.join(d, 'list.json')).read())
 """
-# 偽の tmux：呼ばれた事を log に足し、ADD（役の頭の名の行の数）だけ一覧に足す。
+# 偽の tmux：呼ばれた事を log に足し、ADD（役の頭の名の行の数）だけ一覧に足し、MODEL の応答 1 行の会話の記録を書く。
 TMUX = """#!%s
-import json, os, sys
+import json, os, shlex, sys
 d = os.path.dirname(os.path.abspath(__file__))
 open(os.path.join(d, 'tmux.log'), 'a').write(json.dumps(sys.argv[1:]) + '\\n')
 if os.environ.get('TMUX_FAIL'):
@@ -33,6 +33,11 @@ role = sys.argv[sys.argv.index('-s') + 1][-1]
 for _ in range(int(os.environ.get('ADD', '1'))):
     rows.append(dict(cwd=sys.argv[sys.argv.index('-c') + 1], name='【' + role + ' 偽】', pid=os.getppid()))
 json.dump(rows, open(p, 'w'))
+inner = shlex.split(sys.argv[-1])
+model = os.environ.get('MODEL', inner[inner.index('--model') + 1])
+if model:
+    with open(os.path.join(d, 'transcripts', inner[inner.index('--session-id') + 1] + '.jsonl'), 'w') as f:
+        f.write(json.dumps(dict(type='assistant', message=dict(model=model))) + '\\n')
 """
 
 
@@ -48,6 +53,7 @@ class RoleStartTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d, True)
         self.place, self.state = os.path.join(self.d, "team"), os.path.join(self.d, "state")
         os.makedirs(self.place)
+        os.makedirs(os.path.join(self.d, "transcripts"))
         for name, text in (("claude", CLAUDE), ("tmux", TMUX)):
             path = os.path.join(self.d, name)
             with open(path, "w") as f:
@@ -55,9 +61,11 @@ class RoleStartTests(unittest.TestCase):
             os.chmod(path, 0o755)
         self.listing([])
         self.decisions = os.path.join(self.d, "decisions.md")
-        with open(self.decisions, "w", encoding="utf-8") as f:
-            f.write("| 2027-01-01 | 役の起動：K | 100001 |\n| 2027-01-01 | 役の起動：K | 100002 |\n"
-                    "| 2027-01-01 | 役の起動：V | 100003 |\n| 2027-01-01 | ほかの承認 | 100004 |\n")
+        self.rows(("役の起動：K", "100001"), ("役の起動：K", "100002"), ("役の起動：V", "100003"), ("ほかの承認", "100004"))
+
+    def rows(self, *rows):
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("".join(f"| 2027-01-01 | {w} | {n} |\n" for w, n in rows))
 
     def listing(self, rows):
         with open(os.path.join(self.d, "list.json"), "w") as f:
@@ -74,7 +82,7 @@ class RoleStartTests(unittest.TestCase):
     def call(self, verb, role="K", approval="100001", **env):
         p = subprocess.run([sys.executable, "-I", TOOL, verb, role, "--approval", approval, "--state", self.state,
                             "--place", self.place, "--claude", os.path.join(self.d, "claude"),
-                            "--tmux", os.path.join(self.d, "tmux"), "--project", PROJECT,
+                            "--tmux", os.path.join(self.d, "tmux"), "--transcripts", os.path.join(self.d, "transcripts"),
                             "--decisions", self.decisions, "--tries", "2"],
                            capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": self.d, **env})
         return p.returncode, p.stdout
@@ -99,6 +107,8 @@ class RoleStartTests(unittest.TestCase):
         self.assertIn("claude-sonnet-5-6", out)
         code, out = self.call("start")
         self.assertEqual((code, self.launches()), (0, 1), out)
+        with open(os.path.join(self.state, "K.json")) as f:
+            self.assertEqual(json.load(f)["seen"], ["claude-sonnet-5-6"])
 
     def test_duplicate(self):
         self.record("K", dead_pid())
@@ -119,15 +129,31 @@ class RoleStartTests(unittest.TestCase):
         with open(os.path.join(self.d, "list.json"), "w") as f:
             f.write("not json")
         self.assertIn("一覧が読めない", self.refused())
-        self.listing([{"name": "【K】"}])
-        self.assertIn("形の分からない行", self.refused())
+        for bad in ({"name": "【K】"}, dict(cwd=self.place, name=5, pid=1)):
+            self.listing([bad])
+            self.assertIn("形の分からない行", self.refused())
 
-    def test_held_role(self):
+    def test_held_role_needs_a_newer_release(self):
         self.record("K", dead_pid())
+        self.rows(("役を戻す：K", "200001"))                               # 止める前の戻し
         self.assertEqual(self.call("hold")[0], 0)
         self.assertIn("わざと止めた", self.refused())
-        self.assertEqual(self.call("release", approval="100002")[0], 0)
-        self.assertEqual(self.call("start")[0], 0)
+        for old in ("100002", "200001"):
+            self.refused("release", approval=old)
+        self.rows(("役の起動：K", "200002"), ("役を戻す：K", "200003"))
+        self.assertIn("承認の行が無い", self.refused("release", approval="200002"))   # 起動の承認では戻せない
+        self.assertEqual(self.call("release", approval="200003")[0], 0)
+        self.assertIn("使った物", self.refused(approval="100001"))         # 止める前の起動の番号は使えない
+        self.assertEqual(self.call("start", approval="200002")[0], 0)
+
+    def test_hold_with_unreadable_decisions(self):
+        self.record("K", dead_pid())
+        good, self.decisions = self.decisions, os.path.join(self.d, "none.md")
+        self.assertEqual(self.call("hold")[0], 3)
+        self.decisions = good
+        self.rows(("役を戻す：K", "200001"))
+        self.assertIn("打ち直す", self.refused("release", approval="200001"))
+        self.assertIn("わざと止めた", self.refused())
 
     def test_number_used_once(self):
         self.record("K", dead_pid())
@@ -136,21 +162,34 @@ class RoleStartTests(unittest.TestCase):
         self.record("K", dead_pid())
         self.assertIn("使った物", self.refused())
 
-    def test_approval_must_name_the_role(self):
+    def test_approval_must_be_the_exact_row(self):
         self.record("K", dead_pid())
-        for n in ("100003", "100004", "999999", "", "abc"):
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("| 2027-01-01 | 役の起動：K を取り消す | 300001 |\n| 2027-01-01 | 役の起動：K は認めない | 300002 |\n"
+                    "| 2027-01-01 | 役の起動：K | 300003（取り消し） |\n| 2027-01-01 | 役の起動：K | 取り消し | 300004 |\n"
+                    "役の起動：K | 300005 |\n")
+        for n in ("100003", "100004", "300001", "300002", "300003", "300004", "300005", "999999", "", "abc"):
             self.refused(approval=n)
         self.assertFalse(os.path.exists(os.path.join(self.state, "used")))
 
     def test_after_start_checks(self):
-        for i, env in enumerate(({"ADD": "0"}, {"ADD": "2"}, {"TMUX_FAIL": "1"})):
+        cases = (({"ADD": "0"}, "0 本"), ({"ADD": "2"}, "2 本"), ({"TMUX_FAIL": "1"}, "起こせたか"),
+                 ({"MODEL": "claude-opus-5-6"}, "版が違う"), ({"MODEL": ""}, "版が読めない"))
+        for env, words in cases:
             shutil.rmtree(self.state, True)
             self.listing([])
             self.record("K", dead_pid())
             code, out = self.call("start", **env)
             self.assertEqual(code, 3, (env, out))
+            self.assertIn(words, out)
             self.listing([])
             self.assertIn("残っている", self.refused(approval="100002"))    # 分からないままは、次を起こさない
+
+    def test_locked(self):
+        self.record("K", dead_pid())
+        with open(os.path.join(self.state, "lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertIn("ほかの起こし", self.refused())
 
     def test_adopt(self):
         self.refused("adopt")
