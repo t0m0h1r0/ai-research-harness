@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""役の会話を、1 つずつ名指しで起こす入口（#346 の ①）。まだ使わない：使い始めるのはユーザーの承認の後。
+
+    python3 -I role_start.py adopt <役>   <共通の引数>                      # 今動いている会話を、記録に取り込む
+    python3 -I role_start.py hold <役>    <共通の引数>                      # わざと止めた役にする（起こさない）
+    python3 -I role_start.py release <役> --approval <番号> <共通の引数>   # 上を戻す
+    python3 -I role_start.py plan <役>    --approval <番号> <共通の引数>   # 何を起こすかを出すだけ
+    python3 -I role_start.py start <役>   --approval <番号> <共通の引数>
+
+共通の引数：--state <記録の置き場> --place <5 役の場所> --claude <claude の道> --tmux <tmux の道>
+  --project <project.toml> --decisions <研究の main の docs/decisions.md>
+
+決まり：分からなければ起こさない。全部の役を一度に起こす形は無い。会話を止める命令は持たない。
+承認は、decisions.md の行の最後の欄が番号で、行に「役の起動：<役>」が在る物。1 つの番号は 1 回だけ（流す前に使った扱いにする）。
+限り：同じ利用者・同じ権限の下では、番号も記録も、本人の承認の証明にならない。一覧（claude agents --json）に出ない会話は見えない。
+終了：0 通った ／ 2 起こさない（何もしていない） ／ 3 起こした後の確かめが外れた（人が見る）。
+"""
+from __future__ import annotations
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+import tomllib
+
+ROLES = ("P", "T", "N", "V", "K")
+MARK = re.compile(r"^\s*[【(（\[]?([PTNVK])(?![a-zA-Z])")
+
+
+class Refuse(Exception):
+    pass
+
+
+def listing(claude: str, place: str) -> list[tuple[str, int]]:
+    """(役, pid) の一覧。場所の中の、役の分からない会話が 1 つでも在れば止まる。場所の外でも、役の頭の名は数える。"""
+    try:
+        p = subprocess.run([claude, "agents", "--json"], capture_output=True, text=True, timeout=35, cwd=place)
+        rows = json.loads(p.stdout) if p.returncode == 0 else None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        rows = None
+    if not isinstance(rows, list):
+        raise Refuse("会話の一覧が読めない")
+    out, root = [], os.path.realpath(place)
+    for r in rows:
+        try:
+            cwd, name, pid = os.path.realpath(r["cwd"]), r.get("name") or "", int(r["pid"])
+        except (KeyError, TypeError, ValueError):
+            raise Refuse("会話の一覧に、形の分からない行が在る") from None
+        m = MARK.match(name)
+        inside = cwd == root or cwd.startswith(root + os.sep)
+        if m:
+            out.append((m[1], pid))
+        elif inside:
+            raise Refuse("5 役の場所に、役の分からない会話が在る")
+    return out
+
+
+def alive(pid: int) -> bool:
+    if pid <= 0:
+        return True                                   # 形の分からない番号は、生きている扱い
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def approved(decisions: str, number: str, role: str) -> None:
+    if not re.fullmatch(r"[0-9]{6,20}", number or ""):
+        raise Refuse("承認の番号の形が違う")
+    try:
+        with open(decisions, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        raise Refuse("decisions.md が読めない") from None
+    for line in lines:
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if line.startswith("|") and cells[-1] == number and re.search(rf"役の起動：{role}(?![A-Za-z])", line):
+            return
+    raise Refuse(f"番号 {number} の「役の起動：{role}」の承認の行が無い")
+
+
+def use_number(state: str, number: str) -> None:
+    os.makedirs(os.path.join(state, "used"), mode=0o700, exist_ok=True)
+    try:
+        os.close(os.open(os.path.join(state, "used", number), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+    except FileExistsError:
+        raise Refuse(f"承認の番号 {number} は使った物") from None
+
+
+def used(state: str, number: str) -> bool:
+    return os.path.lexists(os.path.join(state, "used", number))
+
+
+def save(state: str, role: str, data: dict) -> None:
+    tmp = os.path.join(state, f"{role}.json.new")
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+    os.replace(tmp, os.path.join(state, f"{role}.json"))
+
+
+def command(a, role: str) -> list[str]:
+    with open(a.project, "rb") as f:
+        row = tomllib.load(f)["roles"][role.lower()]
+    title = "【" + row["title"].replace(" ", "") + "】"
+    prompt = (f"あなたは{title}の主です。CLAUDE.md の「始めに読む」に従い、今の決め・自分の列・引き継ぎ・進行中の仕事を確かめてから、"
+              "次の 1 手を答えてください。既に起こした仕事を重ねて起こさないでください。")
+    inner = [a.claude, "--name", title, "--model", row["model"], "--effort", row["effort"], "--remote-control", title, prompt]
+    return [a.tmux, "new-session", "-d", "-s", f"crest-main-{role}", "-c", a.place, shlex.join(inner)]
+
+
+def check_start(a, role: str) -> None:
+    """起こしてよいかの確かめ（何も書かない）。"""
+    if os.path.lexists(os.path.join(a.state, f"{role}.hold")):
+        raise Refuse(f"{role} は、わざと止めた役")
+    approved(a.decisions, a.approval, role)
+    if used(a.state, a.approval):
+        raise Refuse(f"承認の番号 {a.approval} は使った物")
+    if any(r == role for r, _ in listing(a.claude, a.place)):
+        raise Refuse(f"{role} の会話が一覧に在る")
+    try:
+        with open(os.path.join(a.state, f"{role}.json"), encoding="utf-8") as f:
+            pid = int(json.load(f)["pid"])
+    except (OSError, KeyError, TypeError, ValueError):
+        raise Refuse(f"{role} の前の会話の記録が無いか読めない（止まったと確かめられない）") from None
+    if alive(pid):
+        raise Refuse(f"{role} の前の会話の処理が残っている（止まったと確かめられない）")
+
+
+def run(a) -> int:
+    role = a.role
+    os.makedirs(a.state, mode=0o700, exist_ok=True)
+    with open(os.path.join(a.state, "lock"), "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refuse("ほかの起こしが動いている") from None
+        hold = os.path.join(a.state, f"{role}.hold")
+        if a.verb == "hold":
+            open(hold, "a").close()
+            print(f"== {role} を、起こさない役にした")
+            return 0
+        if a.verb == "release":
+            approved(a.decisions, a.approval, role)
+            if not os.path.lexists(hold):
+                raise Refuse(f"{role} は、止めた役でない")
+            use_number(a.state, a.approval)
+            os.rename(hold, f"{hold}.released-{a.approval}")
+            print(f"== {role} を戻した")
+            return 0
+        if a.verb == "adopt":
+            pids = [p for r, p in listing(a.claude, a.place) if r == role]
+            if len(pids) != 1 or not alive(pids[0]):
+                raise Refuse(f"{role} の会話が、ちょうど 1 つ動いていない")
+            save(a.state, role, dict(pid=pids[0], approval=None, at=int(time.time())))
+            print(f"== {role} の今の会話を記録した")
+            return 0
+        check_start(a, role)
+        cmd = command(a, role)
+        if a.verb == "plan":
+            print(shlex.join(cmd))
+            return 0
+        use_number(a.state, a.approval)
+        save(a.state, role, dict(pid=0, approval=a.approval, at=int(time.time())))   # 起こした後に分からなくなっても、次を起こさない
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=60, cwd=a.place)
+        if p.returncode != 0:
+            print(f"=== 起こせたか分からない（{role}）。人が見る ===")
+            return 3
+        for _ in range(a.tries):
+            try:
+                pids = [pid for r, pid in listing(a.claude, a.place) if r == role]
+            except Refuse:
+                pids = []
+            if pids:
+                break
+            time.sleep(1)
+        if len(pids) != 1:
+            print(f"=== {role} の会話が {len(pids)} 本見える。止めていない。人が見る ===")
+            return 3
+        save(a.state, role, dict(pid=pids[0], approval=a.approval, at=int(time.time())))
+        print(f"== {role} を起こした（1 本）")
+        return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="role_start.py")
+    ap.add_argument("verb", choices=("adopt", "hold", "release", "plan", "start"))
+    ap.add_argument("role", choices=ROLES)
+    ap.add_argument("--approval", default="")
+    for name in ("state", "place", "claude", "tmux", "project", "decisions"):
+        ap.add_argument(f"--{name}", required=True)                              # 既定の道を持たない
+    ap.add_argument("--tries", type=int, default=30)
+    a = ap.parse_args(argv)
+    os.umask(0o077)
+    try:
+        return run(a)
+    except Refuse as e:
+        print(f"=== 起こさない：{e} ===")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
