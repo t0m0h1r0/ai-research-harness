@@ -57,7 +57,17 @@ SQLiteのバックアップと会話履歴は一時的に非公開領域に複�
 排他制御はこの演習内でのみ有効。本番サービスを停止せず、権限の変更や切り替えを行わない。
 
 ## サーバー喪失・定期保存・書き込み権限の演習
-Linux amd64、GitHub CLI（指定の非公開保全先のみ）、Git、systemdが必要。保全先の codex-lab-vault ブランチは暗号文1ファイルだけを入れる独立した履歴。既定枝にしない。復旧には鍵と保全先へのアクセスが別途必要。初回の age-keygen の出力は安全な経路で別端末の vault seal に保存し、公開受信者1行だけを TOOLS/recipient として配置する。TOOLS は専用の0700ディレクトリ。鍵の出力や認証を記録しない。
+Linux amd64、GitHub CLI（指定の非公開保全先のみ）、Git、systemdが必要。保全先の codex-lab-vault ブランチは暗号文と日時・暗号文ハッシュを含む署名付き目録だけを入れる独立した履歴。既定枝にしない。復旧には鍵と保全先へのアクセスが別途必要。初回の age-keygen の出力は安全な経路で別端末の vault seal に保存し、公開受信者1行だけを TOOLS/recipient として配置する。TOOLS は専用の0700ディレクトリ。鍵の出力や認証を記録しない。
+
+**模擬会話専用。実際の会話・鍵の追加・既存の署名なしの枝の移行は承認前に行わない。**
+署名なしは拒否する。OpenSSH の署名用 signing と、別経路で固定した allowed_signers
+（lab-backup と公開鍵）を TOOLS に置く。復元側には署名秘密鍵は不要。
+2個目の age 公開鍵は任意の recovery-recipient。復号鍵はサーバーに置かない。
+失敗は標準エラーと backup-status に記録する。外部監視用の daily.py status TOOLS
+は失敗・記録なし・48時間超過で異常終了する。通知先の接続は別途必要。
+UTC 日ごとに再確認して署名し、内容が同じなら暗号文を再利用。同日再実行では更新しない。
+復元時は48時間より古い物と5分を超える未来を拒否。latest-verified は別途信頼できる
+場所にも保持する。全損でこれも無い場合、期限内の巻き戻しを完全には検出できない。
 
     bash age-install "$TOOLS"
     python3 -B "$NEW/remote-lab/daily.py" backup "$PRIVATE_REPO" "$TOOLS" "$LIVE"

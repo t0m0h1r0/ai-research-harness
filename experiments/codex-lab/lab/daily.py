@@ -2,6 +2,7 @@
 from pathlib import Path
 import os, subprocess as sp, tempfile, hashlib, sys, json, io, gzip, tarfile
 from safety import scratch
+import attestation as attest, time
 import sqlite3, signal, fcntl, re
 from recovery import save, require, inventory, exercise, compare, restore, base, roles
 
@@ -61,6 +62,12 @@ def archive(source,snap,*,compress=True):
 def recover(age,cipher,tmp):
     require(not sys.stdin.isatty())
     data=do(age,'-d','-i','-',cipher,data=sys.stdin.buffer.read())
+    dest,snap,info=unpack(data,tmp)
+    results=exercise(dest,None,info)
+    compare(snap,info,results)
+    print('no source or login mounted; recovered',len(results),'threads',sum(map(len,results.values())),'turns')
+
+def unpack(data,tmp):
     snap=tmp/'copy'
     with tarfile.open(fileobj=io.BytesIO(data),mode='r:gz') as t:
         require(all(m.isfile() and m.name.startswith(('home/','remote-lab/state/')) for m in t))
@@ -70,9 +77,7 @@ def recover(age,cipher,tmp):
     table=inventory(snap)
     dest=tmp/'clean'
     for _ in range(2):restore(snap,dest,table)
-    results=exercise(dest,None,info)
-    compare(snap,info,results)
-    print('no source or login mounted; recovered',len(results),'threads',sum(map(len,results.values())),'turns')
+    return dest,snap,info
 
 def main(mode,repo,tools,source=None):
     os.umask(0o077)
@@ -91,30 +96,45 @@ def main(mode,repo,tools,source=None):
         ref='refs/heads/'+branch
         exists=git('ls-remote','--heads',url,ref).strip()
         cipher=root/'snapshot.age'
+        now=int(time.time())
+        scope=repo+'@'+branch
+        high=tools/'latest-verified'
+        require(exists or not high.exists())
         if exists:
             git('fetch','--depth=1',url,ref)
             git('checkout','-q','-B',branch,'FETCH_HEAD')
-            require(git('ls-files').strip()==b'snapshot.age' and not cipher.is_symlink())
+            names={'snapshot.age','manifest.json','manifest.sig'}
+            require(set(git('ls-files').decode().splitlines())==names)
+            require(all((root/n).is_file() and not (root/n).is_symlink() for n in names))
+            stamp=attest.verify(root,tools,scope,now,fresh=mode=='restore')
+            attest.atomic(high,(root/'manifest.json').read_bytes())
             require(cipher.read_bytes().startswith(b'age-encryption.org/v1\n'))
         if mode=='restore':
             require(exists and not source)
             return recover(age,cipher,tmp)
         require(mode=='backup' and source)
         pub=(tools/'recipient').read_text().strip()
-        require(re.fullmatch('age1[a-z0-9]{58}',pub))
+        pubs=[pub]
+        if (tools/'recovery-recipient').exists():
+            pubs.append((tools/'recovery-recipient').read_text().strip())
+        require(len(set(pubs))==len(pubs) and all(re.fullmatch('age1[a-z0-9]{58}',p) for p in pubs))
         data=archive(Path(source).resolve(),tmp/'snap')
-        fingerprint=hashlib.sha256(pub.encode()+data).hexdigest()
+        fingerprint=hashlib.sha256(attest.canonical(pubs)+data).hexdigest()
         prev=tools/'last'
         if exists and prev.exists() and prev.read_text()==fingerprint+git('rev-parse','HEAD').decode():
-            print('unchanged')
-            return
-        encrypted=do(age,'-r',pub,data=data)
-        require(encrypted.startswith(b'age-encryption.org/v1\n') and len(encrypted)<95000000)
-        cipher.write_bytes(encrypted)
-        git('add','--','snapshot.age')
+            if stamp//86400==now//86400:
+                print('unchanged')
+                return
+        else:
+            encrypted=do(age,*[v for p in pubs for v in ('-r',p)],data=data)
+            require(encrypted.startswith(b'age-encryption.org/v1\n') and len(encrypted)<95000000)
+            cipher.write_bytes(encrypted)
+        attest.seal(root,tools,scope,now)
+        git('add','--','snapshot.age','manifest.json','manifest.sig')
         git('-c','user.name=Lab Backup','-c','user.email=lab-backup@localhost','commit','-qm','Encrypted lab snapshot')
         private(repo)
         git('push',url,'HEAD:'+ref)
+        attest.atomic(high,(root/'manifest.json').read_bytes())
         temp=tools/'last.new'
         temp.write_text(fingerprint+git('rev-parse','HEAD').decode())
         temp.replace(prev)
@@ -123,4 +143,9 @@ def main(mode,repo,tools,source=None):
 if __name__=='__main__':
     signal.signal(signal.SIGALRM,lambda *_:sys.exit('timeout'))
     signal.alarm(480)
-    main(*sys.argv[1:])
+    if sys.argv[1]=='status':
+        attest.health(sys.argv[2])
+    elif sys.argv[1]=='backup':
+        attest.monitor(sys.argv[3],lambda:main(*sys.argv[1:]))
+    else:
+        main(*sys.argv[1:])

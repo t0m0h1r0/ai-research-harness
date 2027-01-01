@@ -1,3 +1,4 @@
+from contextlib import closing
 import gzip
 import io
 import json
@@ -128,3 +129,88 @@ class Safety(unittest.TestCase):
                     c.commit()
                 finally:
                     c.close()
+
+    def signing(self):
+        daily.do('ssh-keygen','-q','-t','ed25519','-N','','-C','fixture','-f',self.root/'signing')
+        (self.root/'allowed_signers').write_text('lab-backup '+(self.root/'signing.pub').read_text())
+
+    def test_attest(self):
+        a=daily.attest
+        self.signing()
+        r=self.root
+        (r/'snapshot.age').write_bytes(b'fixture')
+        a.seal(r,r,'test',1000)
+        for t in (699,1001+a.WINDOW):
+            with self.assertRaises(ValueError):
+                a.verify(r,r,'test',t)
+        for file in ('manifest.sig','manifest.json','snapshot.age'):
+            path=r/file
+            old=path.read_bytes()
+            path.write_bytes(b'bad')
+            with self.assertRaises((ValueError,daily.sp.CalledProcessError)):
+                a.verify(r,r,'test',1001)
+            path.write_bytes(old)
+        (r/'latest-verified').write_text('{"created":1002}')
+        with self.assertRaises(ValueError):
+            a.verify(r,r,'test',1003)
+        with self.assertRaises(RuntimeError),patch('sys.stderr') as err:
+            a.monitor(r,lambda:daily.require(False))
+        self.assertTrue(err.write.called)
+        with self.assertRaises(RuntimeError):
+            a.health(r)
+        a.monitor(r,lambda:None)
+        a.health(r)
+
+    @unittest.skipUnless(shutil.which('age') and shutil.which('age-keygen'),'install age first')
+    def test_signed_drill(self):
+        self.fixture()
+        self.signing()
+        r=self.root
+        keys=[]
+        recipients=[]
+        for _ in range(2):
+            key=daily.do('age-keygen')
+            keys.append(key)
+            recipients.extend(['-r',daily.do('age-keygen','-y',data=key).decode().strip()])
+        data=daily.archive(self.home.parent,r/'snap')
+        (r/'snapshot.age').write_bytes(daily.do('age',*recipients,data=data))
+        daily.attest.seal(r,r,'test',1000)
+        for i,key in enumerate(keys):
+            fresh=r/str(i)
+            fresh.mkdir()
+            for f in ('allowed_signers','manifest.json','manifest.sig','snapshot.age'):
+                shutil.copy(r/f,fresh/f)
+            daily.attest.verify(fresh,fresh,'test',1001)
+            dest,_,info=daily.unpack(daily.do('age','-d','-i','-',fresh/'snapshot.age',data=key),fresh)
+            self.assertFalse((dest/'home/auth.json').exists())
+            with closing(sqlite3.connect(dest/'home/state_5.sqlite')) as db:
+                self.assertEqual(set(info),{row[0] for row in db.execute('select id from threads')})
+                for item in info.values():
+                    with (dest/'home/sessions'/(item['id']+'.jsonl')).open('a') as f:
+                        f.write('\n{"mock":"continued"}')
+
+    @unittest.skipUnless(shutil.which('age') and shutil.which('age-keygen'),'install age first')
+    def test_local_vault(self):
+        self.fixture()
+        self.signing()
+        r=self.root
+        (r/'usr/bin').mkdir(parents=True)
+        (r/'usr/bin/age').symlink_to(shutil.which('age'))
+        key=daily.do('age-keygen')
+        (r/'recipient').write_bytes(daily.do('age-keygen','-y',data=key))
+        bare=r/'remote.git'
+        daily.do('git','init','--bare','-q',bare)
+        original=daily.do
+        def local(*args,**kw):
+            return original(*(str(bare) if str(x).startswith('https://') else x for x in args),**kw)
+        mask=os.umask(0o077)
+        self.addCleanup(os.umask,mask)
+        with patch.object(daily,'private'),patch.object(daily,'do',local),patch.object(
+                daily,'scratch',side_effect=lambda:tempfile.TemporaryDirectory(dir=r)),patch.dict(
+                os.environ,{'GIT_CONFIG_GLOBAL':os.devnull,'GIT_CONFIG_NOSYSTEM':'1','GIT_ALLOW_PROTOCOL':'file'}):
+            for _ in range(2):
+                daily.main('backup','test',r,self.home.parent)
+            self.assertEqual(original('git','-C',bare,'rev-list','--count',daily.branch).strip(),b'1')
+            with patch.object(daily,'recover') as recover:
+                daily.main('restore','test',r)
+                recover.assert_called_once()
