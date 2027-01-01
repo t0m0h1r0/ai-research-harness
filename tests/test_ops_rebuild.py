@@ -77,6 +77,12 @@ elif name in ("gh", "claude") and a[:1] == ["auth"]:
     if a[1] == "status":
         sys.exit(0 if os.path.exists(ST + "/login-" + name) else 1)
     write(ST + "/login-" + name, "x")
+elif name == "gh" and a[:2] == ["api", "-i"]:
+    method, path = a[a.index("-X") + 1], a[-1]
+    code = jload("gh-codes", {}).get(method + " " + path, 200 if method == "GET" else 403)
+    head = read(ST + "/gh-head") if method == "GET" else ""
+    print("HTTP/2.0 %s x\n%s\n{}" % (code, head))
+    sys.exit(0 if code < 300 else 1)
 elif name == "gh" and a[0] == "api":
     print("2027-01-01T00:00:00Z")
 elif name == "gh" and a[0] == "release":
@@ -150,8 +156,8 @@ elif name == "ledger.sh" and a[0] == "meter":
 
 
 class Person(rebuild.Human):
-    def __init__(self, there=True, may="yes"):
-        self.may = may
+    def __init__(self, there=True, may="yes", trial="trial"):
+        self.may, self.trial = may, trial
         self.there, self.asked = there, []
 
     def present(self):
@@ -162,6 +168,8 @@ class Person(rebuild.Human):
         for key, text in rebuild.KEYS.items():
             if question == text:
                 return SECRETS[key]
+        if "trial と打つ" in question:
+            return self.trial
         return self.may if "P を止めた印" in question else "yes"
 
 
@@ -797,6 +805,178 @@ class Rebuild(unittest.TestCase):
         os.symlink(sys.executable, os.path.join(self.root, "bin", "python3"))
         p = subprocess.run([*sh, "plan", "--root", self.root], capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    # ---- --trial（本物のログインの試し） ----
+    SETTINGS = "etc/claude-code/managed-settings.json"
+
+    def isolated(self):
+        """守りが全部そろう偽の根。"""
+        self.write("proc/self/status", "Name:\tx\nCapBnd:\t0000000000000000\n")
+        for d in ("dev", "sys"):
+            os.makedirs(os.path.join(self.root, d), exist_ok=True)
+
+    def trial(self, *args, **kw):
+        return self.up("--until", "p", "--trial", *args, **kw)
+
+    def journal(self):
+        with open(os.path.join(self.root, "var/lib/arh-rebuild/journal.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def refused(self, word):
+        code, out = self.trial()
+        self.assertEqual(code, 3, out)
+        self.assertIn(word, out)
+        self.assertEqual(self.calls("tmux"), [])
+        self.assertNotIn("sessions", self.journal())
+
+    def started_command(self):
+        with open(os.path.join(self.root, "state", "tmux-env"), encoding="utf-8") as f:
+            return json.load(f)[1]
+
+    def test_trial_starts_p_without_remote_control(self):
+        self.isolated()
+        person = Person()
+        code, out = self.trial(person=person)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r[r.index("-s") + 1] for r in self.calls("tmux")], ["crest-main-P"])
+        self.assertNotIn("--remote-control", self.started_command())
+        self.assertIn("--session-id", self.started_command())
+        self.assertFalse([q for q in person.asked if "前のサーバ" in q])
+        self.assertTrue([q for q in person.asked if "読むだけの試しです。今の体制は動いたままです" in q])
+        self.assertTrue(self.journal()["trial"])
+        self.assertNotIn("old_server_stopped", self.journal())
+        self.assertNotIn("続きは人が貼る", out)
+        posts = self.calls("gh", "POST")
+        self.assertEqual(len(posts), 6)
+        self.assertEqual({tuple(r[1:-1]) for r in posts}, {("api", "-i", "--hostname", "github.com", "-X", "POST")})
+        self.assertEqual(self.calls("gh", "PUT") + self.calls("gh", "-f") + self.calls("gh", "-F") + self.calls("gh", "--input"), [])
+        with open(os.path.join(self.root, self.SETTINGS), encoding="utf-8") as f:
+            got = json.load(f)
+        self.assertIs(got["disableRemoteControl"], True)
+        self.assertIs(got["disableClaudeAiConnectors"], True)
+        self.assertEqual(got["permissions"]["deny"], ["SendMessage", "ListAgents", "mcp__*", "RemoteTrigger", "CronCreate"])
+
+    def test_without_trial_keeps_remote_control_and_old_question(self):
+        person = Person()                                    # 守りの偽物は置かない
+        code, out = self.up("--until", "p", person=person)
+        self.assertEqual(code, 0, out)
+        self.assertIn("--remote-control", self.started_command())
+        self.assertTrue([q for q in person.asked if "前のサーバは止まっていますか" in q])
+        self.assertTrue(self.journal()["old_server_stopped"])
+        self.assertNotIn("trial", self.journal())
+        self.assertEqual(self.calls("gh", "POST"), [])
+        self.assertFalse(os.path.exists(os.path.join(self.root, self.SETTINGS)))
+
+    def test_trial_only_with_up_claude_until_p(self):
+        for args in (("up", "--engine", "claude"), ("up", "--engine", "codex", "--until", "p"),
+                     ("up", "--engine", "both", "--until", "p"), ("plan", "--engine", "claude", "--until", "p"),
+                     ("check", "--engine", "claude", "--until", "p")):
+            with self.subTest(args):
+                before = self.snapshot()
+                with self.assertRaises(SystemExit) as stop:
+                    self.go(*args, "--trial")
+                self.assertEqual(stop.exception.code, 2)
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse(os.path.exists(os.path.join(self.root, "state", "calls")))
+
+    def test_trial_guard_itself_wants_p_only(self):
+        self.isolated()
+        a = rebuild.parse(["up", "--engine", "claude", "--until", "p", "--trial", "--root", self.root])
+        a.until = None
+        with self.assertRaisesRegex(rebuild.Stop, "P だけ"):
+            rebuild.trial_guard(rebuild.Ctx(a, Person()))
+        self.assertEqual(self.calls("gh"), [])
+
+    def test_trial_word_and_record(self):
+        self.isolated()
+        for word in ("yes", "", "TRIAL"):
+            with self.subTest(word):
+                code, out = self.trial(person=Person(trial=word))
+                self.assertEqual(code, 3, out)
+                self.assertIn("段 3", out)
+                self.assertEqual(self.calls("tmux"), [])
+                self.assertNotIn("trial_confirmed", self.journal())
+                self.assertNotIn("old_server_stopped", self.journal())
+        for args in ((), ("--until", "p")):                 # 途中で止まった試しの記録でも、--trial 無しは止まる
+            with self.subTest(args):
+                before, n = self.snapshot(), len(self.calls("gh"))
+                code, out = self.up(*args)
+                self.assertEqual(code, 1, out)
+                self.assertIn("--trial 無しでは続けない", out)
+                self.assertEqual((self.snapshot(), len(self.calls("gh"))), (before, n))
+                self.assertEqual(self.calls("tmux"), [])
+
+    def test_trial_not_started_if_writes_not_refused(self):
+        self.isolated()
+        code, out = self.trial(person=Person(may="no"))      # P の起動の手前まで
+        self.assertEqual(code, 3, out)
+        repos = [rebuild.Ctx(rebuild.parse(["check", "--root", self.root, "--profile", os.path.join(self.root, "profile")]),
+                             Person()).repo(n)[0].removeprefix("https://github.com/").removesuffix(".git")
+                 for n in ("research", "harness")]
+        for repo in repos:
+            for tail in ("issues/1/comments", "git/refs", "pulls"):
+                for status in (422, 201, 404):
+                    with self.subTest((repo, tail, status)):
+                        self.write("state/gh-codes", json.dumps({f"POST repos/{repo}/{tail}": status}))
+                        self.refused(f"応答 {status}")
+            with self.subTest((repo, "read")):
+                self.write("state/gh-codes", json.dumps({f"GET repos/{repo}": 403}))
+                self.refused("読みの応答が 403")
+        self.write("state/gh-codes", "{}")
+        self.write("state/gh-head", "X-Oauth-Scopes: repo")
+        self.refused("X-OAuth-Scopes")
+        self.assertFalse(os.path.exists(os.path.join(self.root, self.SETTINGS)))
+
+    def test_trial_not_started_with_token_or_ssh(self):
+        self.isolated()
+        for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+            with self.subTest(name), mock.patch.dict(os.environ, {name: "x"}):
+                self.refused("トークンの変数")
+        self.write("root/.ssh/known_hosts", "x")
+        self.refused(".ssh に物が在る")
+
+    def test_trial_not_started_if_settings_differ(self):
+        self.isolated()
+        good = rebuild.TRIAL_SETTINGS
+        less = {"deny": good["permissions"]["deny"][:-1]}
+        for text in (json.dumps({**good, "disableRemoteControl": False}), json.dumps({**good, "permissions": less}),
+                     json.dumps({**good, "env": {"A": "1"}}), "{", ""):
+            with self.subTest(text[:40]):
+                self.write(self.SETTINGS, text)
+                self.refused("中身が違うか読めない")
+                with open(os.path.join(self.root, self.SETTINGS), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), text)
+        self.write(self.SETTINGS, json.dumps(good))
+        self.write("etc/claude-code/managed-settings.d/x.json", "{}")
+        self.refused("managed-settings.d")
+
+    def test_trial_not_started_if_outside_visible(self):
+        self.isolated()
+        status = "proc/self/status"
+        for bit in (16, 17, 18, 21, 22, 27):
+            with self.subTest(bit):
+                self.write(status, f"CapBnd:\t{1 << bit:016x}\n")
+                self.refused("落としていない権限")
+        for text in ("Name:\tx\n", "CapBnd:\tzz\n"):
+            with self.subTest(text):
+                self.write(status, text)
+                self.refused("CapBnd が読めない")
+        self.isolated()
+        for rel in ("dev/nvidia0", "dev/nvidiactl", "dev/dri/card0", "sys/class/x"):
+            with self.subTest(rel):
+                self.write(rel, "")
+                self.refused("GPU の装置" if rel.startswith("dev") else "/sys が空でない")
+                shutil.rmtree(os.path.join(self.root, rel.split("/")[0]))
+                self.isolated()
+        for d in ("dev", "sys"):
+            with self.subTest(("無い", d)):
+                os.rmdir(os.path.join(self.root, d))
+                self.refused(f"{d} が読めない")
+                self.isolated()
+        self.assertEqual(self.calls("gh", "POST"), [])
+        code, out = self.trial()                             # 直せば、同じ記録の続きで起こす
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.calls("tmux")), 1)
 
 
 if __name__ == "__main__":
