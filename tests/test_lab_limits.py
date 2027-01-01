@@ -8,6 +8,13 @@ import limit_audit as limits
 
 
 class Limits(unittest.TestCase):
+    def setUp(self):
+        from unittest.mock import patch
+        import roles
+        current=Path(__file__).resolve().parents[1]/"profiles/basilisk-cupy/project.toml"
+        profile=patch.object(roles,"PROFILE",str(current))
+        profile.start()
+        self.addCleanup(profile.stop)
     def test_decision_boundary(self):
         before=limits.audit(limits.UNTIL-dt.timedelta(seconds=1))
         self.assertEqual(before["temporary"]["heavy"],15)
