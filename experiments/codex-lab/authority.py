@@ -4,6 +4,7 @@ from pathlib import Path
 repo=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(repo/'tests'))
 import test_ops_envmark as fixture
+from writer_guard import Writer
 
 def check(x):
     if not x: raise RuntimeError('authority invariant')
@@ -35,6 +36,10 @@ class Gate:
         f.work=str(self.places[name])
         check(f.main('claim','--from',old,'--old-stopped')[0]==0)
 
+        place=self.places[name]
+        (place/'.arh-engine').write_text(json.dumps(dict(engine=name,env=self.ids[name],generation=f.mark['gen'])))
+        self.writer=Writer(place,name,f.run_)
+
     def allowed(self,name,epoch):
         f=self.fixture
         return fixture.role.writer_state(str(self.places[name]),f.run_)[0]=='this' and f.mark['gen']==epoch
@@ -47,14 +52,17 @@ class Gate:
         for r in 'PTNVK':
             for kind in ('assignment','queue','compute-reservation','result','review','handoff'):
                 check(self.allowed(owner,epoch))
-                self.db.execute('insert or ignore into receipts values(?,?,?,?)',(epoch,r,kind,owner))
+                def record():
+                    self.db.execute('insert or ignore into receipts values(?,?,?,?)',(epoch,r,kind,owner))
+                    self.db.commit()
+                self.writer.apply('ledger' if kind=='compute-reservation' and r=='N' else 'post',record,actor=r)
         self.db.commit()
         check(self.db.execute('select count(*) from receipts').fetchone()[0]==epoch*30)
         receipt=self.root/'receipts.json'
         receipt.write_text(json.dumps(self.db.execute('select * from receipts order by epoch,role,kind').fetchall()))
         self.git('add','receipts.json')
         if self.git('diff','--cached','--name-only'):
-            self.git('commit','-qm','synthetic receipts')
+            self.writer.apply('push',lambda:self.git('commit','-qm','synthetic receipts'))
         check(int(self.git('rev-list','--count','HEAD'))==epoch)
 
     def transfer(self,old,new,epoch):
