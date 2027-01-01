@@ -39,7 +39,7 @@
 状態（status）：役割ごとに、印・生きているか・窓・作業の場所が合う claude の処理・橋の有無。読むだけ。壊れた印は、その役割の行に
   「読めない」と出して続ける。--queue（v0.2.0-3）：研究と基盤のリポジトリの開いている Issue・PR を 1 回ずつ読み（gh、読むだけ）、
   役割ごとに owner:<x>・needs:<x> の物を並べる。ラベルは今の最優先を表さない事が在る（v0.1 の既知の制約）。
-終了の値：0 = できた、1 = 止まった（止まる前にした事は、止まりの行に書く。起こす前の確かめで止まった時は何も変えていない）。
+終了の値：0 = できた、3 = 起動後に確認が失敗（役は止めていない）、1 = 止まった（止まる前にした事は、止まりの行に書く。起こす前の確かめで止まった時は何も変えていない）。
 """
 
 from __future__ import annotations
@@ -83,7 +83,7 @@ def start_time(pid: int) -> str | None:
     return s[s.rindex(")") + 2:].split()[19]
 
 
-def procs(proc: str = "/proc") -> list[dict[str, Any]]:
+def procs(proc: str = "/proc", *, include_codex: bool = False) -> list[dict[str, Any]]:
     """claude の処理（argv[0] の名が claude か、claude の版の場所の物）：番号・引数・作業の場所。"""
     out = []
     for n in os.listdir(proc):
@@ -92,13 +92,21 @@ def procs(proc: str = "/proc") -> list[dict[str, Any]]:
         try:
             with open(os.path.join(proc, n, "cmdline"), "rb") as f:
                 argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
-            cwd = os.readlink(os.path.join(proc, n, "cwd"))
+            try:
+                cwd = os.readlink(os.path.join(proc, n, "cwd"))
+            except OSError:
+                if not include_codex:
+                    continue
+                cwd = ""
         except OSError:
             continue
         if not argv:
             continue
         name = os.path.basename(argv[0])
-        if name == "claude" or "/claude/versions/" in argv[0]:
+        if include_codex and (name == "codex" or name.startswith("codex-") or
+                               (name == "node" and any(os.path.basename(a) in ("codex","codex.js") for a in argv[1:3]))):
+            out.append({"pid": int(n), "argv": argv, "cwd": cwd, "engine": "codex"})
+        elif name == "claude" or "/claude/versions/" in argv[0]:
             out.append({"pid": int(n), "argv": argv, "cwd": cwd})
     return out
 
@@ -412,6 +420,8 @@ def fill_lock(work: str, role: str, data: dict[str, Any]) -> None:
 def busy(work: str, tm: Tmux, ps: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     """このホストで役割が動いている形（橋・印の生きた役割・窓・作業の場所が合う claude の処理・そのほかの全ての claude の処理）と、
     読めない印の役割。そのほかの claude の処理は作業の場所に依らず数える（橋の子は作業の場所が <作業> そのもの：E の #211）。"""
+    codex = [p["pid"] for p in ps if p.get("engine") == "codex"]
+    ps = [p for p in ps if p.get("engine") != "codex"]
     br = bridge(ps)
     wins = tm.windows()
     alive_, broken = [], []
@@ -429,6 +439,8 @@ def busy(work: str, tm: Tmux, ps: list[dict[str, Any]]) -> tuple[list[str], list
     found = [f"橋（番号 {'・'.join(map(str, br))}）"] * bool(br) + [f"印の生きた役割 {'・'.join(alive_)}"] * bool(alive_) + \
         [f"窓 {'・'.join(sorted(wins))}"] * bool(wins) + [f"作業の場所が合う claude {'・'.join(here)}"] * bool(here) + \
         [f"そのほかの claude の処理（番号 {'・'.join(map(str, rest))}。橋の子を含む。作業の場所に依らない）"] * bool(rest)
+    if codex:
+        found.append("Codex の処理が動作中：" + str(len(codex)))
     return found, broken
 
 
@@ -785,27 +797,31 @@ def start(work: str, role: str, task: str | None, trial: bool, claude: str, tm: 
     if p.returncode != 0:
         os.remove(lock_path(work, role))                          # 窓が無い：取った印を返す
         raise Stop(f"tmux で窓を作れない（終了 {p.returncode}。印は返した）")
-    pid = tm.windows().get(f"role-{role}")
-    st = start_time(pid) if pid else None
-    if not st:
-        raise Stop(f"role-{role} の窓の処理が見つからない（すぐ終わったか）。番号なしの印を残した：tmux の窓を確かめてから退ける")
-    fill_lock(work, role, {"pid": pid, "starttime": st, "task": task, "trial": trial, "ask": ask, "started": started,
-                           "records": rec})
-    pp = tm("pipe-pane", "-o", "-t", f"{SESSION}:role-{role}", "cat >> " + shlex.quote(rec["screen"]))
-    if pp.returncode != 0:                                        # 記録が取れなくても役割は動いている：止めずに知らせる
-        print(f"== 注意：画面の記録を始められない（tmux pipe-pane の終了 {pp.returncode}）。役割は起きている", file=out)
-    print(f"== 役割 {role} を起こした：tmux の {SESSION}:role-{role}（番号 {pid}）"
-          f"{'、名指し ' + task if task else ''}{'、確かめ（書かない頼み）' if trial else ''}", file=out)
-    print(f"== 見る：tmux {' '.join(tm.base[1:]) + ' ' if len(tm.base) > 1 else ''}attach -t {SESSION}（窓を替える：Ctrl-b の後に窓の番号）。"
-          f"止める：role.py stop {role}", file=out)
-    if prev:
-        try:                                                      # E の #179 の軽微：役割は起きている。名替えの失敗で止まりにしない
-            used = aside(stopped_path(work, role), "used-" + now().strftime("%Y%m%dT%H%M%SZ"))
-            print(f"== 前回の止めた印を始めの文に添えた（{os.path.basename(used)} に名を替えた）", file=out)
-        except (OSError, Stop) as e:
-            print(f"== 注意：前回の止めた印の名を替えられない（{type(e).__name__}）。役割は起きている。次の start も同じ印を読む", file=out)
-    print(f"== 記録：{rec['screen']}（画面）。止める時に、ここから {os.path.basename(rec['first'])}（画面の文）と "
-          f"{os.path.basename(rec['handover'])}（止めた時の事実と最後の画面）を作る", file=out)
+    try:
+        pid = tm.windows().get(f"role-{role}")
+        st = start_time(pid) if pid else None
+        if not st:
+            raise Stop(f"role-{role} の窓の処理が見つからない（すぐ終わったか）。番号なしの印を残した：tmux の窓を確かめてから退ける")
+        fill_lock(work, role, {"pid": pid, "starttime": st, "task": task, "trial": trial, "ask": ask, "started": started,
+                               "records": rec})
+        pp = tm("pipe-pane", "-o", "-t", f"{SESSION}:role-{role}", "cat >> " + shlex.quote(rec["screen"]))
+        if pp.returncode != 0:                                        # 記録が取れなくても役割は動いている：止めずに知らせる
+            print(f"== 注意：画面の記録を始められない（tmux pipe-pane の終了 {pp.returncode}）。役割は起きている", file=out)
+        print(f"== 役割 {role} を起こした：tmux の {SESSION}:role-{role}（番号 {pid}）"
+              f"{'、名指し ' + task if task else ''}{'、確かめ（書かない頼み）' if trial else ''}", file=out)
+        print(f"== 見る：tmux {' '.join(tm.base[1:]) + ' ' if len(tm.base) > 1 else ''}attach -t {SESSION}（窓を替える：Ctrl-b の後に窓の番号）。"
+              f"止める：role.py stop {role}", file=out)
+        if prev:
+            try:                                                      # E の #179 の軽微：役割は起きている。名替えの失敗で止まりにしない
+                used = aside(stopped_path(work, role), "used-" + now().strftime("%Y%m%dT%H%M%SZ"))
+                print(f"== 前回の止めた印を始めの文に添えた（{os.path.basename(used)} に名を替えた）", file=out)
+            except (OSError, Stop) as e:
+                print(f"== 注意：前回の止めた印の名を替えられない（{type(e).__name__}）。役割は起きている。次の start も同じ印を読む", file=out)
+        print(f"== 記録：{rec['screen']}（画面）。止める時に、ここから {os.path.basename(rec['first'])}（画面の文）と "
+              f"{os.path.basename(rec['handover'])}（止めた時の事実と最後の画面）を作る", file=out)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as e:
+        print(f"=== 起動後の失敗。役割を止めていない：{e}",file=out)
+        return 3
     return 0
 
 
@@ -872,7 +888,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             raise Stop(f"役割は {TEAM.words()} の 1 文字")
         work = os.path.abspath(a.work)
         tm = Tmux(run, a.tmux_socket)
-        ps = procs(proc)
+        managed = os.path.lexists(os.path.join(work, ".arh-engine"))
+        ps = procs(proc, include_codex=managed and a.cmd=="start")
         if a.cmd == "status":
             code = status(work, tm, ps, out)
             return queue(run, out) if a.queue else code
@@ -885,7 +902,23 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
             raise Stop(f"claude が見つからない（{claude}）")
         if shutil.which(tm.base[0]) is None:
             raise Stop("tmux が無い（apt-get install tmux）")
-        return start(work, a.role, a.task, a.trial, claude, tm, ps, out, now, run, ask=a.ask)
+        def launch():
+            return start(work, a.role, a.task, a.trial, claude, tm, ps, out, now, run, ask=a.ask)
+        if managed:
+            import writer_guard
+            from contextlib import ExitStack
+            with ExitStack() as stack:
+                try:
+                    stack.enter_context(writer_guard.exclusive(work))
+                    writer_guard.check_claude(work, run, proc)
+                except (writer_guard.Denied, OSError, ValueError, KeyError, TypeError,
+                        writer_guard.role.Stop, subprocess.SubprocessError) as e:
+                    raise Stop(f"担当権限が確認できない：{e}") from e
+                return launch()
+        return launch()
+    except (OSError, subprocess.SubprocessError) as e:
+        print(f"=== ROLE STOP：{e} ===",file=out)
+        return 1
     except Stop as e:
         print(f"=== ROLE STOP：{e} ===", file=out)
         return 1
