@@ -1,0 +1,18 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$(realpath "$0")")"
+d=$(mktemp -d)
+trap 'rm -rf -- "$d"' EXIT
+bash install "$d/a"
+echo sentinel > "$d/a/remote-lab/state/threads"
+echo sentinel > "$d/a/home/marker"
+bash install "$d/a"
+grep -qx sentinel "$d/a/remote-lab/state/threads"
+grep -qx sentinel "$d/a/home/marker"
+bash install "$d/b"
+cmp "$d/a/MANIFEST" "$d/b/MANIFEST"
+sha256sum "$d/a/MANIFEST"
+echo drift >> "$d/b/remote-lab/dispatch.py"
+if bash install "$d/b"; then exit 1; fi
+grep -qx drift "$d/b/remote-lab/dispatch.py"
+echo 'PASS: repeat, state preservation, clean rebuild and drift refusal'
