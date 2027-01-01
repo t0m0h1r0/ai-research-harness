@@ -697,6 +697,7 @@ class Rebuild(unittest.TestCase):
         self.assertTrue(all(os.path.isfile(p) for p in self.agents()))
         code, out = self.go("check")
         self.assertEqual(code, 0, out)
+        self.assertIn("段 9 起動：済み（無い：", out)          # check にも、Codex を起こしていない注
         n = [len(self.calls(x)) for x in ("apt-get", "tmux")] + [len(self.calls("curl", "-o"))]
         code, out = self.codex("both")
         self.assertEqual(code, 0, out)
@@ -740,6 +741,95 @@ class Rebuild(unittest.TestCase):
         self.assertIn("段 7", out)
         with open(self.agents()[0], encoding="utf-8") as f:
             self.assertEqual(f.read(), "hand\n")
+
+    def check_steps(self):
+        code, out = self.go("check", "--json")
+        self.assertEqual(code, 1, out)
+        return json.loads(out.splitlines()[-1])["steps"]
+
+    def test_check_does_not_run_replaced_codex(self):
+        code, out = self.codex()
+        self.assertEqual(code, 3, out)
+        for name in ("codex", "bwrap"):                # どちらが違っても codex は流さない
+            with self.subTest(name):
+                path = os.path.join(self.root, "usr/local/bin", name)
+                with open(path, encoding="utf-8") as f:
+                    good = f.read()
+                self.write(f"usr/local/bin/{name}", good + "# updated\n", 0o755)
+                n = len(self.calls("codex"))
+                steps = self.check_steps()
+                self.assertEqual(len(self.calls("codex")), n)
+                self.assertIn("流していない：codex", steps[3]["note"])
+                self.write(f"usr/local/bin/{name}", good, 0o755)
+
+    def test_check_does_not_run_replaced_claude(self):
+        code, out = self.full()
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.root, "usr/local/bin/claude"), "a", encoding="utf-8") as f:
+            f.write("# updated\n")
+        n = len(self.calls("claude"))
+        steps = self.check_steps()
+        self.assertEqual(len(self.calls("claude")), n)
+        self.assertIn("流していない：claude", steps[3]["note"])
+        self.assertIn("claude を流していない", steps[9]["note"])
+
+    def test_codex_only_different_row_is_not_exit_3(self):
+        code, out = self.codex()
+        self.assertEqual(code, 3, out)
+        self.write("root/team/session-p/repo/.git/hooks/pre-push", f"#!{sys.executable} -I\nraise SystemExit(1)\n", 0o755)
+        code, out = self.codex()
+        self.assertEqual(code, 1, out)
+        self.assertIn("違う\tP の push の前の門", out)
+        self.assertIn("段 9 起動：違う", out)
+
+    def test_codex_half_write_leaves_nothing_and_resumes(self):
+        real, body = os.fdopen, self.fake.encode()     # 偽の包みの中の codex の中身
+
+        def fdopen(fd, mode="r", *args, **kw):
+            f = real(fd, mode, *args, **kw)
+            if mode == "wb":
+                write = f.write
+
+                def half(data):
+                    if data != body:
+                        return write(data)
+                    write(data[:len(data) // 2])
+                    raise OSError("落ちた形")
+
+                f.write = half
+            return f
+
+        with mock.patch.object(rebuild.os, "fdopen", fdopen):
+            code, out = self.codex()
+        self.assertEqual(code, 1, out)
+        paths = [os.path.join(self.root, "usr/local/bin", n) for n in ("codex", "bwrap")]
+        self.assertFalse([p for p in paths if os.path.lexists(p)])
+        code, out = self.codex()
+        self.assertEqual(code, 3, out)
+        self.assertEqual([rebuild.sha(p) for p in paths], [hashlib.sha256(body).hexdigest()] * 2)
+        self.assertTrue(all(os.access(p, os.X_OK) for p in paths))
+
+    def test_codex_appearing_during_fetch_is_kept(self):
+        real = rebuild.fetch
+
+        def fetch(c, name):
+            tmp = real(c, name)
+            self.write("usr/local/bin/codex", "intruder", 0o755)
+            return tmp
+
+        with mock.patch.object(rebuild, "fetch", fetch):
+            code, out = self.codex()
+        self.assertEqual(code, 1, out)
+        self.assertIn("上書きしない", out)
+        with open(os.path.join(self.root, "usr/local/bin/codex"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "intruder")
+        self.assertEqual(self.calls("codex"), [])
+
+    def test_step7_text_says_no_codex_settings(self):
+        code, out = self.go("plan")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Codex が読む設定は置かない", out)
+        self.assertNotIn("AGENTS.md と設定", out)
 
     def test_engine_change_stops_at_step0(self):
         code, out = self.up("--until", "p")
