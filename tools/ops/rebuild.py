@@ -761,7 +761,15 @@ def p_may_start(c: Ctx) -> None:
         held, sure = False, False
     if held:
         raise Stop("P は、わざと止めた役（止めた印が在る）。起こさない", 3)
-    if not sure and c.human.ask("P を止めた印は無く、P の会話はどこでも動いていませんか（yes と打つ）") != "yes":
+    if sure:
+        return
+    if not c.a.role_state:
+        why = "止めた印を見る置き場（--role-state）の指定が無い"
+    elif "p" in c.journal.get("sessions", {}):
+        why = "この台本が前に P を起こした記録が在るが、今は一覧に無い"
+    else:
+        why = "止めた印を見る置き場が読めない"
+    if c.human.ask(f"確かめられない事：{why}。P を止めた印は無く、P の会話はどこでも動いていませんか（起こすなら yes。ほかは起こさない）") != "yes":
         raise Stop("P が止まっている事を確かめられないので、起こさない", 3)
 
 
