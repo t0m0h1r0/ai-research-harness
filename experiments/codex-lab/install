@@ -26,7 +26,8 @@ if [[ -e "$dest" || -L "$dest" ]]; then
 fi
 stage=$(mktemp -d "$dest.tmp.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-git archive --format=tar HEAD:$(git rev-parse --show-prefix)lab | tar xf - -C "$stage" --one-top-level=remote-lab
+mkdir "$stage/remote-lab"
+(git -C "$(git rev-parse --show-toplevel)" archive --format=tar HEAD:experiments/codex-lab/lab) | tar xf - -C "$stage/remote-lab"
 cd "$stage"
 mkdir -p home .venv/bin remote-lab/{lib,channel,state,roles/{P,T,N,V,K}}
 fetch(){
