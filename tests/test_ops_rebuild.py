@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -65,7 +66,7 @@ elif name == "codex" and a[:1] == ["login"]:
     if a[1:] == ["status"]:
         sys.exit(0 if os.path.exists(ST + "/login-codex") else 1)
     write(ST + "/login-codex", "x")
-elif name == "python3.13" and a[-1].endswith("/.arh-engine"):
+elif name == "python3.13" and a[-1].endswith("/.arh-engine-view"):
     for r in "PTNVK":
         p, text = a[-1] + "/codex/" + r + "/AGENTS.md", "agents " + r + read(ST + "/canon")
         if os.path.exists(p):
@@ -848,6 +849,67 @@ class Rebuild(unittest.TestCase):
             engine_profile.build(engine_profile.Path(dest))
         for r in "PTNVK":
             self.assertTrue(os.path.isfile(os.path.join(dest, "codex", r, "AGENTS.md")), r)
+
+    def real_views_then_writer_check(self, engine):
+        """本物の engine_profile.py の出力が在る体制で、担当の確かめ（role_start.guard・writer_guard）が効く。"""
+        import engine_profile
+        import roles
+        import writer_guard
+        real = os.path.join(os.path.dirname(os.path.dirname(OPS)), "profiles", "basilisk-cupy", "project.toml")
+        run, must = rebuild.Ctx.run, rebuild.Ctx.must
+
+        def build(c, dest):
+            with mock.patch.object(roles, "PROFILE", real):
+                engine_profile.build(engine_profile.Path(c.inside(dest)))
+
+        def real_run(c, *cmd, **kw):
+            if any(x.endswith("engine_profile.py") for x in cmd):
+                build(c, cmd[-1])
+                return 0, ""
+            return run(c, *cmd, **kw)
+
+        def real_must(c, *cmd, **kw):
+            if any(x.endswith("engine_profile.py") for x in cmd):
+                build(c, cmd[-1])
+                return ""
+            return must(c, *cmd, **kw)
+
+        with mock.patch.object(rebuild.Ctx, "run", real_run), mock.patch.object(rebuild.Ctx, "must", real_must):
+            code, out = self.go("up", "--engine", engine)
+        self.assertEqual(code, 3, out)                         # 起こす段まで進む（体制は出来ている）
+        place = os.path.join(self.root, "root", "team")
+        self.assertTrue(os.path.isdir(os.path.join(place, "session-p")))
+        start = types.SimpleNamespace(place=place, mark_work=None)
+        role = writer_guard.role
+        mark = {"env": "env-a", "gen": 1}
+        with mock.patch.object(role, "env_name", lambda work: "env-a"), mock.patch.object(role, "read_mark", lambda run: (mark, None)), \
+                mock.patch.object(role, "released", lambda m: False), mock.patch.object(role, "procs", lambda *a, **k: []), \
+                mock.patch.object(role, "writer_state", lambda work, run: ("this", "")):
+            rebuild.role_start.guard(start)                    # 担当の記録が無い体制は、記録が在る扱いにしない
+            for bound in ("claude", "codex"):
+                self.write("root/team/.arh-engine", json.dumps({"engine": bound, "env": "env-a", "generation": 1}))
+                other = "codex" if bound == "claude" else "claude"
+                writer_guard.Writer(place, bound)
+                self.assertRaises(writer_guard.Denied, writer_guard.Writer, place, other)
+                if bound == "claude":
+                    rebuild.role_start.guard(start)
+                else:
+                    self.assertRaises(rebuild.role_start.Refuse, rebuild.role_start.guard, start)
+            for wrong in ({"env": "env-b"}, {"generation": 2}):
+                with self.subTest(wrong):
+                    self.write("root/team/.arh-engine", json.dumps({"engine": "claude", "env": "env-a", "generation": 1, **wrong}))
+                    self.assertRaises(rebuild.role_start.Refuse, rebuild.role_start.guard, start)
+        # 確かめが本物の出力の在る体制で行われた事
+        self.assertEqual(os.path.isfile(os.path.join(place, ".arh-engine-view", "profile.json")), engine != "claude")
+
+    def test_writer_check_with_claude_team(self):
+        self.real_views_then_writer_check("claude")
+
+    def test_writer_check_with_codex_team(self):
+        self.real_views_then_writer_check("codex")
+
+    def test_writer_check_with_both_team(self):
+        self.real_views_then_writer_check("both")
 
     def test_codex_pin_is_the_lab_pin(self):
         c = rebuild.Ctx(rebuild.parse(["check", "--root", self.root]), Person())

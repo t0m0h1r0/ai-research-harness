@@ -762,8 +762,9 @@ def team(c: Ctx, *args: str) -> tuple[str, ...]:
 
 
 def engine_dir(c: Ctx) -> str:
-    """同じ正本（project.toml・engines.toml・CLAUDE.md・rules.md・役の札）から engine_profile.py が作る写し。版と深さは profile.json。"""
-    return os.path.join(c.place, ".arh-engine")
+    """同じ正本（project.toml・engines.toml・CLAUDE.md・rules.md・役の札）から engine_profile.py が作る写し。版と深さは profile.json。
+    名は担当の記録（.arh-engine、writer_guard.py が読むファイル）と重ねない。"""
+    return os.path.join(c.place, ".arh-engine-view")
 
 
 def engine_build(c: Ctx) -> tuple[str, ...]:
