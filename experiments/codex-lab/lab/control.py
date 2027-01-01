@@ -48,6 +48,7 @@ def run(s,info,r,check):
  message=(marker+' 前の起動時に渡した合図だけを返してください。' if check else
           marker+' 起動時の合図は '+item['word']+' です。合図だけを返してください。')
  if stage in item:
+    s.writer.resume(item.get(stage+'_writer'))
     if item[stage]=='sending':
         prior=thread(s,sid)['turns']
         matches=[t for t in prior if marker in json.dumps(t['items'])]
@@ -55,16 +56,25 @@ def run(s,info,r,check):
         tid=matches[-1]['id']
     else:tid=item[stage]
  else:
-    item[stage]='sending';put('threads',info)
-    tid=s.call('turn/start',dict(threadId=sid,input=[dict(type='text',text=message)],**policy(r)))['turn']['id']
-    item[stage]=tid;put('threads',info)
+    params=dict(threadId=sid,input=[dict(type='text',text=message)],**policy(r))
+    def submit():
+        item[stage+'_writer']=s.writer.identity
+        item[stage]='sending';put('threads',info)
+        tid=s._call('turn/start',params)['turn']['id']
+        item[stage]=tid;put('threads',info)
+        return tid
+    tid=s.writer.apply('send',submit)
  for _ in range(120):
     time.sleep(1)
     t=next((v for v in thread(s,sid)['turns'] if v['id']==tid),None)
     if t and t['status']!='inProgress':
         if t['status']!='completed' or answer(t).strip('` 。\n')!=item['word']:
             raise RuntimeError('turn '+t['status']+' mismatch')
-        item[stage]='ok';s.writer.apply('answer',lambda: put('threads',info));log(r,stage,'OK')
+        def finish():
+            item[stage]='ok'
+            put('threads',info)
+        s.writer.apply('answer',finish)
+        log(r,stage,'OK')
         return
  raise RuntimeError('turn timeout')
 def worker():

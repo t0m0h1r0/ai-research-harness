@@ -14,6 +14,20 @@ ROOT = os.path.dirname(HERE)
 TOOL = os.path.join(ROOT, "tools", "ops", "role_start.py")
 
 # 偽の claude：agents --json は、置き場の list.json をそのまま出す。
+GH = """#!%s
+import sys, os, json, base64
+state=os.environ.get('FIXTURE_MARK','none')
+if state=='error':sys.exit(1)
+if '/contents/' in sys.argv[2]:
+    if state=='none':
+        print(json.dumps(dict(status='404')))
+        sys.exit(1)
+    mark=dict(env='env-11111111' if state=='other' else 'env-00000000',gen=1)
+    if state=='released':
+        mark['released']=dict(at='now',snapshot='20261207T120000Z')
+    print(json.dumps(dict(content=base64.b64encode(json.dumps(mark).encode()).decode(),sha='test')))
+else:print('[]')
+"""
 CLAUDE = """#!%s
 import os, sys
 d = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +48,10 @@ role = sys.argv[sys.argv.index('-s') + 1][-1]
 for _ in range(int(os.environ.get('ADD', '1'))):
     rows.append(dict(cwd=sys.argv[sys.argv.index('-c') + 1], name='【' + role + ' 偽】', pid=os.getppid()))
 json.dump(rows, open(p, 'w'))
+if os.environ.get('BREAK_SAVE'):
+    record=os.path.join(d,'state',role+'.json')
+    os.unlink(record)
+    os.mkdir(record)
 inner = shlex.split(sys.argv[-1])
 model = os.environ.get('MODEL', inner[inner.index('--model') + 1])
 if model:
@@ -55,7 +73,7 @@ class RoleStartTests(unittest.TestCase):
         self.place, self.state = os.path.join(self.d, "team"), os.path.join(self.d, "state")
         os.makedirs(self.place)
         os.makedirs(os.path.join(self.d, "transcripts"))
-        for name, text in (("claude", CLAUDE), ("tmux", TMUX)):
+        for name, text in (("gh", GH), ("claude", CLAUDE), ("tmux", TMUX)):
             path = os.path.join(self.d, name)
             with open(path, "w") as f:
                 f.write(text % sys.executable)
@@ -80,12 +98,12 @@ class RoleStartTests(unittest.TestCase):
         with open(os.path.join(self.state, f"{role}.json"), "w") as f:
             json.dump(dict(pid=pid), f)
 
-    def call(self, verb, role="K", approval="100001", **env):
+    def call(self, verb, role="K", approval="100001", mark_work=None, **env):
         p = subprocess.run([sys.executable, "-I", TOOL, verb, role, "--approval", approval, "--state", self.state,
                             "--place", self.place, "--claude", os.path.join(self.d, "claude"),
                             "--tmux", os.path.join(self.d, "tmux"), "--transcripts", os.path.join(self.d, "transcripts"),
-                            "--decisions", self.decisions, "--wait", "1"],
-                           capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": self.d, **env})
+                            "--decisions", self.decisions, "--wait", "1", *(["--mark-work",mark_work] if mark_work else [])],
+                           capture_output=True, text=True, timeout=60, env={"PATH": self.d + ":/usr/bin:/bin", "HOME": self.d, **env})
         return p.returncode, p.stdout
 
     def launches(self):
@@ -100,6 +118,30 @@ class RoleStartTests(unittest.TestCase):
         code, out = self.call(verb, **kw)
         self.assertEqual((code, self.launches()), (2, before), out)
         return out
+
+    def test_remote_mark(self):
+        self.record("K",dead_pid())
+        from pathlib import Path
+        root = Path(self.d)/"authority"
+        root.mkdir()
+        (root/".arh-env").write_text("env-00000000")
+        self.refused(mark_work=str(root),FIXTURE_MARK="other")
+        self.assertEqual(self.call("start",mark_work=str(root),FIXTURE_MARK="this")[0],0)
+        self.assertEqual(self.launches(),1)
+
+    def test_check_read_only(self):
+        self.assertEqual(self.call("check")[0],0)
+        self.assertFalse(os.path.exists(self.state))
+        self.assertFalse(os.path.exists(os.path.join(self.place,".arh-writer.lock")))
+        self.refused("check",FIXTURE_MARK="other")
+        self.record("K",dead_pid())
+        self.refused(FIXTURE_MARK="other")
+        self.refused(FIXTURE_MARK="error")
+
+    def test_after_launch_error(self):
+        self.record("K",dead_pid())
+        self.assertEqual(self.call("start",BREAK_SAVE="1")[0],3)
+        self.assertEqual(self.launches(),1)
 
     def test_start_once(self):
         self.record("K", dead_pid())
