@@ -1,4 +1,5 @@
 """Fixed, synthetic checkpointed pipeline for the five persistent Remote threads."""
+from model_policy import policy
 from pathlib import Path
 import time,json
 def advance(s,info,get,put,thread,answer,log):
@@ -18,7 +19,7 @@ def advance(s,info,get,put,thread,answer,log):
     if i==len(jobs):
         jobs.append(dict(role=r,ok=False));put('exercise',jobs)
         msg='独立の訓練問題。前の合図は回答しない。指定した値だけを半角、空白なしで返す。'+task
-        turn=s.call('turn/start',dict(threadId=sid,input=[dict(type='text',text=msg)],effort='low'))['turn']
+        turn=s.call('turn/start',dict(threadId=sid,input=[dict(type='text',text=msg)],**policy(r)))['turn']
         jobs[i]['turn']=turn['id'];put('exercise',jobs);return
     job=jobs[i]
     if job.get('failed'):return

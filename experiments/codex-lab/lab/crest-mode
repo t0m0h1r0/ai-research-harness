@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """CREST isolated exercise. No production operations or research inputs."""
+from model_policy import policy
 import argparse,fcntl,hashlib,json,os,subprocess,sys,tempfile,time
 from pathlib import Path
 from contextlib import contextmanager
@@ -80,7 +81,7 @@ class Lab:
             schema=dict(type='object',properties={k:{'type':v} for k,v in shape.items()},
                         required=list(shape),additionalProperties=False)
             put(p/'schema.json',schema)
-            cmd=[exe,'exec','--ephemeral','--ignore-user-config','--skip-git-repo-check',
+            cmd=[exe,'exec','--model',policy(r)['model'],'-c','model_reasoning_effort='+json.dumps(policy(r)['effort']),'--ephemeral','--ignore-user-config','--skip-git-repo-check',
                 '--sandbox','read-only','--web-search','disabled','--no-subagents','--disable',
                 'shell_tool','--disable','unified_exec','--output-schema','schema.json','-o','reply.json','-']
             run=subprocess.run(cmd,input=spec(r)+'\n'+prompt,text=True,capture_output=True,

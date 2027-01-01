@@ -1,4 +1,5 @@
 """Encrypted-stream recovery rehearsal; no production controllers."""
+from model_policy import policy
 import shutil, sys, os, tempfile, json, io, tarfile, hashlib, fcntl, subprocess, time, signal
 from pathlib import Path
 from recovery import base, roles, save, compare, restore, inventory, require, exercise
@@ -31,7 +32,7 @@ def claude(prompt):
         cmd+=['--ro-bind',path,path]
     cmd+=['--chdir','/lab','--clearenv','--setenv','HOME','/tmp/home','--setenv','PATH','/cli:/usr/bin:/bin',
           '--setenv','LANG','C.UTF-8','--setenv','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC','1',
-          '--','/cli/claude','-p','--no-session-persistence','--tools','','--strict-mcp-config',
+          '--','/cli/claude','-p','--model','claude-opus-5-6','--effort','high','--no-session-persistence','--tools','','--strict-mcp-config',
           '--setting-sources','','--max-turns','1','--output-format','text',prompt]
     res=subprocess.run(cmd,capture_output=True,text=True,timeout=100,stdin=subprocess.DEVNULL)
     require(res.returncode==0)
@@ -101,7 +102,7 @@ def run(source,job,gate=None):
                     tid=info[r]['id']
                     msg='隔離復旧試験。ツール禁止。'+q+'。途中式や列挙は出力せず、answerには最終結果だけを半角で格納する。'
                     schema=dict(type='object',properties=dict(answer=dict(type='integer' if r in 'TNV' else 'string')),required=['answer'],additionalProperties=False)
-                    turn=call('turn/start',threadId=tid,input=[dict(type='text',text=msg)],effort='low',outputSchema=schema)['turn']['id']
+                    turn=call('turn/start',threadId=tid,input=[dict(type='text',text=msg)],**policy(r),outputSchema=schema)['turn']['id']
                     for _ in range(90):
                         time.sleep(1)
                         obj=call('thread/read',threadId=tid,includeTurns=True)['thread']['turns'][-1]

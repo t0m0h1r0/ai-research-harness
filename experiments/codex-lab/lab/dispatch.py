@@ -1,4 +1,5 @@
 """Isolated synthetic Lab only. No production switches."""
+from model_policy import policy
 import fcntl, hashlib, json, os, tempfile, time
 from pathlib import Path
 
@@ -119,7 +120,7 @@ class Remote:
         return t['turns']
 
     def send(self,r,msg):
-        self.call('turn/start',threadId=self.ids[r],input=[dict(type='text',text=msg)],effort='low')
+        self.call('turn/start',threadId=self.ids[r],input=[dict(type='text',text=msg)],**policy(r))
 
 if __name__=='__main__':
     os.umask(0o077)

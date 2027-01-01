@@ -1,4 +1,5 @@
 """Private CREST Remote lab. No production jobs or GitHub."""
+from model_policy import policy
 from pathlib import Path
 import sys,time,json,os,fcntl,subprocess,secrets,signal
 from rpc import Server
@@ -58,7 +59,7 @@ def run(s,info,r,check):
     else:tid=item[stage]
  else:
     item[stage]='sending';put('threads',info)
-    tid=s.call('turn/start',dict(threadId=sid,input=[dict(type='text',text=message)],effort='low'))['turn']['id']
+    tid=s.call('turn/start',dict(threadId=sid,input=[dict(type='text',text=message)],**policy(r)))['turn']['id']
     item[stage]=tid;put('threads',info)
  for _ in range(120):
     time.sleep(1)
@@ -77,7 +78,7 @@ def worker():
     s.call('remoteControl/enable',{'ephemeral':True})
     for r in ROLES:
         cwd='/roles/'+r
-        opts=dict(cwd=cwd,approvalPolicy='never',sandbox='read-only',developerInstructions=prompt(r))
+        opts=dict(cwd=cwd,model=policy(r)['model'],config={'model_reasoning_effort':policy(r)['effort']},approvalPolicy='never',sandbox='read-only',developerInstructions=prompt(r))
         if r in info:
             obj=s.call('thread/resume',dict(opts,threadId=info[r]['id']))['thread']
             if obj['id']!=info[r]['id'] or obj['cwd']!=cwd: raise RuntimeError('identity mismatch')
