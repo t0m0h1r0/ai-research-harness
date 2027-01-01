@@ -1,0 +1,9 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+exec ../.venv/bin/bwrap --unshare-pid --unshare-uts --hostname crest-lab --die-with-parent --new-session --cap-drop ALL \
+ --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+ --ro-bind /etc/ssl /etc/ssl --ro-bind /etc/resolv.conf /etc/resolv.conf --ro-bind /etc/hosts /etc/hosts \
+ --proc /proc --dev /dev --tmpfs /tmp --bind channel /tmp/codex-daemon-0 --ro-bind ../.venv/bin /opt/cli --bind ../home /data --bind roles /roles \
+ --chdir /roles --clearenv --setenv HOME /tmp --setenv CODEX_HOME /data --setenv PATH /opt/cli:/usr/bin:/bin --setenv LANG C.UTF-8 \
+ -- /opt/cli/codex app-server --listen unix:///data/desktop.sock --disable shell_tool --disable unified_exec --disable multi_agent_v2 -c 'sandbox_mode="read-only"' -c 'web_search="disabled"' -c 'approval_policy="never"'

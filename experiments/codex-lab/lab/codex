@@ -1,0 +1,20 @@
+#!/bin/bash
+set -eu
+umask 077
+lab=$(dirname "$(realpath "$0")")
+export CODEX_HOME="$lab/../home"
+bin="$lab/../.venv/bin/codex"
+case "${1:-}" in
+  --version|-V|--help|-h) exec "$bin" "$@" ;;
+  login) test "${2:-}" = status && exec "$bin" login status ;;
+  app-server)
+    shift
+    case "${1:-}" in
+      --help) exec "$bin" app-server --help ;;
+      proxy) cd "$lab"; exec "$bin" app-server proxy --sock "$lab/desktop-link.sock" ;;
+      ''|--stdio|--listen|--analytics-default-enabled)
+        if [[ " $* " == *" unix://"* || " $* " == *" ws://"* ]]; then exit 64; fi
+        exec /usr/bin/python3 -IB "$lab/bridge.py" ;;
+    esac ;;
+esac
+echo 'CREST Lab SSH endpoint: app-server only' >&2;exit 64

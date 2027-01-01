@@ -1,0 +1,14 @@
+#!/bin/bash
+set -eu
+umask 077
+mkdir -p "$1"
+cd "$1"
+sum=a87ab5ba69a99bc6d8c95935ae467fa877daef50d11d9dabe0520ae01411f85c
+if ! test -e age.deb; then
+  curl --retry 2 -fsSL https://deb.debian.org/debian/pool/main/a/age/age_1.2.1-1+b5_amd64.deb -o age.part
+  echo "$sum  age.part" | sha256sum -c -
+  mv age.part age.deb
+fi
+echo "$sum  age.deb" | sha256sum -c -
+dpkg-deb -x age.deb .
+usr/bin/age --version

@@ -1,0 +1,49 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+test "$#" -eq 1 && test -n "$1" || exit 64
+dest=$(realpath -m -s -- "$1")
+cd "$(dirname "$(realpath "$0")")"
+rev=$(git rev-parse HEAD)
+test -z "$(git status --porcelain -- .)" || { echo "dirty source"; exit 1; }
+python3 -c 'import platform,sys; sys.exit(not (sys.version_info[:2]==(3,13) and platform.machine()=="x86_64" and sys.platform=="linux"))'
+mkdir -p "$(dirname "$dest")"
+exec 9>"$dest.install.lock"
+flock -n 9 || exit 1
+manifest(){
+  find .venv/bin remote-lab/lib remote-lab -maxdepth 1 -type f -print0 | sort -zu | xargs -0 sha256sum
+  find remote-lab/lib -mindepth 2 -type f ! -name '*.pyc' -print0 | sort -z | xargs -0 -r sha256sum
+}
+if [[ -e "$dest" || -L "$dest" ]]; then
+  test ! -L "$dest"
+  cd "$dest"
+  test "$(cat REVISION)" = "$rev"
+  manifest | cmp - MANIFEST
+  for dir in home remote-lab/{channel,state,roles/{P,T,N,V,K}}; do test -d "$dir" && test ! -L "$dir" || exit 1; done
+  for file in .venv/bin/{codex,bwrap} remote-lab/{start,isolated-us,codex,wait-lab.sh}; do test -x "$file" || exit 1; done
+  echo "unchanged $rev"
+  exit
+fi
+stage=$(mktemp -d "$dest.tmp.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+mkdir "$stage/remote-lab"
+(git -C "$(git rev-parse --show-toplevel)" archive --format=tar HEAD:experiments/codex-lab/lab) | tar xf - -C "$stage/remote-lab"
+cd "$stage"
+mkdir -p home .venv/bin remote-lab/{lib,channel,state,roles/{P,T,N,V,K}}
+fetch(){
+  curl --retry 2 -fsSL --proto '=https' "$1" -o "$2"
+  echo "$3  $2" | sha256sum -c -
+}
+fetch https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-linux-x64.tgz cli.tar.gz 237ce4730665925c4d49d870daf3a26605a24fdc60987abc939c47085ab44571
+tar xzf cli.tar.gz -C .venv/bin --strip-components=4 package/vendor/x86_64-unknown-linux-musl/{bin/codex,codex-resources/bwrap}
+fetch https://files.pythonhosted.org/packages/ff/b2/83a6ddf56cdcbad4e3d841fcc55d6ba7d19aeb89c50f24dd7e859ec0805f/websockets-15.0.1-cp313-cp313-manylinux_2_5_x86_64.manylinux1_x86_64.manylinux_2_17_x86_64.manylinux2014_x86_64.whl lib.whl 0f3c1e2ab208db911594ae5b4f79addeb3501604a165019dd221c0bdcabe4db8
+python3 -m zipfile -e lib.whl remote-lab/lib
+rm cli.tar.gz lib.whl
+chmod 700 .venv/bin/* remote-lab/{start,isolated-us,codex,wait-lab.sh}
+remote-lab/codex --version
+(cd remote-lab; python3 -B -c 'import rpc,control'; python3 -B -m unittest -b test_dispatch test_mode test_policy test_safety)
+echo "$rev" > REVISION
+manifest > MANIFEST
+mv -T "$stage" "$dest"
+trap - EXIT
+echo "installed $rev"
