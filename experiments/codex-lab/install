@@ -11,7 +11,7 @@ mkdir -p "$(dirname "$dest")"
 exec 9>"$dest.install.lock"
 flock -n 9 || exit 1
 manifest(){
-  find shared -type f -print0 | sort -z | xargs -0 sha256sum
+  find shared harness -type f -print0 | sort -z | xargs -0 sha256sum
   find .venv/bin remote-lab/lib remote-lab -maxdepth 1 -type f -print0 | sort -zu | xargs -0 sha256sum
   find remote-lab/lib -mindepth 2 -type f ! -name '*.pyc' -print0 | sort -z | xargs -0 -r sha256sum
 }
@@ -27,7 +27,8 @@ if [[ -e "$dest" || -L "$dest" ]]; then
 fi
 stage=$(mktemp -d "$dest.tmp.XXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-mkdir "$stage/remote-lab"
+mkdir "$stage/remote-lab" "$stage/harness"
+git -C "$(git rev-parse --show-toplevel)" archive HEAD tools/ops/{role,roles,writer_guard}.py profiles/basilisk-cupy/project.toml | tar xf - -C "$stage/harness"
 (git -C "$(git rev-parse --show-toplevel)" archive --format=tar HEAD:experiments/codex-lab/lab) | tar xf - -C "$stage/remote-lab"
 python3 -IB ../../tools/ops/engine_profile.py "$stage/shared"
 cd "$stage"

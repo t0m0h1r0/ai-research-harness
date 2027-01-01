@@ -171,7 +171,7 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     sub.add_parser("check")
     a = ap.parse_args(argv)
     work = os.path.abspath(a.work)
-    rows, unread = check(work, run, role.Tmux(run, a.tmux_socket), role.procs(proc), now())
+    rows, unread = check(work, run, role.Tmux(run, a.tmux_socket), role.procs(proc, include_codex=True), now())
     print("| 段 | 状態 | 中身 |", file=out)
     print("| --- | --- | --- |", file=out)
     for step, state, text in rows:

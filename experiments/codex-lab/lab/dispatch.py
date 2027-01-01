@@ -88,7 +88,10 @@ class Job:
                     check(answer==want)
                     out.append(answer)
                     d['pending']=None
-                    self.save(d)
+                    if isinstance(api,Remote):
+                        api.writer.apply('answer',lambda:self.save(d))
+                    else:
+                        self.save(d)
                     print(i+1,r,'verified',flush=True)
                     break
                 else: raise TimeoutError('pending, no automatic resend')
@@ -96,6 +99,8 @@ class Job:
 
 class Remote:
     def __init__(self):
+        from fence import current
+        self.writer=current()
         from bridge import connect
         self.ws=connect()
         self.seq=0
@@ -106,6 +111,11 @@ class Remote:
         check(set(self.ids.values())<=set(self.call('thread/loaded/list',limit=100)['data']))
 
     def call(self,m,**args):
+        if m in ('turn/start','thread/settings/update'):
+            return self.writer.apply('send',lambda:self._call(m,**args))
+        return self._call(m,**args)
+
+    def _call(self,m,**args):
         self.seq+=1
         self.ws.send(json.dumps(dict(id=self.seq,method=m,params=args)))
         while True:

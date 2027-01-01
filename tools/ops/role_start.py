@@ -319,7 +319,17 @@ def run(a) -> int:
         if a.verb == "plan":
             print(shlex.join(command(a, role, "<起こす時に決める>")))
             return 0
-        return start(a, role)
+        # Keep pre-envmark Claude installations compatible. Refuse partial bindings.
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import writer_guard
+        if not writer_guard.managed(a.place):
+            return start(a, role)
+        try:
+            writer = writer_guard.Writer(a.place, "claude")
+            return writer.apply("start", lambda: start(a, role))
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
+                writer_guard.Denied, writer_guard.role.Stop) as e:
+            raise Refuse("担当権限が確認できない") from e
 
 
 def main(argv: list[str] | None = None) -> int:

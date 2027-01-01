@@ -64,13 +64,16 @@ def run(s,info,r,check):
     if t and t['status']!='inProgress':
         if t['status']!='completed' or answer(t).strip('` 。\n')!=item['word']:
             raise RuntimeError('turn '+t['status']+' mismatch')
-        item[stage]='ok';put('threads',info);log(r,stage,'OK')
+        item[stage]='ok';s.writer.apply('answer',lambda: put('threads',info));log(r,stage,'OK')
         return
  raise RuntimeError('turn timeout')
 def worker():
+ from fence import current
+ writer=current()
  info=get('threads',{})
  roles={}
- s=Server()
+ s=writer.apply('start',Server)
+ s.writer=writer
  try:
     s.call('remoteControl/enable',{'ephemeral':True})
     for r in ROLES:
@@ -98,6 +101,7 @@ def worker():
     bad=0
     while True:
         if (D/'halt').exists():return
+        writer.check()
         rc=status(s,roles)
         bad=bad+1 if rc!='connected' else 0
         if bad>15:raise RuntimeError('remote unavailable')

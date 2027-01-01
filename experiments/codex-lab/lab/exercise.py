@@ -29,6 +29,6 @@ def advance(s,info,get,put,thread,answer,log):
         job.update(ok=True,result=target);log('exercise',i+1,r,'OK')
     else:
         job.update(failed=True);log('exercise',i+1,r,'needs review')
-    put('exercise',jobs)
+    s.writer.apply('answer',lambda:put('exercise',jobs))
     if i==2 and job['ok'] and Path('state/test-cycle').exists():
         Path('state/test-cycle').unlink();Path('state/cycle').touch()
