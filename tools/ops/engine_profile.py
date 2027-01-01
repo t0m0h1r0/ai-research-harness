@@ -62,6 +62,7 @@ def codex_view(profile, role):
     text = "\n".join((profile["common"], profile["rules"], row["card"]))
     for name, data in profile["agents"].items():
         text = text.replace(data["alias"].capitalize(), name)
+    text = text.replace("`CLAUDE.md`", "`CLAUDE.md`・`AGENTS.md`")
     # Explicit local prerequisite, not an implicit import of a host secret.
     return text.replace("@HOST.md", "HOST.md（現地で確認、未確認なら停止）")
 

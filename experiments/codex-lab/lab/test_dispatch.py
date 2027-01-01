@@ -1,7 +1,15 @@
 from dispatch import Job,recipe
 import unittest,tempfile,fcntl
 
+class FixtureWriter:
+    identity=['fixture',1]
+    def resume(self,identity):
+        if identity!=self.identity:raise RuntimeError('unknown fixture')
+    def apply(self,action,callback):
+        return callback()
+
 class Fake:
+    writer=FixtureWriter()
     def __init__(self,n=12):
         self.ids=dict(zip('PTNVK','PTNVK'))
         self.h={r:[dict(id='first',status='completed')] for r in self.ids}

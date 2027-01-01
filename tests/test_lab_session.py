@@ -22,7 +22,9 @@ class SessionTests(unittest.TestCase):
             root=Path(path)/"profile"
             gate.profile.build(root)
             team=gate.profile.compile_team()
-            self.assertIn("CLAUDE.md",(root/"codex/P/AGENTS.md").read_text())
+            lines=(root/"codex/P/AGENTS.md").read_text().splitlines()
+            self.assertTrue(any("変えない" in line and "CLAUDE.md" in line
+                                and "AGENTS.md" in line for line in lines))
             for engine in ("claude","codex"):
                 w=Mock(engine=engine,env="lab",generation=1)
                 w.check.return_value=1

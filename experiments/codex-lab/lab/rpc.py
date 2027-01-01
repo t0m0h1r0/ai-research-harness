@@ -19,6 +19,10 @@ class Server:
  def send(self,p):
     self.ws.send(json.dumps(p))
  def call(self,name,params=None):
+    if name in ('thread/start','thread/resume','turn/start','remoteControl/enable','remoteControl/pairing/start','thread/name/set'):
+        return self.writer.apply('send',lambda:self._call(name,params))
+    return self._call(name,params)
+ def _call(self,name,params=None):
     self.i+=1
     self.send(dict(id=self.i,method=name,params=params))
     end=time.monotonic()+45
