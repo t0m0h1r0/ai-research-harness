@@ -75,7 +75,7 @@ def resume_marks(work: str) -> str:
 # v0.7.3（#1 F 7681519380）：作業の木の読むだけの一覧と、守りつきの消し。6 つの判定（#263 C で無視された物を足した）のどれかが当たる木は「残す」で、消しは断る
 # （--force は作らない）。ほかの役割の木は読むだけ（git は --no-optional-locks）。消すのは、持ち主が自分の木だけ。
 def git_r(run: Callable[..., Any], repo: str, *args: str, timeout: int = 60) -> tuple[int | None, str]:
-    return call(run, ["git", "--no-optional-locks", "-C", repo, *args], timeout=timeout)
+    return call(run, ["git", "--no-optional-locks", "--no-replace-objects", "-C", repo, *args], timeout=timeout)
 
 
 def worktrees_of(run: Callable[..., Any], clone: str) -> list[dict[str, str]]:
@@ -333,7 +333,7 @@ def doctor(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     rows.append(("push の前の門と pin（全てのクローン）", code == 0, f"終了 {code}",
                  f"python3 -I {HERE}/restore.py --work {a.work} --check-gates（門の無いクローンは、その持ち主が門を置く）"))
     tool_dir = os.path.join(a.opt, "arh-tool")
-    c1, head = call(run, ["git", "--no-optional-locks", "-C", tool_dir, "rev-parse", "HEAD"])
+    c1, head = call(run, ["git", "--no-optional-locks", "--no-replace-objects", "-C", tool_dir, "rev-parse", "HEAD"])
     try:
         with open(os.path.join(a.opt, "arh-tool-local", "pin"), encoding="utf-8") as f:
             pin = f.read().strip()
@@ -342,7 +342,7 @@ def doctor(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     same = c1 == 0 and re.fullmatch(r"[0-9a-f]{40}", head.strip() or "") is not None and head.strip() == pin
     rows.append(("共有の写しの版 ＝ pin", same, f"写し {head.strip()[:7] or '読めない'}・pin {pin[:7] or '読めない'}",
                  "共有の写しと pin を一緒に替える承認済みの文（#231 の型）を B に聞く"))
-    c2, dirty = call(run, ["git", "--no-optional-locks", "-C", tool_dir, "status", "--porcelain"])   # 共有の写しの index を書かない
+    c2, dirty = call(run, ["git", "--no-optional-locks", "--no-replace-objects", "-C", tool_dir, "status", "--porcelain"])   # 共有の写しの index を書かない
     rows.append(("共有の写しに手の変更が無い", c2 == 0 and not dirty.strip(), "無い" if c2 == 0 and not dirty.strip() else "在る・読めない",
                  "共有の写しを手で替えない。替わっていたら B に 1 行"))
     c3, _ = call(run, ["gh", "auth", "status"])
