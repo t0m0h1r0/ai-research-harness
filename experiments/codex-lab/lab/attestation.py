@@ -1,4 +1,5 @@
 """Lab-only snapshot signature, offline trust anchor and local failure signal."""
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -16,8 +17,16 @@ def canonical(obj):
     return json.dumps(obj,sort_keys=True,separators=(",",":")).encode()
 
 
-def metadata(root, scope, stamp):
-    return dict(version=1, scope=scope, created=stamp,
+def audience(pubs):
+    return dict(count=len(pubs), digest=hashlib.sha256(canonical(sorted(pubs))).hexdigest())
+
+
+def metadata(root, scope, stamp, recipients):
+    if (not isinstance(recipients, dict) or set(recipients)!={"count","digest"} or
+            type(recipients["count"]) is not int or recipients["count"] not in (1,2) or
+            not isinstance(recipients["digest"],str) or len(recipients["digest"])!=64):
+        raise ValueError("invalid recipients")
+    return dict(version=2, scope=scope, created=stamp, recipients=recipients,
                 sha256=hashlib.sha256((root/"snapshot.age").read_bytes()).hexdigest())
 
 
@@ -26,28 +35,37 @@ def ssh(args, data):
                           check=True,timeout=15,env={"PATH":os.defpath}).stdout
 
 
-def seal(root, tools, scope, now):
-    data=canonical(metadata(root,scope,now))
+def seal(root, tools, scope, now, pubs):
+    data=canonical(metadata(root,scope,now,audience(pubs)))
     signature=ssh(["sign","-f",tools/"signing","-n",DOMAIN],data)
     (root/"manifest.json").write_bytes(data)
     (root/"manifest.sig").write_bytes(signature)
     verify(root,tools,scope,now)
 
 
-def verify(root,tools,scope,now,*,fresh=True):
+def verify(root,tools,scope,now,*,fresh=True,accept_stale=None):
     data=(root/"manifest.json").read_bytes()
     ssh(["verify","-f",tools/"allowed_signers","-I","lab-backup","-n",DOMAIN,
          "-s",root/"manifest.sig"],data)
-    stamp=json.loads(data)["created"]
-    if type(stamp) is not int or data!=canonical(metadata(root,scope,stamp)):
+    manifest=json.loads(data)
+    stamp=manifest["created"]
+    if type(stamp) is not int or data!=canonical(metadata(root,scope,stamp,manifest["recipients"])):
         raise ValueError("snapshot mismatch")
-    if stamp>now+300 or (fresh and now-stamp>WINDOW):
+    if stamp>now+300:
         raise ValueError("snapshot outside recovery window")
     high=tools/"latest-verified"
     if high.exists():
         prev=json.loads(high.read_bytes())
         if stamp<prev["created"] or (stamp==prev["created"] and json.loads(data)!=prev):
             raise ValueError("rollback")
+    if fresh:
+        digest=hashlib.sha256(data).hexdigest()
+        print("Signed snapshot",datetime.fromtimestamp(stamp,timezone.utc).isoformat(),
+              "manifest SHA-256",digest,file=sys.stderr)
+        if accept_stale is not None and accept_stale!=digest:
+            raise ValueError("wrong manifest digest")
+        if now-stamp>WINDOW and accept_stale is None:
+            raise ValueError("older than 48 hours; verify manifest before --accept-stale")
     return stamp
 
 
@@ -59,6 +77,7 @@ def atomic(path,data):
 
 def monitor(tools, operation):
     status=Path(tools)/"backup-status"
+    atomic(status,canonical(dict(ok=False,at=int(time.time()))))
     try:
         operation()
     except BaseException:

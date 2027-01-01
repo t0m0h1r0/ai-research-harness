@@ -31,6 +31,24 @@ TABLES = {
     'turn_metadata_1.sqlite': {'turns', 'facts'},
 }
 
+# Keep in sync with tools/ops/preserve.py SECRET_SHAPES. Scan binary payloads losslessly.
+SECRET_SHAPES = {
+    "github-token": re.compile(r"\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
+    "anthropic-key": re.compile(r"\bsk-ant-[A-Za-z0-9_-]{16,}"),
+    "private-key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    "bearer": re.compile(r"[Bb]earer\s+[A-Za-z0-9._~+/=-]{20,}"),
+    "aws-key": re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
+    "slack-token": re.compile(r"\bxox[abposr]-[A-Za-z0-9-]{10,}"),
+    "password-assign": re.compile(r"(?i)\b(password|passwd|secret)\s*[:=]\s*['\"]?[^\s'\"]{6,}"),
+    # C 7454676115 の軽微 1
+    "token-assign": re.compile(r"(?i)\b(token|api[_-]?key|auth|cookie|credential)s?\s*[:=]\s*['\"]?[A-Za-z0-9._~+/=-]{16,}"),
+    "jwt": re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."),
+    # E 7454690983 の軽微 2。40 桁の 16 進だけの古い形のトークンは、記憶に多いコミットの値と見分けられないので門の外（説明に書く）
+    "authorization-header": re.compile(r"(?i)authorization\s*:\s*(token|basic)\s+[A-Za-z0-9._~+/=-]{8,}"),
+    "url-credentials": re.compile(r"[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]+@"),
+    "age-key": re.compile(r"AGE-SECRET-KEY-1[0-9A-Z]+"),
+}
+
 def archive(source,snap,*,compress=True):
     save(source,snap)
     for db in (snap/'home').glob('*.sqlite'):
@@ -38,6 +56,7 @@ def archive(source,snap,*,compress=True):
         c=sqlite3.connect(db)
         try:
             tables={row[0] for row in c.execute("select name from sqlite_schema where type='table'")}
+            require(not c.execute("select 1 from sqlite_schema where type in ('view','trigger')").fetchone())
             require(tables <= TABLES[db.name] | {'_sqlx_migrations', 'sqlite_sequence'})
             if db.name=='state_5.sqlite':
                 c.execute('delete from remote_control_enrollments')
@@ -53,6 +72,8 @@ def archive(source,snap,*,compress=True):
                     name=='home/session_index.jsonl' or name in {'home/'+db for db in TABLES})
             data=(snap/name).read_bytes()
             require(not re.search(rb'-----BEGIN .*PRIVATE KEY-----|sk-(?:proj-)?[a-zA-Z0-9_-]{40,}|gh[pousr]_[A-Za-z0-9]{35,}',data))
+            text=data.decode('latin1')
+            require(not any(pattern.search(text) for pattern in SECRET_SHAPES.values()))
             m=tarfile.TarInfo(name)
             m.mode=0o600
             m.size=len(data)
@@ -79,7 +100,9 @@ def unpack(data,tmp):
     for _ in range(2):restore(snap,dest,table)
     return dest,snap,info
 
-def main(mode,repo,tools,source=None):
+def main(mode,repo,tools,source=None,*,accept_stale=None):
+    require(mode in ("backup","restore"))
+    require(accept_stale is None or (mode=="restore" and re.fullmatch("[0-9a-f]{64}",accept_stale)))
     os.umask(0o077)
     tools=Path(tools).resolve()
     age=tools/'usr/bin/age'
@@ -106,7 +129,7 @@ def main(mode,repo,tools,source=None):
             names={'snapshot.age','manifest.json','manifest.sig'}
             require(set(git('ls-files').decode().splitlines())==names)
             require(all((root/n).is_file() and not (root/n).is_symlink() for n in names))
-            stamp=attest.verify(root,tools,scope,now,fresh=mode=='restore')
+            stamp=attest.verify(root,tools,scope,now,fresh=mode=='restore',accept_stale=accept_stale)
             attest.atomic(high,(root/'manifest.json').read_bytes())
             require(cipher.read_bytes().startswith(b'age-encryption.org/v1\n'))
         if mode=='restore':
@@ -118,6 +141,9 @@ def main(mode,repo,tools,source=None):
         if (tools/'recovery-recipient').exists():
             pubs.append((tools/'recovery-recipient').read_text().strip())
         require(len(set(pubs))==len(pubs) and all(re.fullmatch('age1[a-z0-9]{58}',p) for p in pubs))
+        if exists:
+            previous=json.loads(high.read_bytes())["recipients"]
+            require(len(pubs)>previous["count"] or attest.audience(pubs)==previous)
         data=archive(Path(source).resolve(),tmp/'snap')
         fingerprint=hashlib.sha256(attest.canonical(pubs)+data).hexdigest()
         prev=tools/'last'
@@ -129,7 +155,7 @@ def main(mode,repo,tools,source=None):
             encrypted=do(age,*[v for p in pubs for v in ('-r',p)],data=data)
             require(encrypted.startswith(b'age-encryption.org/v1\n') and len(encrypted)<95000000)
             cipher.write_bytes(encrypted)
-        attest.seal(root,tools,scope,now)
+        attest.seal(root,tools,scope,now,pubs)
         git('add','--','snapshot.age','manifest.json','manifest.sig')
         git('-c','user.name=Lab Backup','-c','user.email=lab-backup@localhost','commit','-qm','Encrypted lab snapshot')
         private(repo)
@@ -147,5 +173,13 @@ if __name__=='__main__':
         attest.health(sys.argv[2])
     elif sys.argv[1]=='backup':
         attest.monitor(sys.argv[3],lambda:main(*sys.argv[1:]))
+    elif sys.argv[1]=='restore':
+        import argparse
+        parser=argparse.ArgumentParser(prog='daily.py restore')
+        parser.add_argument('repo')
+        parser.add_argument('tools')
+        parser.add_argument('--accept-stale',metavar='MANIFEST_SHA256')
+        args=parser.parse_args(sys.argv[2:])
+        main('restore',args.repo,args.tools,accept_stale=args.accept_stale)
     else:
-        main(*sys.argv[1:])
+        raise SystemExit('expected backup, restore or status')
