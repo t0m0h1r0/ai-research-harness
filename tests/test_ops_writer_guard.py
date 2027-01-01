@@ -52,3 +52,51 @@ class GuardTests(unittest.TestCase):
                 with self.assertRaises(Denied):
                     Writer(f.work,engine,f.run_)
                 self.assertEqual(release(), 0)
+
+    def test_matrix(self):
+        import writer_guard as g
+        f=fixture.EnvmarkTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        self.assertEqual(f.main("init")[0],0)
+        root=Path(f.work)
+        env=f.name()
+        for local in ("binding","env","missing"):
+            if local=="binding":
+                (root/".arh-engine").write_text(json.dumps(dict(engine="claude",env=env,generation=1)))
+            elif local=="env":
+                (root/".arh-engine").unlink()
+            else:
+                (root/".arh-env").unlink()
+            for state in ("none","this","other","released","error"):
+                with self.subTest(local=local,state=state):
+                    f.get_rc=1 if state=="error" else None
+                    f.mark=None if state=="none" else dict(env="env-ffffffff" if state=="other" else env,gen=1)
+                    if state=="released":
+                        f.mark["released"]=dict(at="now",snapshot="20261207T120000Z")
+                    allowed=(state=="none" and local!="binding") or (state=="this" and local!="missing")
+                    if allowed:
+                        g.check_claude(root,f.run_,f.proc)
+                    else:
+                        with self.assertRaises((g.Denied,g.role.Stop)):
+                            g.check_claude(root,f.run_,f.proc)
+
+    def test_codex_scope(self):
+        import writer_guard as g
+        f=fixture.EnvmarkTests()
+        f.setUp()
+        self.addCleanup(f.doCleanups)
+        f.main("init")
+        f.main("claim","--from","none","--old-stopped")
+        proc=Path(f.proc)/"123"
+        proc.mkdir()
+        (proc/"cmdline").write_bytes(b"node\0/opt/bin/codex\0")
+        (proc/"cwd").symlink_to(f.work)
+        g.check_claude(f.work,f.run_,f.proc)
+        binding=Path(f.work)/".arh-engine"
+        binding.write_text(json.dumps(dict(engine="claude",env=f.name(),generation=1)))
+        with self.assertRaises(g.Denied):
+            g.check_claude(f.work,f.run_,f.proc)
+        self.assertEqual(f.main("release","--snapshot","20261207T120000Z")[0],1)
+        binding.unlink()
+        self.assertEqual(f.main("release","--snapshot","20261207T120000Z")[0],0)

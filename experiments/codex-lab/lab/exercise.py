@@ -17,18 +17,27 @@ def advance(s,info,get,put,thread,answer,log):
     r,task,target=items[i]
     sid=info[r]['id']
     if i==len(jobs):
-        jobs.append(dict(role=r,ok=False));put('exercise',jobs)
         msg='独立の訓練問題。前の合図は回答しない。指定した値だけを半角、空白なしで返す。'+task
-        turn=s.call('turn/start',dict(threadId=sid,input=[dict(type='text',text=msg)],**policy(r)))['turn']
-        jobs[i]['turn']=turn['id'];put('exercise',jobs);return
+        params=dict(threadId=sid,input=[dict(type='text',text=msg)],**policy(r))
+        def submit():
+            jobs.append(dict(role=r,ok=False,writer=s.writer.identity))
+            put('exercise',jobs)
+            turn=s._call('turn/start',params)['turn']
+            jobs[i]['turn']=turn['id']
+            put('exercise',jobs)
+        return s.writer.apply('send',submit)
     job=jobs[i]
     if job.get('failed'):return
+    s.writer.resume(job.get('writer'))
+    if 'turn' not in job:raise RuntimeError('ambiguous exercise; hold')
     turn=next((v for v in thread(s,sid)['turns'] if v['id']==job.get('turn')),None)
     if turn and turn['status']=='inProgress':return
-    if turn and turn['status']=='completed' and answer(turn).strip('` 。\n')==target:
-        job.update(ok=True,result=target);log('exercise',i+1,r,'OK')
-    else:
-        job.update(failed=True);log('exercise',i+1,r,'needs review')
-    s.writer.apply('answer',lambda:put('exercise',jobs))
+    def finish():
+        if turn and turn['status']=='completed' and answer(turn).strip('` 。\n')==target:
+            job.update(ok=True,result=target);log('exercise',i+1,r,'OK')
+        else:
+            job.update(failed=True);log('exercise',i+1,r,'needs review')
+        put('exercise',jobs)
+    s.writer.apply('answer',finish)
     if i==2 and job['ok'] and Path('state/test-cycle').exists():
         Path('state/test-cycle').unlink();Path('state/cycle').touch()

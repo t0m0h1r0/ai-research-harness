@@ -64,12 +64,22 @@ class Job:
                 i=len(out)
                 r,q,want=self.steps[i]
                 tag=f'LAB-{self.key[:20]}-{i}'
-                history=api.read(r)
-                if not d['pending']:
+                writer=api.writer
+                if d['pending']:
+                    writer.resume(d.get('pending_writer'))
+                else:
+                    history=api.read(r)
                     check(history and history[-1]['status']=='completed')
-                    d['pending']=[api.ids[r],history[-1]['id']]
-                    self.save(d)
-                    api.send(r,f'{tag} 模擬試験。ツール禁止。{q}。答えだけを半角で返す。')
+                    msg=f'{tag} 模擬試験。ツール禁止。{q}。答えだけを半角で返す。'
+                    def submit():
+                        d['pending']=[api.ids[r],history[-1]['id']]
+                        d['pending_writer']=writer.identity
+                        self.save(d)
+                        if isinstance(api,Remote):
+                            api._send(r,msg)
+                        else:
+                            api.send(r,msg)
+                    writer.apply('send',submit)
                 sid,last=d['pending']
                 check(sid==api.ids[r])
                 for _ in range(90):
@@ -86,12 +96,12 @@ class Job:
                     check(any(x['type']=='userMessage' and any(c.get('text','').startswith(tag+' ') for c in x['content']) for x in t['items']))
                     answer=''.join(x['text'] for x in t['items'] if x['type']=='agentMessage').strip()
                     check(answer==want)
-                    out.append(answer)
-                    d['pending']=None
-                    if isinstance(api,Remote):
-                        api.writer.apply('answer',lambda:self.save(d))
-                    else:
+                    def finish():
+                        out.append(answer)
+                        d['pending']=None
+                        d.pop('pending_writer',None)
                         self.save(d)
+                    writer.apply('answer',finish)
                     print(i+1,r,'verified',flush=True)
                     break
                 else: raise TimeoutError('pending, no automatic resend')
@@ -130,7 +140,10 @@ class Remote:
         return t['turns']
 
     def send(self,r,msg):
-        self.call('turn/start',threadId=self.ids[r],input=[dict(type='text',text=msg)],**policy(r))
+        return self.writer.apply('send',lambda:self._send(r,msg))
+
+    def _send(self,r,msg):
+        self._call('turn/start',threadId=self.ids[r],input=[dict(type='text',text=msg)],**policy(r))
 
 if __name__=='__main__':
     os.umask(0o077)

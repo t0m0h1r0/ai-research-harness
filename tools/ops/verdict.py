@@ -117,10 +117,27 @@ LIGHT, LIGHT_PLACES = "軽", re.compile(r"(?:docs/.+|README)\.md")      # 軽（
 THEOREM, HEAVY, PROOFS = "重・定理", "重", "formal/"                   # 証明を変える PR の重は、定理の形だけ
 
 
-def results_ok(body: str, pr: dict, files: list[str] | None, reader) -> tuple[bool, str]:
+def outside(body: str) -> bool:
+    """1 行目の頭が外の書き手の名（project.toml の [external_writer]）の投稿。「【Codex」は前の役「【C」の頭と同じ字で始まるので、
+    OK と承認には数えない（要修正は今までどおり数える）。"""
+    name = DESK.team.external
+    return bool(name) and (body or "").lstrip().lower().startswith("【" + name)
+
+
+OUTSIDE = "codex"       # [external_writer] の欄が無い時も、この頭の枝は拒む（守りが欄と一緒に黙って外れない）
+
+
+def named_in_head(body: str, name: str) -> bool:
+    """1 行目の頭の【】の中に、その名が在るか。名を書かない判定が誰の物かは、機械では分からない。"""
+    m = re.match(r"【([^】\n]*)】", (body or "").lstrip())
+    return bool(m) and name in m.group(1).lower()
+
+
+def results_ok(body: str, pr: dict, files: list[str] | None, reader, outer: bool = False) -> tuple[bool, str]:
     """重さつきの判定の根拠の照らし（ユーザーの決め、#294 8093127252 の 3）。reader は (text, status)：text(ファイル, commit) は文、
     status(もと, 先) は GitHub の比べの語（identical・behind・ahead・diverged）。読めない時は通さない。落とす物：
-    - 判定の役が書いた PR（PR の枝の頭の字）・書き手の役が読めない PR。
+    - 判定の役が書いた PR（PR の枝の頭の字）・書き手の役が読めない PR。outer が真の時（PR の点検だけ）は、外の書き手の枝も
+      読める書き手に数える。枝の名は誰でも付けられるので、書いた者の真正さは保証しない。
     - 軽が、字だけの場所の外を変える PR。証明（formal/）を変える PR の重が、定理の形でない。
     - 結果のファイルに「副：」「枝：」「先に見た物：」の欄（値は同じ行）が無い／副・枝・commit・ファイルのどれかが、ほかの行と同じ／
       副か枝が、判定の役の物でない／commit が、名指した枝の上に無い・対象と同じ・ほかの行の commit を含むか含まれる。"""
@@ -128,7 +145,8 @@ def results_ok(body: str, pr: dict, files: list[str] | None, reader) -> tuple[bo
     head = pr.get("head") or {}
     ref, target = str(head.get("ref") or ""), str(head.get("sha") or "")
     writer = ref.split("/")[0].lower() if "/" in ref else ""
-    if writer not in tuple(DESK.team.known) or writer == judge_:
+    readable = writer in tuple(DESK.team.known) or (outer and bool(DESK.team.external) and writer == DESK.team.external)
+    if not readable or writer == judge_:
         return False, f"PR の書き手の役が読めないか、判定の役と同じ（枝 {ref or '不明'}）。書き手の確かめは数えない"
     m = WEIGHED.match(first_line(body))
     weight = m.group(1) if m else ""
@@ -148,6 +166,8 @@ def results_ok(body: str, pr: dict, files: list[str] | None, reader) -> tuple[bo
             sub, branch = (got[k].group(1).strip().strip("`").strip() for k in ("副", "枝"))
             if not re.fullmatch(rf"{judge_}/[\w./-]+", branch) or ".." in branch or not sub.lower().startswith(judge_ + "-"):
                 return False, f"「{name}」が、判定の役の副・枝の物でない（{sub}・{branch}）"
+            if writer == DESK.team.external and writer and writer in f"{sub} {branch}".lower():
+                return False, f"「{name}」の副か枝が外の書き手の名を持つ（{sub}・{branch}）。書き手の確かめは数えない"
             if target.startswith(sha):
                 return False, f"「{name}」の commit が、判定の対象と同じ"
             if reader[1](branch, sha) not in ("identical", "behind"):
@@ -196,7 +216,8 @@ def edited(c: dict) -> bool:
 def verdict(comments: list[dict], prefix: str | tuple[str, ...], head: str, min_len: int = 7) -> tuple[bool, str]:
     """その書き手の、時刻で最新の判定のコメントが ok で、編集されておらず、1 行目で今の head を名指すか。"""
     mine = [c for c in comments if (c.get("body") or "").lstrip().startswith(prefix)
-            and c.get("author_association") in TRUSTED and word(c.get("body") or "") is not None]
+            and c.get("author_association") in TRUSTED and word(c.get("body") or "") is not None
+            and not (outside(c.get("body")) and word(c.get("body") or "") == "ok")]
     if not mine:
         return False, "判定のコメント（持ち主・協力者の書いた物）が無い"
     last = max(mine, key=lambda c: c.get("created_at", ""))
@@ -270,7 +291,7 @@ def approvals(comments: list[dict], head: str, file_sha: str, branch: str = "", 
 def approved(comments: list[dict], head: str, file_sha: str, who: str, prefix: tuple[str, ...], word_: str) -> tuple[bool, list[str]]:
     """1 つの役の最新の「承認します」（1 行目）が、編集されておらず、文のファイルの SHA-256 の全桁を名指すか。"""
     mine = [c for c in comments if (c.get("body") or "").lstrip().startswith(prefix)
-            and c.get("author_association") in TRUSTED and word_ in first_line(c.get("body") or "")]
+            and c.get("author_association") in TRUSTED and word_ in first_line(c.get("body") or "") and not outside(c.get("body"))]
     if not mine:
         return False, [f"{who}：1 行目に「{word_}」の在るコメントが無い"]
     last = max(mine, key=lambda c: c.get("created_at", ""))
@@ -290,7 +311,8 @@ def rule_for(path: str) -> str:
 
 def last_verdict(comments: list[dict], prefix: str | tuple[str, ...]) -> dict | None:
     mine = [c for c in comments if (c.get("body") or "").lstrip().startswith(prefix)
-            and c.get("author_association") in TRUSTED and word(c.get("body") or "") is not None]
+            and c.get("author_association") in TRUSTED and word(c.get("body") or "") is not None
+            and not (outside(c.get("body")) and word(c.get("body") or "") == "ok")]
     return max(mine, key=lambda c: c.get("created_at", "")) if mine else None
 
 
@@ -330,6 +352,13 @@ def judge(pr: dict, comments: list[dict], *, files: list[str] | None = None, min
           need_base_main: bool = True, env: dict | None = None, reader=None) -> tuple[bool, list[str]]:
     """reader は (text, status)：重さつきの判定の、結果のファイルを照らす（results_ok）。無ければ、行の要る重さは通さない。"""
     lines, ok = [], True
+    ref, external = str((pr.get("head") or {}).get("ref") or ""), DESK.team.external
+    writer = ref.split("/")[0].lower() if "/" in ref else ""
+    if not external and writer == OUTSIDE:
+        ok = False
+        lines.append(f"project.toml に [external_writer] の欄が無いので、{OUTSIDE}/ の枝は通さない")
+    if external and writer == external:              # 外の書き手の PR では、その名を頭に持つ判定の OK を根拠に数えない
+        comments = [c for c in comments if not (named_in_head(c.get("body"), external) and word(c.get("body") or "") == "ok")]
     if pr.get("state") != "open":
         ok = False
         lines.append(f"PR が開いていない（{pr.get('state')}）")
@@ -367,7 +396,7 @@ def judge(pr: dict, comments: list[dict], *, files: list[str] | None = None, min
             lines.append(f"{slot}：{no} の、今の head への OK でない判定が残る（本人の新しい判定で取り直す）")
         body = (last_verdict(comments, DESK.reviewers[slot]) or {}).get("body") or ""
         if DESK.team.verdicts and body.lstrip().startswith(DESK.team.heads(DESK.team.current)) and word(body) == "ok":
-            good, why = results_ok(body, pr, files, reader)
+            good, why = results_ok(body, pr, files, reader, outer=True)
             ok = ok and good
             lines.append(f"{slot} の根拠：{why}")
     return ok, lines

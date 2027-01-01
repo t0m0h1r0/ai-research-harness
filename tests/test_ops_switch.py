@@ -104,6 +104,13 @@ class SwitchTests(unittest.TestCase):
         self.assertEqual(r["4 書いてよい環境の印"][0], "別の環境")
         self.assertIn("別の環境 env-0000abcd が印を手放した", r["4 書いてよい環境の印"][1])
 
+    def test_codex_only_with_binding(self):
+        from pathlib import Path
+        self.see(778,["codex"],self.work)
+        self.assertNotIn("Codex の処理",self.rows()[2])
+        (Path(self.work)/".arh-engine").touch()
+        self.assertIn("Codex の処理",self.rows()[2])
+
     def test_bridge_children_are_not_closed(self):
         """E の #211 の Major 1：橋の子（作業の場所＝<作業> そのもの）が残っていれば、段 1・2 は済みにしない。"""
         with open(os.path.join(self.work, ".arh-env"), "w") as f:

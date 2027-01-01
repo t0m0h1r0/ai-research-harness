@@ -48,6 +48,7 @@ def run(s,info,r,check):
  message=(marker+' 前の起動時に渡した合図だけを返してください。' if check else
           marker+' 起動時の合図は '+item['word']+' です。合図だけを返してください。')
  if stage in item:
+    s.writer.resume(item.get(stage+'_writer'))
     if item[stage]=='sending':
         prior=thread(s,sid)['turns']
         matches=[t for t in prior if marker in json.dumps(t['items'])]
@@ -55,18 +56,36 @@ def run(s,info,r,check):
         tid=matches[-1]['id']
     else:tid=item[stage]
  else:
-    item[stage]='sending';put('threads',info)
-    tid=s.call('turn/start',dict(threadId=sid,input=[dict(type='text',text=message)],**policy(r)))['turn']['id']
-    item[stage]=tid;put('threads',info)
+    params=dict(threadId=sid,input=[dict(type='text',text=message)],**policy(r))
+    def submit():
+        item[stage+'_writer']=s.writer.identity
+        item[stage]='sending';put('threads',info)
+        tid=s._call('turn/start',params)['turn']['id']
+        item[stage]=tid;put('threads',info)
+        return tid
+    tid=s.writer.apply('send',submit)
  for _ in range(120):
     time.sleep(1)
     t=next((v for v in thread(s,sid)['turns'] if v['id']==tid),None)
     if t and t['status']!='inProgress':
         if t['status']!='completed' or answer(t).strip('` 。\n')!=item['word']:
             raise RuntimeError('turn '+t['status']+' mismatch')
-        item[stage]='ok';s.writer.apply('answer',lambda: put('threads',info));log(r,stage,'OK')
+        def finish():
+            item[stage]='ok'
+            put('threads',info)
+        s.writer.apply('answer',finish)
+        log(r,stage,'OK')
         return
  raise RuntimeError('turn timeout')
+def advance_training(s,info):
+ # Pause only this exercise. Never clear or rewrite its pending delivery.
+ if (D/'exercise-hold').exists():return
+ try:
+    exercise.advance(s,info,get,put,thread,answer,log)
+ except RuntimeError as error:
+    put('exercise-hold',dict(reason=type(error).__name__,writer=s.writer.identity,at=int(time.time())))
+    log('exercise held for reconciliation',type(error).__name__)
+
 def worker():
  from fence import current
  writer=current()
@@ -108,7 +127,7 @@ def worker():
         if (D/'cycle').exists():
             (D/'cycle').unlink();log('controlled restart');return
         if rc=='connected' and (D/'training').exists() and set(roles.values())=={'verified'}:
-            exercise.advance(s,info,get,put,thread,answer,log)
+            advance_training(s,info)
         local.receive(srv,s)
  finally:s.close()
 def supervise():
@@ -129,6 +148,7 @@ def report():
  h=get('health',{})
  if h:
     print('connection',h['connection'],'age',int(time.time())-h['time'],'seconds',h['roles'])
+ if (D/'exercise-hold').exists():print('exercise held',get('exercise-hold',{})['reason'])
  print('saved',len(get('threads',{})), 'training passed',sum(x['ok'] for x in get('exercise',[])))
 if __name__=='__main__':
  mode=sys.argv[1]

@@ -27,16 +27,27 @@ def exclusive(work):
 
 
 def managed(work):
-    return any(os.path.lexists(Path(work)/name) for name in (".arh-engine",role.ENV_FILE))
+    return os.path.lexists(Path(work)/".arh-engine")
 
 
 class Writer:
     """Never adopt a newer generation while a process is running."""
-    def __init__(self, work, engine, run=subprocess.run):
+    def __init__(self, work, engine, run=subprocess.run, *, expect=None):
         self.work = Path(work).resolve()
         self.run = run
         self.engine = engine
         self.env, self.generation = self.binding()
+        if expect is not None and tuple(expect)!=(self.env,self.generation):
+            raise Denied("pending operation belongs to another generation")
+        self.check()
+
+    @property
+    def identity(self):
+        return [self.env,self.generation]
+
+    def resume(self, identity):
+        if identity != self.identity:
+            raise Denied("unknown or stale pending operation")
         self.check()
 
     def binding(self):
@@ -81,9 +92,11 @@ class Operations:
         self.writer, self.actor, self.ledger, self.run = writer, actor, ledger, run
 
     def push(self, cwd, branch):
+        if branch in ("main","refs/heads/main"):
+            raise Denied("main is protected")
         self.run(["git","check-ref-format","--branch",branch],check=True,capture_output=True)
         return self.writer.apply("push",lambda:self.run(
-            ["git","push","origin","HEAD:refs/heads/"+branch],cwd=cwd,check=True))
+            ["git","push","origin","HEAD:refs/heads/"+branch],cwd=cwd,check=True,timeout=120))
 
     def post(self, repo, issue, body):
         import re
@@ -91,7 +104,17 @@ class Operations:
             raise Denied("bad issue")
         return self.writer.apply("post",lambda:self.run(
             ["gh","issue","comment",str(issue),"--repo",repo,"--body-file","-"],
-            input=body,text=True,check=True))
+            input=body,text=True,check=True,timeout=60))
 
     def reserve(self, job):
         return self.writer.apply("ledger",lambda:self.ledger.reserve(job),actor=self.actor)
+
+def check_claude(work, run=subprocess.run, proc="/proc"):
+    if managed(work):
+        Writer(work,"claude",run)
+        if any(p.get("engine")=="codex" for p in role.procs(proc,include_codex=True)):
+            raise Denied("Codex が動作中")
+    else:
+        state, message = role.writer_state(str(work),run)
+        if state not in ("none","this"):
+            raise Denied(message)
