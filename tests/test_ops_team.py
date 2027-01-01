@@ -403,6 +403,57 @@ class VersionTests(Base):
         self.assertIn("読み直しが要る会話 1", out)
 
 
+class SwapTextTests(Base):
+    """shared-tool-swap.md の、5 役の場所を読む行と控えを移す行を、字のまま偽の場所に流す（#331）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.build()
+        with open(os.path.join(HERE, "..", "docs", "shared-tool-swap.md"), encoding="utf-8") as f:
+            self.pre, self.back = re.findall(r"^```bash\n(.*?)^```$", f.read(), re.M | re.S)
+        self.agents = os.path.join(self.place, ".claude", "agents")
+
+    def sh(self, block):
+        text = 'set -u\nstop(){ echo "=== 止めた：$1"; exit 1; }\n' + block.replace("python3", sys.executable) + "echo 通った\n"
+        p = subprocess.run(["bash", "-c", text], capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "HOME": self.home, "ARH_PROFILE": old_team.OLD,
+                                "N": self.place, "T": os.path.join(self.tool, "tools", "ops", "team.py")})
+        self.assertEqual(p.stderr, "")
+        return p.returncode, p.stdout
+
+    def test_anything_extra_stops_before_a_change(self):
+        self.assertEqual(self.sh(self.pre)[0], 0)
+        makers = {"sonnet.md.before-1.bak": lambda p: self.write(p, "x"), "foo.before-2.md": lambda p: self.write(p, "x"),
+                  "x.before-1": os.mkdir, "y.before-1": lambda p: os.symlink("無い先", p), "z.before-1": lambda p: self.write(p, "x")}
+        for name, make in makers.items():
+            with self.subTest(name):
+                p = os.path.join(self.agents, name)
+                make(p)
+                code, out = self.sh(self.pre)
+                self.assertEqual(code, 1, out)
+                self.assertIn(name, out)
+                self.assertIn("何も替えていない", out)
+                self.assertTrue(os.path.lexists(p))
+                os.rename(p, os.path.join(self.d, "aside-" + name))
+
+    def test_only_the_tools_own_backups_are_moved_and_named(self):
+        own = self.write(os.path.join(self.agents, "opus.md.before-12"), "x")
+        code, out = self.sh(self.back)
+        self.assertEqual(code, 0, out)
+        moved = [n for n in os.listdir(os.path.dirname(self.agents)) if n.startswith("opus.md.before-12.")]
+        self.assertEqual(len(moved), 1)
+        self.assertIn(f"控えを移した：{own} → {os.path.join(os.path.dirname(self.agents), moved[0])}", out)
+        others = [os.path.join(self.agents, n) for n in ("sonnet.md.before-1.bak", "foo.before-2.md", "x.before-1", "y.before-1")]
+        self.write(others[0], "x")
+        self.write(others[1], "x")
+        os.mkdir(others[2])
+        os.symlink("無い先", others[3])
+        code, out = self.sh(self.back)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("控えを移した", out)
+        self.assertTrue(all(os.path.lexists(p) for p in others))
+
+
 class StartTextTests(Base):
     def setUp(self):
         super().setUp()
