@@ -840,8 +840,12 @@ class Rebuild(unittest.TestCase):
 
     def test_real_engine_profile_makes_role_agents(self):
         import engine_profile
+        import roles
         dest = os.path.join(self.root, "engine")
-        engine_profile.build(engine_profile.Path(dest))
+        # 全部の試験では old_team が roles.PROFILE を前の形に替える：ここは本物の profile で作る
+        real = os.path.join(os.path.dirname(os.path.dirname(OPS)), "profiles", "basilisk-cupy", "project.toml")
+        with mock.patch.object(roles, "PROFILE", real):
+            engine_profile.build(engine_profile.Path(dest))
         for r in "PTNVK":
             self.assertTrue(os.path.isfile(os.path.join(dest, "codex", r, "AGENTS.md")), r)
 
