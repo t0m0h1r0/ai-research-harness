@@ -109,7 +109,8 @@ elif name == "python3.13" and a[0] == "-m":
 elif name == "python3.13" and a[1].endswith("formal/check.py"):
     write(ST + "/lean-setup", os.environ["ELAN_HOME"])
 elif name == "python3.13":
-    verb, place = a[2], a[3]
+    i = next(j for j, x in enumerate(a) if x.endswith("team.py"))
+    verb, place = a[i + 1], a[i + 2]
     if verb == "build":
         write(place + "/.arh-team", "x")
         write(place + "/HOST.md", read(a[a.index("--host-file") + 1]))
@@ -470,6 +471,22 @@ class Rebuild(unittest.TestCase):
         self.assertIn("取れない", out)
         self.assertIn("PR で替える", out)
         self.assertFalse(os.path.exists(os.path.join(self.root, "usr/local/bin/claude")))
+
+    def test_claude_appearing_during_fetch_is_kept(self):
+        real, dst = rebuild.fetch, os.path.join(self.root, "usr/local/bin/claude")
+
+        def fetch(c, name):
+            tmp = real(c, name)
+            self.write("usr/local/bin/claude", "intruder", 0o755)
+            return tmp
+
+        with mock.patch.object(rebuild, "fetch", fetch):
+            code, out = self.up()
+        self.assertEqual(code, 1, out)
+        self.assertIn("取る間に出来た", out)
+        with open(dst, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "intruder")
+        self.assertEqual(self.calls("claude"), [])
 
     def test_sha_mismatch_installs_nothing(self):
         self.pins(claude="0" * 64)

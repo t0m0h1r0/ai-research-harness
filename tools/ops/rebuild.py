@@ -364,8 +364,16 @@ def do2(c: Ctx):
     c.claim(os.path.join(c.bin, "claude"))
     c.mkdir(c.bin)
     tmp = fetch(c, "claude_code")
-    os.chmod(tmp, 0o755)
-    os.replace(tmp, os.path.join(c.bin, "claude"))
+    # 取得の間に claude が出来ても上書きしない：bin の中の一時の名に写し、os.link で置く（一時の名は残す）
+    fd, new = tempfile.mkstemp(prefix="claude.new-", dir=c.bin)
+    with os.fdopen(fd, "wb") as f:
+        f.write(read(tmp))
+    os.chmod(new, 0o755)
+    print(f"== 残した一時の物：bin の {os.path.basename(new)}、状態の置き場の {os.path.basename(tmp)}", file=sys.stderr)
+    try:
+        os.link(new, os.path.join(c.bin, "claude"))
+    except FileExistsError:
+        raise Stop("claude が、取る間に出来た（上書きしない。人が見る）") from None
 
 
 # ---- 段 3 ログイン ----
@@ -649,7 +657,7 @@ def do6(c: Ctx):
 
 # ---- 段 7 体制 ----
 def team(c: Ctx, *args: str) -> tuple[str, ...]:
-    return (c.python(), "-I", os.path.join(c.tool_dir, "tools", "ops", "team.py"), *args)
+    return (c.python(), "-I", "-B", os.path.join(c.tool_dir, "tools", "ops", "team.py"), *args)   # -I は PYTHONDONTWRITEBYTECODE を読まない
 
 
 def check7(c: Ctx):
