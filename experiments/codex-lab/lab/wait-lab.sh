@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 umask 077
+[[ "${LAB_LEDGER_SCOPE:-}" == isolated ]] || { echo 'isolated test ledger only' >&2; exit 2; }
 exec 9>state/square-watch.lock
 flock -n 9 || exit 0
 L=${LAB_LEDGER:?set absolute path to ledger.sh}

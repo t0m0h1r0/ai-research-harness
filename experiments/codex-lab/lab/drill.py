@@ -4,27 +4,18 @@ import shutil, sys, os, tempfile, json, io, tarfile, hashlib, fcntl, subprocess,
 from pathlib import Path
 from recovery import base, roles, save, compare, restore, inventory, require, exercise
 from cycle import Cycle
+from safety import credentials, scratch
+from daily import archive
 from shared import ROWS
 
 def export(source):
-    with tempfile.TemporaryDirectory(dir=base) as tmp:
-        root=Path(tmp)
-        save(source,root)
-        stream=io.BytesIO()
-        with tarfile.open(fileobj=stream,mode='w') as t:
-            for name in sorted(inventory(root)):
-                data=(root/name).read_bytes()
-                member=tarfile.TarInfo(name)
-                member.mode=0o600
-                member.size=len(data)
-                t.addfile(member,io.BytesIO(data))
-        sys.stdout.buffer.write(stream.getvalue())
+    with scratch() as tmp:
+        sys.stdout.buffer.write(archive(source,Path(tmp),compress=False))
 
 def claude(role,prompt):
     model,effort=ROWS[role]["claude"]
     exe=Path(shutil.which('claude')).resolve()
-    cred=Path.home()/'.claude/.credentials.json'
-    require(cred.is_file() and cred.resolve()==cred)
+    cred,_=credentials()
     cmd=[base/'.venv/bin/bwrap','--die-with-parent','--new-session','--unshare-pid',
          '--cap-drop','ALL','--ro-bind','/usr','/usr','--symlink','usr/lib','/lib',
          '--symlink','usr/lib64','/lib64','--symlink','usr/bin','/bin','--dev','/dev',
@@ -53,11 +44,12 @@ def put(p,d):
 
 def run(source,job,gate=None):
     require(job.isalnum() and len(job)<=48)
+    _,auth=credentials()
     raw=sys.stdin.buffer.read()
     require(0<len(raw)<64*1024*1024)
     key=hashlib.sha256(raw).hexdigest()
     state=base/'remote-lab/state'
-    with (state/'drill.lock').open('a') as lock,tempfile.TemporaryDirectory(dir=base) as tmp:
+    with (state/'drill.lock').open('a') as lock,scratch() as tmp:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         snap=Path(tmp)/'snapshot'
         with tarfile.open(fileobj=io.BytesIO(raw)) as t:
@@ -92,7 +84,7 @@ def run(source,job,gate=None):
                             return value
                     raise TimeoutError
                 run_steps(send)
-            exercise(dest,source/'home/auth.json',info,online)
+            exercise(dest,auth,info,online)
         cycle.execute(claude,codex_group)
         print('PASS Claude -> Codex -> Claude',flush=True)
 

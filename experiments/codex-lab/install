@@ -44,7 +44,7 @@ rm cli.tar.gz lib.whl
 chmod 700 .venv/bin/* remote-lab/{start,isolated-us,codex,wait-lab.sh}
 echo "$rev" > REVISION
 remote-lab/codex --version
-(cd remote-lab; python3 -B -c 'import rpc,control'; python3 -B -m unittest -b test_dispatch test_mode test_policy test_cycle)
+(cd remote-lab; python3 -B -c 'import rpc,control'; python3 -B -m unittest -b test_dispatch test_mode test_policy test_cycle test_safety)
 manifest > MANIFEST
 mv -T "$stage" "$dest"
 trap - EXIT

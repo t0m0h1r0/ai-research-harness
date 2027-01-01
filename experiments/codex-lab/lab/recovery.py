@@ -2,6 +2,7 @@
 import json, os, shutil, sqlite3, subprocess, sys, tempfile, hashlib, signal
 from pathlib import Path
 from contextlib import closing
+from safety import credentials, scratch
 
 base=Path(__file__).resolve().parents[1]
 roles='PTNVK'
@@ -50,6 +51,10 @@ def restore(snap,dest,expected):
     require(inventory(dest)==expected)
 
 def exercise(dest,auth,info,online=None):
+    if online:
+        require(auth == credentials()[1])
+    else:
+        require(auth is None)
     bin=base/'.venv/bin'
     cmd=[bin/'bwrap','--unshare-net','--unshare-pid','--die-with-parent','--new-session',
          '--cap-drop','ALL','--ro-bind','/usr','/usr','--symlink','usr/lib','/lib',
@@ -136,9 +141,8 @@ def handoff(root):
 
 def main(source):
     os.umask(0o077)
-    auth=source/'home/auth.json'
-    require(source!=base and auth.resolve()==auth and auth.is_file())
-    with tempfile.TemporaryDirectory(dir=base) as tmp:
+    require(source!=base)
+    with scratch() as tmp:
         d=Path(tmp)
         snap=d/'backup'
         info=save(source,snap)
@@ -147,13 +151,13 @@ def main(source):
             dest=d/name
             restore(snap,dest,expected)
             restore(snap,dest,expected)
-            current=exercise(dest,auth,info)
+            current=exercise(dest,None,info)
             compare(snap,info,current)
             state=handoff(d/('mode-'+name))
             if name=='a': first,initial=current,state
             require(state==initial)
             require(first==current)
-            print(name,'account recognized offline; resumed',len(current),'turns',sum(map(len,current.values())),flush=True)
+            print(name,'no login; resumed',len(current),'turns',sum(map(len,current.values())),flush=True)
         require(inventory(snap)==expected)
         print('PASS identical turn IDs and assistant messages; temporary copies removed on exit')
 
