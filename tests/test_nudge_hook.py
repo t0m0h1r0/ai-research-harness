@@ -111,7 +111,7 @@ class SendTests(Base):
             self.assertIsNone(self.go(run=run))
 
     def test_quota(self):
-        five = {"five_hour": {"utilization": 0.9, "resetsAt": T0 + 3600}}
+        five = {"five_hour": {"utilization": 0.98, "resetsAt": T0 + 3600}}
         for i, usage in enumerate(("", "x", event(used=95), event(used=75), event(resets=T0 - 1), event(**five))):
             if os.path.exists(os.path.join(self.place, N.CACHE)):
                 os.remove(os.path.join(self.place, N.CACHE))
