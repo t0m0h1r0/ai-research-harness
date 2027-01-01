@@ -84,6 +84,10 @@ class Writer:
             return callback()
 
 
+def original_objects():
+    return dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull)
+
+
 class Operations:
     """Adapters for trusted callers. Keep the same Writer throughout one job."""
     def __init__(self, writer, actor, ledger, run=subprocess.run, *, local=None, base=None):
@@ -96,7 +100,10 @@ class Operations:
         path = Path(self.local)
         if not path.is_absolute() or path.is_symlink() or not path.is_file():
             raise Denied("invalid leak policy")
-        values = tomllib.loads(path.read_text()).get("forbidden")
+        try:
+            values = tomllib.loads(path.read_text()).get("forbidden")
+        except (ValueError,OSError) as exc:
+            raise Denied("invalid policy") from exc
         if not isinstance(values,list) or not any(isinstance(v,str) and len(v)>=3 for v in values):
             raise Denied("empty local leak policy")
         tool = Path(__file__).resolve().parents[2]/"arh/leakcheck.py"
@@ -104,30 +111,30 @@ class Operations:
         if cwd:
             cmd.extend(["--repo",str(cwd)])
         try:
-            proc = subprocess.run([*cmd,mode,*args],input=data,text=True,capture_output=True,
+            proc = subprocess.run([*cmd,mode,*args],env=original_objects(),input=data,text=True,capture_output=True,
                                   check=True,timeout=120)
             result = json.loads(proc.stdout)
             if result["mode"]!=mode or result["findings"]!=[]:
                 raise Denied("unverified output")
-        except (subprocess.SubprocessError,KeyError,ValueError,OSError) as e:
+        except (subprocess.SubprocessError,TypeError,KeyError,ValueError,OSError) as e:
             raise Denied("leak check failed") from e
 
     def push(self, cwd, branch):
         if branch in ("main","refs/heads/main"):
             raise Denied("main is protected")
-        self.run(["git","check-ref-format","--branch",branch],cwd=cwd,check=True,capture_output=True)
+        self.run(["git","check-ref-format","--branch",branch],env=original_objects(),cwd=cwd,check=True,capture_output=True)
         def publish():
             if not re.fullmatch("[0-9a-f]{40}",self.base or ""):
                 raise Denied("trusted published ancestor required")
             sha = subprocess.check_output(["git","rev-parse","--verify","HEAD^{commit}"],
-                                          text=True,cwd=cwd,timeout=20).strip()
+                                          env=original_objects(),text=True,cwd=cwd,timeout=20).strip()
             subprocess.run(["git","merge-base","--is-ancestor",self.base,sha],
-                           cwd=cwd,check=True,timeout=20)
+                           env=original_objects(),cwd=cwd,check=True,timeout=20)
             self.scan("text",branch)
             self.scan("push","",cwd,"--range",self.base+".."+sha)
             self.writer.check()
-            return self.run(["git","push","origin",sha+":refs/heads/"+branch],
-                            cwd=cwd,check=True,timeout=120)
+            return self.run(["git","push","--no-follow-tags","origin",sha+":refs/heads/"+branch],
+                            env=original_objects(),cwd=cwd,check=True,timeout=120)
         return self.writer.apply("push",publish)
 
     def post(self, repo, issue, body):

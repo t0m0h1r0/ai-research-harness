@@ -30,6 +30,9 @@ class Outgoing(unittest.TestCase):
             if cmd[0]=="gh":
                 posted.append(kw["input"])
                 return
+            if cmd[1]=="push":
+                self.assertEqual(cmd[-1],tip+":refs/heads/"+branch)
+                self.assertEqual(kw["env"]["GIT_NO_REPLACE_OBJECTS"],"1")
             return subprocess.run(cmd,**kw)
         with patch.dict(os.environ,dict(GIT_CONFIG_NOSYSTEM="1",GIT_CONFIG_GLOBAL=os.devnull,
                                         GIT_ALLOW_PROTOCOL="file")):
@@ -51,14 +54,29 @@ class Outgoing(unittest.TestCase):
                 ops=Operations(Writer(place,engine,f.run_),"K",None,run,local=policy,base=base)
                 branch="fixture/"+str(i)
                 git("commit","-qm","ok","--allow-empty",cwd=repo)
-                ops.push(repo,branch)
                 tip=git("rev-parse","HEAD",cwd=repo)
+                git("config","push.followTags","true",cwd=repo)
+                git("tag","-a","tag"+str(i),"-m","fixture-hold",cwd=repo)
+                with self.assertRaises(Denied):
+                    ops.push(repo,"fixture-hold")
+                ops.base=git("commit-tree","HEAD^{tree}","-m","other",cwd=repo)
+                with self.assertRaises(subprocess.CalledProcessError):
+                    ops.push(repo,branch)
+                ops.base=base
+                with patch.object(ops.writer,"check",wraps=ops.writer.check) as check:
+                    ops.push(repo,branch)
+                    self.assertGreaterEqual(check.call_count,2)
+                self.assertFalse(git("tag",cwd=remote))
                 ops.post("fixture/project",1,"ok")
                 with self.assertRaises(Denied):
                     ops.post("fixture/project",1,"fixture-hold")
                 git("commit","-qm","fixture-hold","--allow-empty",cwd=repo)
                 with self.assertRaises(Denied):
                     ops.push(repo,branch)
+                git("replace","HEAD",tip,cwd=repo)
+                with self.assertRaises(Denied):
+                    ops.push(repo,branch)
+                git("replace","-d","HEAD",cwd=repo)
                 self.assertEqual(git("rev-parse","refs/heads/"+branch,cwd=remote),tip)
                 git("switch","-q","-c","next"+str(i),tip,cwd=repo)
                 self.assertEqual(f.main("release","--snapshot","20261207T120000Z")[0],0)
