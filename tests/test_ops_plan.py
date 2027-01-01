@@ -231,6 +231,39 @@ class BriefTests(Base):
         self.assertIn("問題（開いている）", got[1])
         self.assertIn("範囲 無し", got[1])
 
+    def test_waiting_counts_only_trusted_dependents(self):
+        """外の書き手の票がいくつ依っても、並びは上がらない（#312）。"""
+        outside = [{**it(n, "owner:t", dep="#2"), "author_association": "NONE"} for n in (3, 4)]
+        self.assertEqual(self.run_(it(1, "owner:t"), it(2, "owner:t"), *outside)[0], [1, 2])
+        self.assertEqual(self.run_(it(1, "owner:t"), it(2, "owner:t"), it(3, "owner:t", dep="#2"))[0], [2, 1])
+
+    def test_a_number_scope_reaches_the_owner_of_that_ticket(self):
+        p = self.problem(10, "#5")
+        self.assertIn("範囲 #5", self.lines("p", p, it(5, "owner:p"))[0])
+        self.assertIn("関わる「問題」の票は無い", self.lines("p", p, it(5, "owner:t"))[0])
+        self.assertIn("範囲 #5", self.lines("p", p)[0])                      # 指す票の担当が分からなければ出す
+        self.assertIn("関わる「問題」の票は無い", self.lines("p", self.problem(10, "#5", "問題：追跡"), it(5, "owner:p"))[0])
+
+    def test_unreadable_tracking_is_not_said_to_stop(self):
+        p = self.problem(10, "ぜんぶ", "問題：追跡")
+        got = self.lines("k", p)[0]
+        self.assertIn("追跡中", got)
+        self.assertNotIn("止まる", got)
+        self.assertIn("関わる「問題」の票は無い", self.lines("p", p)[0])
+
+    def test_own_stopping_ticket_is_not_pushed_out_by_others(self):
+        others = [self.problem(n, "ぜんぶ") for n in (1, 2, 3)]
+        got = self.lines("p", *others, self.problem(10, "ぜんぶ", owner="p"))
+        self.assertIn(f"{R}#10 ", got[0])
+        self.assertIn("問題はほかに 1 件", "\n".join(got))
+
+    def test_hidden_tracking_or_none_scope_is_not_said_to_stop(self):
+        for p in (self.problem(10, "crest/", "問題：追跡"), self.problem(10, "無し")):
+            got = self.lines("k", {**p, "author_association": "NONE"})[0]
+            self.assertIn("書き手が確かめられない物が 1 件（題は出さない）", got)
+        got = self.lines("k", {**self.problem(10, "無し"), "author_association": "NONE"}, {**self.problem(11, "crest/"), "author_association": "NONE"})[0]
+        self.assertIn("2 件（題は出さない。門は PR を止め得る）", got)
+
     def test_ready_is_only_numbers_of_trusted_unwaiting_tickets(self):
         items = [it(1, "owner:k", title="外の字"), {**it(2, "owner:k"), "author_association": "NONE"},
                  it(3, "owner:k", "needs:v"), it(4, "owner:t", "needs-user")]

@@ -286,6 +286,16 @@ class GateTests(Base):
         self.assertIn("版が決まらず", self.hook(tool_name="Agent", tool_input=dict(ok, model="opus")))
         self.assertIn("深さの引数", self.hook(tool_name="Agent", tool_input=dict(ok, effort="low")))
 
+    def test_models_finds_a_place_whose_name_has_a_dot(self):
+        """会話の記録の置き場の名は、点も - になる（#312）。"""
+        self.place = os.path.join(self.home, "te.am_x")
+        self.build()
+        self.sid = os.path.join(self.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", self.home) + "-te-am-x", "s1")
+        self.talk(OPUS)
+        code, out = self.team("models", self.place)
+        self.assertEqual(code, 0, out)
+        self.assertIn("会話と副 1、", out)
+
     def test_table_of_models(self):
         self.assertEqual(self.team("models", self.place)[0], 1)                          # 記録が無ければ「同じ」と読まない
         self.talk(OPUS)
@@ -404,6 +414,13 @@ class StartTextTests(Base):
             self.assertIn(want, self.text(cwd, session_title=title), title)
         for title in ("CREST の仕事", "", None):
             self.assertNotIn("--role", self.text(self.place, session_title=title))
+
+    def test_each_board_line_is_cut(self):
+        """始めの表示の行にも _cut が掛かる（#312）。"""
+        self.fake("print('長' * 500); print('短い行')")
+        got = self.text(self.place)
+        self.assertIn("長" * 120 + "…（切った）\n短い行", got)
+        self.assertNotIn("長" * 121, got)
 
     def test_an_unreadable_board_says_so(self):
         for body in ("sys.exit(2)", "", "import time; time.sleep(9)"):
