@@ -152,8 +152,12 @@ def wanted(role: str) -> tuple[str, str, str]:
 
 def command(a, role: str, session: str) -> list[str]:
     title, model, effort = wanted(role)
-    prompt = (f"あなたは{title}の主です。CLAUDE.md の「始めに読む」に従い、今の決め・自分の列・引き継ぎ・進行中の仕事を確かめてから、"
-              "次の 1 手を答えてください。既に起こした仕事を重ねて起こさないでください。")
+    try:
+        with open(os.path.join(os.path.dirname(PROJECT), "engines.toml"), "rb") as f:
+            template = tomllib.load(f)["prompts"]["start"]
+        prompt = template.format(title=title, instructions="CLAUDE.md")
+    except (OSError, KeyError, ValueError, TypeError, AttributeError) as e:
+        raise Refuse("共通の起動指示が読めない") from e
     inner = [a.claude, "--session-id", session, "--name", title, "--model", model, "--effort", effort,
              "--remote-control", title, prompt]
     return [a.tmux, "new-session", "-d", "-s", f"crest-main-{role}", "-c", a.place, shlex.join(inner)]

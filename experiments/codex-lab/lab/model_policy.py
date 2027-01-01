@@ -1,12 +1,11 @@
 """Explicit resource policy. No claim of benchmark equivalence."""
 import time
 
-ASTRA='gpt-6.3-astra'
-SOL='gpt-6.2-sol'
-PRIMARY={'P':(ASTRA,'medium'),'T':(ASTRA,'medium'),
-         'N':(SOL,'medium'),'V':(SOL,'high'),'K':(SOL,'medium')}
-# Reserved mapping only. This does not enable subagents.
-AUXILIARY={'opus':(ASTRA,'medium'),'sonnet':(SOL,'medium'),'fable':(ASTRA,'xhigh')}
+from shared import TEAM, ROWS
+
+PRIMARY = {r:tuple(row["codex"]) for r,row in ROWS.items()}
+AUXILIARY = {a["alias"]:tuple(a["codex"]) for a in TEAM["agents"].values()}
+ASTRA, SOL = PRIMARY["P"][0], PRIMARY["N"][0]
 
 def policy(role):
     model,effort=PRIMARY[role]
