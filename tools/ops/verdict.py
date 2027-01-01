@@ -124,6 +124,15 @@ def outside(body: str) -> bool:
     return bool(name) and (body or "").lstrip().lower().startswith("【" + name)
 
 
+OUTSIDE = "codex"       # [external_writer] の欄が無い時も、この頭の枝は拒む（守りが欄と一緒に黙って外れない）
+
+
+def named_in_head(body: str, name: str) -> bool:
+    """1 行目の頭の【】の中に、その名が在るか。名を書かない判定が誰の物かは、機械では分からない。"""
+    m = re.match(r"【([^】\n]*)】", (body or "").lstrip())
+    return bool(m) and name in m.group(1).lower()
+
+
 def results_ok(body: str, pr: dict, files: list[str] | None, reader, outer: bool = False) -> tuple[bool, str]:
     """重さつきの判定の根拠の照らし（ユーザーの決め、#294 8093127252 の 3）。reader は (text, status)：text(ファイル, commit) は文、
     status(もと, 先) は GitHub の比べの語（identical・behind・ahead・diverged）。読めない時は通さない。落とす物：
@@ -157,6 +166,8 @@ def results_ok(body: str, pr: dict, files: list[str] | None, reader, outer: bool
             sub, branch = (got[k].group(1).strip().strip("`").strip() for k in ("副", "枝"))
             if not re.fullmatch(rf"{judge_}/[\w./-]+", branch) or ".." in branch or not sub.lower().startswith(judge_ + "-"):
                 return False, f"「{name}」が、判定の役の副・枝の物でない（{sub}・{branch}）"
+            if writer == DESK.team.external and writer and writer in f"{sub} {branch}".lower():
+                return False, f"「{name}」の副か枝が外の書き手の名を持つ（{sub}・{branch}）。書き手の確かめは数えない"
             if target.startswith(sha):
                 return False, f"「{name}」の commit が、判定の対象と同じ"
             if reader[1](branch, sha) not in ("identical", "behind"):
@@ -341,6 +352,13 @@ def judge(pr: dict, comments: list[dict], *, files: list[str] | None = None, min
           need_base_main: bool = True, env: dict | None = None, reader=None) -> tuple[bool, list[str]]:
     """reader は (text, status)：重さつきの判定の、結果のファイルを照らす（results_ok）。無ければ、行の要る重さは通さない。"""
     lines, ok = [], True
+    ref, external = str((pr.get("head") or {}).get("ref") or ""), DESK.team.external
+    writer = ref.split("/")[0].lower() if "/" in ref else ""
+    if not external and writer == OUTSIDE:
+        ok = False
+        lines.append(f"project.toml に [external_writer] の欄が無いので、{OUTSIDE}/ の枝は通さない")
+    if external and writer == external:              # 外の書き手の PR では、その名を頭に持つ判定の OK を根拠に数えない
+        comments = [c for c in comments if not (named_in_head(c.get("body"), external) and word(c.get("body") or "") == "ok")]
     if pr.get("state") != "open":
         ok = False
         lines.append(f"PR が開いていない（{pr.get('state')}）")

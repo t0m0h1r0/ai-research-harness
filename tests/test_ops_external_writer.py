@@ -3,6 +3,7 @@ import importlib.util
 import os
 import tomllib
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 OPS = os.path.join(HERE, "..", "tools", "ops")
@@ -42,11 +43,30 @@ class ExternalWriterTests(unittest.TestCase):
         self.assertFalse(judge("codex/lab", [])[0])
 
     def test_codex_named_verdict_does_not_count(self):
+        # 設計だけを変える PR（枠は V/C の 1 つ）で見る：守りを外すと通ってしまう形
+        one = lambda comment: V.judge(pr("codex/lab"), [comment], files=["design/x.py"], reader=READER)[0]      # noqa: E731
+        self.assertTrue(one(c("V 検証")))
         for head in ("Codex 検証", "codex V", "CODEX"):
             with self.subTest(head=head):
-                self.assertFalse(judge("codex/lab", [c(head)])[0])
+                self.assertFalse(one(c(head)))
                 old = {"body": f"【{head}】head `{HEAD[:7]}`：判定：OK", "created_at": "t1", "author_association": "OWNER"}
-                self.assertFalse(judge("codex/lab", [old])[0])
+                self.assertFalse(one(old))
+        for head in ("V Codex", "V 検証（Codex）"):
+            with self.subTest(head=head):
+                self.assertFalse(judge("codex/lab", [c(head)])[0])
+
+    def test_result_file_naming_the_writer_does_not_count(self):
+        for text in (FILE.replace("v-1", "v-codex-1"), FILE.replace("v/1-check", "v/codex-check")):
+            with self.subTest(text=text):
+                reader = (lambda path, sha, text=text: text, READER[1])
+                self.assertFalse(V.judge(pr("codex/lab"), [c("V 検証")], files=["design/x.py"], reader=reader)[0])
+
+    def test_without_the_field_the_outside_branch_stops(self):
+        with mock.patch.object(V.DESK.team, "external", ""):
+            ok, lines = judge("codex/lab", [c("V 検証")])
+            old = {"body": f"【C 監修】head `{HEAD[:7]}`：判定：OK", "created_at": "t1", "author_association": "OWNER"}
+            self.assertFalse(V.judge(pr("codex/lab"), [old], files=["design/x.py"], reader=READER)[0])
+        self.assertFalse(ok, lines)
 
     def test_unknown_branch_head_stops(self):
         for branch in ("claude/lab", "codex2/lab", "codex-x/lab", "codex", "x/codex/lab", ""):
