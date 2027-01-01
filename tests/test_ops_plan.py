@@ -411,5 +411,48 @@ class MismatchTests(Base):
             self.assertIn(f"不明（コメントか head が読めない）：{R}#1・{R}#2", out.getvalue())
 
 
+class AkiTests(Base):
+    def lines(self, *items, role=""):
+        self.state["items"][R] = list(items)
+        return "\n".join(PL.aki(self.state, PL.plan(self.state, self.team, self.cfg), self.team, role))
+
+    def test_empty_roles_and_tickets_without_owner(self):
+        outside = dict(it(6, title="外の字"), author_association="NONE")
+        got = self.lines(it(1, "owner:t", "status:doing"), it(2, "owner:n"), it(3, "owner:n", dep="#2"), it(4, title="担当なし"),
+                         it(5, "owner:t", "owner:n", "status:doing"), outside, it(7, "status:backlog"))
+        self.assertNotIn("- T 理論：", got)
+        self.assertIn(f"- N 計算：始める 1 件（{R}#2）／始めない 1 件", got)
+        self.assertIn("- K 整備：始める 0 件／始めない 0 件", got)
+        self.assertIn(f"どの役にも数えていない）：{R}#5", got)
+        self.assertIn(f"- {R}#4 担当なし", got)
+        self.assertNotIn("外の字", got)
+        self.assertNotIn(f"{R}#6", got)
+        self.assertIn("書き手が確かめられない票 1 件は、ここに出さない", got)
+        self.assertIn("始めない物：2 件", got)                            # 5（進行中）と 7（backlog）
+        self.assertNotIn("- K 整備", self.lines(it(2, "owner:n"), role="n"))
+
+    def test_hidden_only_is_not_called_none(self):
+        got = self.lines(dict(it(6), author_association="NONE")).split("## 担当が無いか")[1]
+        self.assertNotIn("- 無い", got)
+
+    def test_main_reads_no_comments_and_unreadable_is_not_empty(self):
+        asked = []
+
+        def fake(path):
+            asked.append(path)
+            return [it(1, "owner:t", "status:review")] if f"/{R}/" in path else []
+
+        with mock.patch.object(PL.problems, "gh", fake), mock.patch.object(PL.subprocess, "run", side_effect=AssertionError("本物を呼んだ")), \
+                mock.patch.object(PL, "helpers", return_value=[]), mock.patch.object(PL, "machine", return_value=None):
+            out = io.StringIO()
+            self.assertEqual(PL.main(["--aki", "--profile", FIVE], out=out), 0)
+            self.assertIn("## 空いた役", out.getvalue())
+            self.assertFalse([p for p in asked if "/comments" in p])
+        with mock.patch.object(PL.problems, "gh", side_effect=PL.problems.Unreadable("x")), mock.patch.object(PL, "helpers", return_value=[]):
+            out = io.StringIO()
+            self.assertEqual(PL.main(["--aki", "--profile", FIVE], out=out), 2)
+            self.assertNotIn("空いた役", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

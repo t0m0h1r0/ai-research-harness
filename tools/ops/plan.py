@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """始められる票を、依存と資源を見て順に並べる（#305、親 #303 の 3 節）。**読むだけ**：書かない・起こさない・AI を使わない。
 
-    python3 -I tools/ops/plan.py [--ledger '<台帳の show の命令>'] [--usage <usage_now.py の出力>] [--fable <残り%>@<日付>] [--role v] [--json]
+    python3 -I tools/ops/plan.py [--ledger '<台帳の show の命令>'] [--usage <usage_now.py の出力>] [--fable <残り%>@<日付>] [--role v] [--json] [--aki]
     python3 -I tools/ops/plan.py --state <記録.json>              # 前の時点の記録で流し直す
 
 入力：開いている票（両方のリポジトリ。欄は task.md の字）、project.toml の `[subagents]`・`[plan]`、動いている副（会話の記録の名と印）、
@@ -395,7 +395,7 @@ def collect(a: argparse.Namespace) -> dict:
     if a.fable:
         left, _, at = a.fable.partition("@")
         s["usage"]["fable"] = dict(left=float(left), at=at or "日付なし")
-    if not (a.brief or a.ready):                    # コメントは通常の表示と --json だけで読む（hook の時間の上限）
+    if not (a.brief or a.ready or a.aki):           # コメントは通常の表示と --json だけで読む（hook の時間の上限）
         s["judged"] = judged_input(s, _roles.load(a.profile, env=False))
     return s
 
@@ -486,6 +486,46 @@ def ready(state: dict, res: dict) -> list[dict]:
             if t["owner"] and t["id"] in trusted and not any(n == "needs-user" or n.startswith("needs:") for n in t["labels"])]
 
 
+def aki(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
+    """空いた役と、担当の無い始める票（#315。P 統括が読む）。空き＝status:doing の開いた票・PR が 1 つも無い役。
+    題は、書き手が OWNER・MEMBER・COLLABORATOR の票の分だけ出す。"""
+    trusted, doing, lost_doing = set(), set(), []
+    for repo, items in state["items"].items():
+        for x in items:
+            t = ticket(repo, x, team)
+            if t["trusted"]:
+                trusted.add(t["id"])
+            if "status:doing" in t["labels"]:
+                if t["owner"] and t["owner"] in team.current:
+                    doing.add(t["owner"])
+                else:
+                    lost_doing.append(t["id"])
+    lost = lambda xs: [t for t, _ in xs if not t["owner"] or t["owner"] not in team.current]      # noqa: E731
+    out = ["空き＝status:doing の札が在る開いた票・PR が 1 つも無い役。会話が実際に動いているかは見ていない。",
+           "始める＝plan.py の並べ方で今始める票（依存・資源・利用枠を見た後）。",
+           "## 空いた役"]
+    empty = [r for r in role or team.current if r not in doing]
+    for r in empty:
+        start = [t["id"] for t, _ in res["start"] if t["owner"] == r]
+        held = sum(1 for t, _ in res["held"] if t["owner"] == r)
+        ids = f"（{'・'.join(start)}）" if start else ""
+        out.append(f"- {team.title(r)}：始める {len(start)} 件{ids}／始めない {held} 件")
+    if not empty:
+        out.append("- 無い")
+    if lost_doing:
+        out.append(f"- 担当を 1 つに決められない status:doing の物（どの役にも数えていない）：{'・'.join(lost_doing)}")
+    out.append("## 担当が無いか、2 つ以上在る始める票")
+    start = lost(res["start"])
+    out += [f"- {t['id']} {plain(t['title'])}" for t in start if t["id"] in trusted]
+    hidden = sum(1 for t in start if t["id"] not in trusted)
+    if hidden:
+        out.append(f"- 書き手が確かめられない票 {hidden} 件は、ここに出さない")
+    if not start:
+        out.append("- 無い")
+    out.append(f"- 担当が無いか、2 つ以上在る票で、始めない物：{len(lost(res['held']))} 件（訳は plan.py）")
+    return out
+
+
 def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     ap = argparse.ArgumentParser(prog="plan.py")
     ap.add_argument("--ledger", help="計算の台帳の show を出す命令（読むだけの物）")
@@ -497,6 +537,7 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--ready", action="store_true", help="今すぐ始められる票の役と番号だけ（JSON）")
     ap.add_argument("--brief", action="store_true", help="会話の始めの短い行だけ（問題 3・始める票 3）")
+    ap.add_argument("--aki", action="store_true", help="空いた役と、担当の無い始める票だけ")
     a = ap.parse_args(argv)
     try:
         team = _roles.load(a.profile, env=False)
@@ -515,13 +556,16 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
         if a.brief:
             print("\n".join(brief(state, res, team, a.role.lower())), file=out)
             return 0
-        if not a.ready:
+        if not (a.ready or a.aki):
             res["mismatch"] = mismatch(state, team)
     except (OSError, ValueError, KeyError, problems.Unreadable) as e:
         print(f"=== PLAN STOP：読めない（{type(e).__name__}：{e}）。始める票が無い、とは読まない ===", file=out)
         return 2
     if a.ready:
         print(json.dumps(ready(state, res)), file=out)
+        return 0
+    if a.aki:
+        print("\n".join(aki(state, res, team, a.role.lower())), file=out)
         return 0
     if a.json:
         print(json.dumps(res, ensure_ascii=False, indent=1), file=out)
