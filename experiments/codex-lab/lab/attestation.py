@@ -3,6 +3,7 @@ from datetime import datetime, timezone
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -18,15 +19,20 @@ def canonical(obj):
 
 
 def audience(pubs):
-    return dict(count=len(pubs), digest=hashlib.sha256(canonical(sorted(pubs))).hexdigest())
+    hashes=sorted(hashlib.sha256(pub.encode("ascii")).hexdigest() for pub in pubs)
+    return dict(count=len(hashes), hashes=hashes)
 
 
 def metadata(root, scope, stamp, recipients):
-    if (not isinstance(recipients, dict) or set(recipients)!={"count","digest"} or
-            type(recipients["count"]) is not int or recipients["count"] not in (1,2) or
-            not isinstance(recipients["digest"],str) or len(recipients["digest"])!=64):
+    if not isinstance(recipients,dict) or set(recipients)!={"count","hashes"}:
         raise ValueError("invalid recipients")
-    return dict(version=2, scope=scope, created=stamp, recipients=recipients,
+    hashes=recipients["hashes"]
+    if (not isinstance(hashes,list) or len(hashes) not in (1,2) or
+            type(recipients["count"]) is not int or recipients["count"]!=len(hashes) or
+            not all(isinstance(x,str) and re.fullmatch("[a-f0-9]{64}",x) for x in hashes) or
+            hashes!=sorted(set(hashes))):
+        raise ValueError("invalid recipient hashes")
+    return dict(version=3, scope=scope, created=stamp, recipients=recipients,
                 sha256=hashlib.sha256((root/"snapshot.age").read_bytes()).hexdigest())
 
 

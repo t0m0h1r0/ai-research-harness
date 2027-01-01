@@ -143,7 +143,7 @@ def main(mode,repo,tools,source=None,*,accept_stale=None):
         require(len(set(pubs))==len(pubs) and all(re.fullmatch('age1[a-z0-9]{58}',p) for p in pubs))
         if exists:
             previous=json.loads(high.read_bytes())["recipients"]
-            require(len(pubs)>previous["count"] or attest.audience(pubs)==previous)
+            require(set(previous["hashes"]).issubset(attest.audience(pubs)["hashes"]))
         data=archive(Path(source).resolve(),tmp/'snap')
         fingerprint=hashlib.sha256(attest.canonical(pubs)+data).hexdigest()
         prev=tools/'last'

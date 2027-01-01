@@ -160,6 +160,7 @@ class Safety(unittest.TestCase):
             a.health(r)
         def check_pending():
             self.assertFalse(json.loads((r/'backup-status').read_bytes())['ok'])
+        a.monitor(r,lambda:None)
         a.monitor(r,check_pending)
         a.health(r)
 
@@ -208,7 +209,6 @@ class Safety(unittest.TestCase):
         r=self.root
         (r/'recipient').write_text('age1'+'a'*58)
         second=r/'recovery-recipient'
-        second.write_text('age1'+'b'*58)
         bare=r/'remote.git'
         original=daily.do
         def local(*args,**kw):
@@ -233,8 +233,38 @@ class Safety(unittest.TestCase):
                 patch.object(daily,'recover') as recover:
             git('init','--bare','-q',bare)
             backup()
+            high=r/'latest-verified'
+            first=git('-C',bare,'show',daily.branch+':manifest.json')
+            self.assertEqual(high.read_bytes(),first)
             good=head()
-            backup()
+            high.unlink()
+            restore()
+            recover.assert_called_once()
+            recover.reset_mock()
+            self.assertEqual(high.read_bytes(),first)
+            # Hold time constant even across midnight. Advance for each changed manifest.
+            start=json.loads(first)['created']
+            with patch.object(daily.time,'time',return_value=start):
+                backup()
+            self.assertEqual(head(),good)
+            with patch.object(daily.time,'time',return_value=start+1):
+                (r/'recipient').write_text('age1'+'c'*58)
+                second.write_text('age1'+'d'*58)
+                with self.assertRaises(RuntimeError):
+                    backup()
+                self.assertEqual(head(),good)
+                self.assertEqual(high.read_bytes(),first)
+                (r/'recipient').write_text('age1'+'a'*58)
+                second.write_text('age1'+'b'*58)
+                backup()
+                self.assertNotEqual(head(),good)
+                good=head()
+                backup()
+            with patch.object(daily.time,'time',return_value=start+2):
+                second.write_text('age1'+'c'*58)
+                with self.assertRaises(RuntimeError):
+                    backup()
+                second.write_text('age1'+'b'*58)
             self.assertEqual(head(),good)
             restore()
             recover.assert_called_once()
@@ -246,6 +276,8 @@ class Safety(unittest.TestCase):
             meta=json.loads(manifest)
             digest=daily.hashlib.sha256(manifest).hexdigest()
             self.assertEqual(meta['recipients']['count'],2)
+            self.assertEqual(meta['recipients']['hashes'],sorted(
+                daily.hashlib.sha256(('age1'+ch*58).encode()).hexdigest() for ch in 'ab'))
             second.unlink()
             with self.assertRaises(RuntimeError):
                 backup()
