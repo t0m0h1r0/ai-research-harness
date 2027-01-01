@@ -25,7 +25,8 @@ class Team:
     def __init__(self, data: dict, place: str = ""):
         self.place, self.verdicts = place, data.get("verdicts") or {}
         self.models = (data.get("subagents") or {}).get("models") or {}                    # 系（opus など）→ 固定の版
-        self.caps = {k: v for k, v in (data.get("subagents") or {}).items() if isinstance(v, int)}      # 系 → 同時の副の数（全役の合計）
+        self.caps = {k: v for k, v in (data.get("subagents") or {}).items() if isinstance(v, int) and k != "total"}  # 系 → 同時の副の数（全役の合計）
+        self.total = (data.get("subagents") or {}).get("total")                           # 系をまたぐ同時の上限（無ければ None）
         self.efforts = (data.get("subagents") or {}).get("efforts") or {}                  # 系 → 副の深さ（書いた系だけ。無ければ決めない）
         now, old = data.get("roles") or {}, data.get("former") or {}
         past = old.get("roles") or {}

@@ -249,6 +249,7 @@ SCHEMA = {
                      else "opus・sonnet・fable の深さ（省いた系は決めない）"),
         "models": F(dict, True, lambda v: next((e for k, x in v.items() for e in [
             "opus・sonnet・fable のどれか" if k not in ("opus", "sonnet", "fable") else "文字でない" if not isinstance(x, str) else _model(x)] if e), None)),
+        "total": F(int, False, _count),                # 系をまたぐ同時の上限（無ければ系ごとの数だけ）。役ごとの数の和の検査には入れない
     }),
     "verification": (False, "sections", VERIFICATION),
 }

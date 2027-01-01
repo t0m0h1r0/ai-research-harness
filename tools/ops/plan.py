@@ -144,6 +144,8 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
     for x in state.get("helpers") or []:
         run[x["model"]] = run.get(x["model"], 0) + 1
     free = {k: use["cap"].get(k, 0) - run.get(k, 0) for k in FAMILIES}
+    both = f"副の合計の空き（全役で {team.total} 体まで）"
+    left = team.total - sum(run.values()) if team.total is not None else float("inf")      # 系をまたぐ空き
     led = state.get("ledger")
     core = led["line"] - led["used"] - sum(max(0.0, r[0] - r[1]) for r in led["reserved"].values()) if led else None
     gb = led["limit_GB"] - max(led["GB"], sum(r[2] for r in led["reserved"].values())) if led and led.get("limit_GB") else None
@@ -198,6 +200,8 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
             notes.append("モデルが書いていない（Opus と数えた）")
         if free[fam] <= 0:
             lack.append(f"{fam.capitalize()} の副の空き")
+        if left <= 0:
+            lack.append(both)
         big = bool(t["core"]) and t["core"] >= cfg["heavy_core"]
         if t["core"] and led and led.get("paused"):
             lack.append(f"計算の台帳が止まっている（{led['paused']} から）")
@@ -207,7 +211,7 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
             lack.append("今日のコア時間")
         if t["gb"] and gb is not None and t["gb"] > gb:
             lack.append("メモリの枠")
-        uses = {f"{fam.capitalize()} の副の空き"} | ({"今日のコア時間"} if t["core"] else set()) | ({f"重い計算の本数（{cfg['heavy_runs']} 本まで）"} if big else set()) | ({"メモリの枠"} if t["gb"] else set())
+        uses = {f"{fam.capitalize()} の副の空き"} | ({both} if team.total is not None else set()) |({"今日のコア時間"} if t["core"] else set()) | ({f"重い計算の本数（{cfg['heavy_runs']} 本まで）"} if big else set()) | ({"メモリの枠"} if t["gb"] else set())
         if lack:
             held.append((t, "資源が足りない：" + "・".join(lack)))
             short |= set(lack)
@@ -215,10 +219,12 @@ def plan(state: dict, team: _roles.Team, cfg: dict) -> dict:
             held.append((t, "上の票が待っている資源を使う：" + "・".join(sorted(uses & short))))
         else:
             free[fam] -= 1
+            left -= 1
             heavy += big
             core = core - t["core"] * ratio if core is not None and t["core"] else core
             gb = gb - t["gb"] if gb is not None and t["gb"] else gb
             start.append((t, notes))
+    free = {k: min(v, left) for k, v in free.items()}                                    # 空きの知らせも合計で切る
     note = idle(state, use, free, core, gb, start)
     if led:
         note.append(f"重い計算（見積もり {cfg['heavy_core']:g} コア時間以上）：{heavy} 本（上限 {cfg['heavy_runs']} 本。始める票の分を含む）")

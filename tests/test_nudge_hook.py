@@ -117,6 +117,13 @@ class SendTests(Base):
                 os.remove(os.path.join(self.place, N.CACHE))
             self.assertIsNone(self.go(run=fake(usage=usage)), i)
 
+    def test_five_hour_line(self):
+        for used, said in ((0.96, True), (0.97, False)):
+            if os.path.exists(os.path.join(self.place, N.CACHE)):
+                os.remove(os.path.join(self.place, N.CACHE))
+            five = {"five_hour": {"utilization": used, "resetsAt": T0 + 3600}}
+            self.assertIs(self.go(run=fake(usage=event(**five))) is not None, said, used)
+
     def test_prompt_is_not_eaten_by_tools(self):
         self.assertEqual(N.PROBE[:3], ["claude", "-p", "ok とだけ答える"])
         self.assertEqual(N.PROBE[-2:], ["--tools", ""])
