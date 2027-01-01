@@ -12,8 +12,8 @@
 役の題・モデル・深さは、この道具と同じ写しの profiles/basilisk-cupy/project.toml から読む。
 
 決まり：分からなければ起こさない。全部の役を一度に起こす形は無い。会話を止める命令は持たない。
-承認は、decisions.md の表の 3 欄がそのまま「| 日付 | 役の起動：<役> | 番号 |」の行（囲み・注の中は読まない）。
-戻す承認は「役を戻す：<役>（止め <合図>）」。合図は hold が作るので、止める前に出た番号では戻せない。
+承認は、decisions.md の表の 3 欄がそのまま「| 日付 | 役の起動：<役> | 番号 |」の行（囲みの中の行と、注が触れた行は読まない）。
+戻す承認は「役を戻す：<役>（止め <合図>）」。合図は hold が打つたびに新しく作る（打ち直すと、前の合図の承認では戻せない）。
 release は、その時の decisions.md に在るその役の起動と戻しの番号を全部「使った」にする（戻した後は、新しい起動の承認が要る）。
 1 つの番号は 1 回だけ（流す前に使った扱いにする）。
 adopt は承認も版も見ない。記録が「分からない」の役は取り込まない。
@@ -82,20 +82,33 @@ def alive(pid: int) -> bool:
     return True
 
 
-def table(decisions: str) -> list[tuple[str, str]]:
-    """decisions.md の、3 欄がそろい、元の欄が番号だけの行の (決め, 番号)。"""
+def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
+    """decisions.md の、3 欄がそろい、元の欄が番号だけの行の (決め, 番号)。
+
+    注が触れた行と、コードの囲みの中の行は読まない。everything は番号を「使った」にする側で、隠れた行も全部拾う。
+    """
     try:
         with open(decisions, encoding="utf-8") as f:
             text = f.read()
     except (OSError, ValueError):
         raise Refuse("decisions.md が読めない") from None
-    text = re.sub(r"<!--.*?(-->|\Z)", "", text, flags=re.S)
-    rows, fenced = [], False
+    if everything:
+        cuts = (r"<!--.*?(-->|$)", r"^.*?-->")            # 行の中の注と、前の行から続く注の尻
+        seen = (s for line in text.splitlines() for s in (line, *(re.sub(c, "", line) for c in cuts)))
+        return [(m[1], m[2]) for m in map(ROW.fullmatch, seen) if m]
+    # 注の在った行には、消さずに印を残す
+    text = re.sub(r"<!--.*?(-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
+    rows, fence = [], ""
     for line in text.splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
+        mark = re.match(r"(\s*)(`{3,}|~{3,})(.*)", line)
+        if fence:                                         # 閉じは、同じ字で開き以上の長さ、後ろに字が無い行
+            if mark and len(mark[1]) <= 3 and mark[2].startswith(fence) and not mark[3].strip("\0 \t"):
+                fence = ""
             continue
-        m = None if fenced else ROW.fullmatch(line)
+        if mark and not (mark[2][0] == "`" and "`" in mark[3]):
+            fence = mark[2]
+            continue
+        m = None if "\0" in line else ROW.fullmatch(line)
         if m:
             rows.append((m[1], m[2]))
     return rows
@@ -195,11 +208,11 @@ def held_word(path: str) -> str:
 
 def hold_role(a, role: str) -> int:
     path = os.path.join(a.state, f"{role}.hold")
-    word = held_word(path)
-    if not re.fullmatch(r"[0-9a-f]{8}", word):           # 打ち直しでは合図を替えない（出た承認が生きる）
-        word = secrets.token_hex(4)
-        with open(path, "w", encoding="utf-8") as f:
-            f.write(word)
+    word = secrets.token_hex(4)                          # 打ち直しのたびに替える（出ていた戻しの承認は通らなくなる）
+    tmp = f"{path}.{os.getpid()}.new"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(word)
+    os.replace(tmp, path)
     print(f"== {role} を、起こさない役にした。戻す承認の字：役を戻す：{role}（止め {word}）")
     return 0
 
@@ -216,10 +229,15 @@ def release_role(a, role: str) -> int:
     if used(a.state, a.approval):
         raise Refuse(f"承認の番号 {a.approval} は使った物")
     start_word = f"役の起動：{role}"
-    for w, number in table(a.decisions):                  # 止める前の起動の番号は、ここで全部使った扱いにする
+    for w, number in table(a.decisions, everything=True):  # 止める前の起動の番号は、ここで全部使った扱いにする
         if (w == start_word or w.startswith(f"役を戻す：{role}")) and not used(a.state, number):
             use_number(a.state, number)
-    os.rename(path, f"{path}.released-{a.approval}")
+    released = f"{path}.released-{a.approval}"
+    os.rename(path, released)
+    if held_word(released) != word:                       # 戻している間に hold が打たれた
+        if not os.path.lexists(path):
+            os.rename(released, path)
+        raise Refuse(f"{role} は、戻している間に止め直された")
     print(f"== {role} を戻した")
     return 0
 

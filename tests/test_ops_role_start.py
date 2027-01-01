@@ -145,10 +145,13 @@ class RoleStartTests(unittest.TestCase):
         good, self.decisions = self.decisions, os.path.join(self.d, "none.md")
         word = self.hold()                                                  # decisions の写しに依らず止まる
         self.decisions = good
-        self.assertEqual(self.hold(), word)                                 # 打ち直しても合図は同じ
+        self.rows((f"役を戻す：K（止め {word}）", "200005"))
+        again = self.hold()                                                 # 打ち直すと合図が替わる
+        self.assertNotEqual(again, word)
         self.assertIn("わざと止めた", self.refused())
-        for old in ("100002", "200001", "200004"):
+        for old in ("100002", "200001", "200004", "200005"):
             self.assertIn("承認の行が無い", self.refused("release", approval=old))
+        word = again
         self.rows((f"役を戻す：K（止め {word}）", "200003"))
         self.assertEqual(self.call("release", approval="200003")[0], 0)
         self.assertIn("使った物", self.refused(approval="100001"))         # 止める前の起動の番号は使えない
@@ -168,6 +171,28 @@ class RoleStartTests(unittest.TestCase):
             f.write("```\n| 2027-01-01 | 役の起動：K | 400001 |\n```\n<!--\n| 2027-01-01 | 役の起動：K | 400002 |\n-->\n")
         for n in ("400001", "400002"):
             self.assertIn("承認の行が無い", self.refused(approval=n))
+
+    def test_rows_touched_by_comments_and_nested_fences(self):
+        self.record("K", dead_pid())
+        row = "| 2027-01-01 | 役の起動：K | %s |"
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("\n".join([row % "400003" + "<!-- 取り消し -->", "| 2027-01-01 | 役の起動：K<!-- 認めない --> | 400004 |",
+                               "<!-- 前の", "行 --> " + row % "400005", "````", "```", row % "400006", "````",
+                               "~~~", "```", row % "400007", "~~~", "```x``` は行内", row % "400008", "<!-- 閉じない",
+                               row % "400009", ""]))
+        for n in ("400003", "400004", "400005", "400006", "400007", "400009"):
+            self.assertIn("承認の行が無い", self.refused(approval=n))
+        self.assertEqual(self.call("plan", approval="400008")[0], 0)        # 行内の字は囲みを開かない
+
+    def test_release_uses_up_hidden_rows_too(self):
+        self.record("K", dead_pid())
+        word = self.hold()
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("| 2027-01-01 | 役の起動：K | 400010 |<!-- 保留 -->\n")
+        self.rows((f"役を戻す：K（止め {word}）", "200003"))
+        self.assertEqual(self.call("release", approval="200003")[0], 0)
+        self.rows(("役の起動：K", "400010"))                               # 注を外した形で出直しても通らない
+        self.assertIn("使った物", self.refused(approval="400010"))
 
     def test_launch_arguments_and_bad_listing(self):
         self.record("K", dead_pid())
