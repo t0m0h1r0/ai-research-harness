@@ -38,18 +38,52 @@ class Compute(unittest.TestCase):
             def run(session=s):
                 compute_gate.admit(session,root,observe,writer,args,fixture)
             fixture.reserve_once.reset_mock()
+            for field in ("thread","role","engine","model","effort"):
+                with self.subTest(field=field),self.assertRaises(session_gate.Refused):
+                    compute_gate.admit(s,root,lambda:dict(observe(),**{field:"wrong"}),writer,args,fixture)
+            for field in ("env","generation","engine"):
+                with patch.object(writer,field,"wrong"),self.assertRaises(session_gate.Refused):
+                    run()
+            with self.assertRaises(session_gate.Refused):
+                run(replace(s,policy="old"))
             for bad in (replace(s,principal="helper"),replace(s,role="P"),replace(s,generation=2)):
                 with self.assertRaises(session_gate.Refused):
                     run(bad)
-            with patch.object(compute_gate.launch_guard,"tool_ok",return_value="drift"):
+            with patch.object(compute_gate.launch_guard,"EXPECT_TOOL_SHA256","0"*64):
                 with self.assertRaises(session_gate.Refused):
                     run()
             with patch.object(fixture,"approval",return_value=()):
                 with self.assertRaises(session_gate.Refused):
                     run()
-            with patch.object(launch_approved,"JOB_STATE_SHA256",fixtures.la.JOB_STATE_SHA256):
-                with patch.dict(source.comment,body="missing"),self.assertRaises(launch_approved.Refused):
+            verified=compute_gate.verified_launcher(ROOT/"tools/ops/launch_approved.py")
+            verified.JOB_STATE_SHA256=fixtures.la.JOB_STATE_SHA256
+            with patch.object(compute_gate,"verified_launcher",return_value=verified):
+                with patch.dict(source.comment,body="missing"),self.assertRaises(verified.Refused):
                     run()
+                writer.check.side_effect=[1,2]
+                with self.assertRaises(session_gate.Refused):
+                    run()
+                writer.check.side_effect=None
                 fixture.reserve_once.assert_not_called()
+                for failed in (False,None):
+                    with patch.object(fixture,"reserve_once",return_value=failed),self.assertRaises(session_gate.Refused):
+                        run()
+                fixture.reserve_once.return_value=True
                 run()
+                self.assertEqual(writer.apply.call_args.args[0],"ledger")
+                self.assertEqual(writer.apply.call_args.kwargs,{"actor":"N"})
                 fixture.reserve_once.assert_called_once_with(source.job,fixtures.C,"123")
+
+    def test_cache_cannot_supply_launcher(self):
+        import py_compile
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"launch_approved.py"
+            path.write_text("def parse(argv): return None, []")
+            py_compile.compile(str(path),invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+            path.write_bytes((ROOT/"tools/ops/launch_approved.py").read_bytes())
+            module=compute_gate.verified_launcher(path)
+            with self.assertRaises(module.Refused):
+                module.parse([])
+            path.write_bytes(b"")
+            with self.assertRaises(session_gate.Refused):
+                compute_gate.verified_launcher(path)
