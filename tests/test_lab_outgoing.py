@@ -24,7 +24,7 @@ class Outgoing(unittest.TestCase):
         repo=root/"repo"
         posted=[]
         def git(*args,cwd=root):
-            return subprocess.check_output(["git","-c","user.name=Lab","-c","user.email=lab-backup@localhost",
+            return subprocess.check_output(["git","-c","user.name=Lab","-c","user.email=codex@users.noreply.github.com",
                                             "-c","core.hooksPath=/dev/null",*args],cwd=cwd,text=True).strip()
         def run(cmd,**kw):
             if cmd[0]=="gh":
