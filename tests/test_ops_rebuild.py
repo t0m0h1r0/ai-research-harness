@@ -373,6 +373,34 @@ class Rebuild(unittest.TestCase):
         self.assertEqual([r[r.index("-s") + 1] for r in self.calls("tmux")], ["crest-main-P"])
         start.assert_not_called()
 
+    def test_p_is_always_asked_with_what_was_seen(self):
+        empty, used = (os.path.join(self.root, "root", n) for n in ("empty", "used-state"))
+        os.makedirs(empty)
+        self.write("root/used-state/lock", "")
+        cases = ((("--role-state", used), "指定の場所を見た：止めた印は無い"),
+                 (("--role-state", empty), "指定の場所が空か、印の置き場と分からない"),
+                 (("--role-state", os.path.join(self.root, "root", "nowhere")), "指定の場所が空か、印の置き場と分からない"),
+                 ((), "--role-state の指定が無い"))
+        for args, want in cases:
+            for answer in ("", "no"):                          # 指定が在っても聞き、yes でなければ起こさない
+                with self.subTest((want, answer)):
+                    person = Person(may=answer)
+                    code, out = self.up(*args, person=person)
+                    self.assertEqual(code, 3, out)
+                    asked = [q for q in person.asked if "P を止めた印" in q]
+                    self.assertEqual(len(asked), 1)
+                    self.assertIn(want, asked[0])
+                    self.assertNotIn("前に P を起こした記録", asked[0])
+                    self.assertEqual(self.calls("tmux"), [])
+        code, out = self.up("--role-state", used, "--until", "p")
+        self.assertEqual(code, 0, out)
+        self.sessions([])
+        person = Person(may="")
+        code, out = self.up("--role-state", used, person=person)
+        self.assertEqual(code, 3, out)
+        self.assertIn("前に P を起こした記録が在る", person.asked[-1])
+        self.assertEqual(len(self.calls("tmux")), 1)
+
     def test_p_not_started_when_held_or_unsure(self):
         state = os.path.join(self.root, "root", "roles")
         self.write("root/roles/P.hold", "0123abcd")

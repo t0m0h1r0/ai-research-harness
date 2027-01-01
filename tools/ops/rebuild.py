@@ -758,26 +758,28 @@ def again(c: Ctx, until: str | None = None) -> str:
     return "tools/ops/rebuild.sh up --engine claude" + (f" --until {until}" if until else "") + extra
 
 
+# role_start.py が記録の置き場に書く物の名の形（used/・lock・<役>.json・<役>.hold と、その途中の名）
+ROLE_FILES = re.compile(r"lock|used|[PTNVK]\.json(\.new)?|[PTNVK]\.hold(\.\d+\.new|\.released-\d+)?")
+
+
 def p_may_start(c: Ctx) -> None:
-    """止めた印（role_start.py の hold と同じ形 <記録の置き場>/P.hold）を見る。確かめられなければ、人に 1 行で聞く。"""
+    """止めた印（<記録の置き場>/P.hold）が在れば止まる。無くても、毎回人に聞く（置き場は正本に決まりが無い）。"""
     state = c.inside(c.a.role_state or os.path.join(c.statedir, "roles"))
     try:
-        held = there(os.path.join(state, "P.hold"))
-        # 記録の置き場は正本に決まりが無い。指定が在って読め、前に起こした記録も無い時だけ「確かめた」
-        sure = bool(c.a.role_state) and os.path.isdir(state) and "p" not in c.journal.get("sessions", {})
+        held, names = there(os.path.join(state, "P.hold")), os.listdir(state)
     except OSError:
-        held, sure = False, False
+        held, names = False, []
     if held:
         raise Stop("P は、わざと止めた役（止めた印が在る）。起こさない", 3)
-    if sure:
-        return
     if not c.a.role_state:
-        why = "止めた印を見る置き場（--role-state）の指定が無い"
-    elif "p" in c.journal.get("sessions", {}):
-        why = "この台本が前に P を起こした記録が在るが、今は一覧に無い"
+        why = "--role-state の指定が無い"
+    elif any(ROLE_FILES.fullmatch(n) for n in names):
+        why = "指定の場所を見た：止めた印は無い"
     else:
-        why = "止めた印を見る置き場が読めない"
-    if c.human.ask(f"確かめられない事：{why}。P を止めた印は無く、P の会話はどこでも動いていませんか（起こすなら yes。ほかは起こさない）") != "yes":
+        why = "指定の場所が空か、印の置き場と分からない"
+    if "p" in c.journal.get("sessions", {}):
+        why += "。この台本が前に P を起こした記録が在る"
+    if c.human.ask(f"見た結果：{why}。P を止めた印は無く、P の会話はどこでも動いていませんか（起こすなら yes。ほかは起こさない）") != "yes":
         raise Stop("P が止まっている事を確かめられないので、起こさない", 3)
 
 
