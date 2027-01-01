@@ -115,7 +115,7 @@ class Operations:
     def push(self, cwd, branch):
         if branch in ("main","refs/heads/main"):
             raise Denied("main is protected")
-        self.run(["git","check-ref-format","--branch",branch],check=True,capture_output=True)
+        self.run(["git","check-ref-format","--branch",branch],cwd=cwd,check=True,capture_output=True)
         def publish():
             if not re.fullmatch("[0-9a-f]{40}",self.base or ""):
                 raise Denied("trusted published ancestor required")
