@@ -725,7 +725,8 @@ def writer_state(work: str, run: Callable[..., Any]) -> tuple[str, str]:
         return "other", (f"別の環境 {mark['env']} が書いてよい（世代 {mark.get('gen', '―')}、{mark.get('since')} から。"
                          "この環境は名なし）")
     if mark["env"] == me:
-        return "this", f"この環境 {me} が書いてよい（世代 {mark.get('gen', '―')}、{mark.get('since')} から）"
+        hold = "（喪失後の計算照合待ち。予約・再投入は禁止）" if "compute_hold" in mark else ""
+        return "this", f"この環境 {me} が書いてよい{hold}（世代 {mark.get('gen', '―')}、{mark.get('since')} から）"
     return "other", f"別の環境 {mark['env']} が書いてよい（世代 {mark.get('gen', '―')}、{mark.get('since')} から）"
 
 

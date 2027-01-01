@@ -52,13 +52,16 @@ class Writer:
         return env, generation
 
     def check(self):
+        return self.checked_mark()["gen"]
+
+    def checked_mark(self):
         if self.binding() != (self.env,self.generation):
             raise Denied("binding changed")
         mark, _ = role.read_mark(self.run)
         if (not mark or mark.get("env") != self.env or type(mark.get("gen")) is not int
                 or mark["gen"] != self.generation or role.released(mark)):
             raise Denied("not the active writer")
-        return self.generation
+        return mark
 
     def apply(self, action, callback, *, actor=None):
         if action not in ("start","send","answer","push","post","ledger"):
@@ -66,7 +69,9 @@ class Writer:
         if action=="ledger" and actor!="N":
             raise Denied("only N may reserve compute")
         with exclusive(self.work):
-            self.check()
+            mark = self.checked_mark()
+            if action == "ledger" and "compute_hold" in mark:
+                raise Denied("lost host: confirm running jobs against the ledger first")
             return callback()
 
 
