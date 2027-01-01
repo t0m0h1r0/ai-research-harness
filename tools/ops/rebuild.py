@@ -414,6 +414,29 @@ def install_claude(c: Ctx):
         raise Stop("claude が、取る間に出来た（上書きしない。人が見る）") from None
 
 
+def place(c: Ctx, dst: str, body: bytes) -> None:
+    """一時の名に書いて照らしてから置く（途中で落ちても dst に半分の物は残らない）。在る物は上書きしない。"""
+    c.inside(dst)
+    name, want = os.path.basename(dst), hashlib.sha256(body).hexdigest()
+    if not os.path.lexists(dst):
+        fd, new = tempfile.mkstemp(prefix=f"{name}.new-", dir=c.mkdir(os.path.dirname(dst)))
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+        if sha(new) != want:
+            raise Stop(f"書いた {name} が、包みの中身と違う（置いていない）")
+        os.chmod(new, 0o755)
+        print(f"== 残した一時の物：bin の {os.path.basename(new)}", file=sys.stderr)
+        try:
+            os.link(new, dst)
+            return
+        except FileExistsError:
+            pass                                          # 下で中身を照らす
+    if os.path.islink(dst) or sha(dst) != want:
+        raise Stop(f"{name} が在り、中身が違う（上書きしない）")
+
+
 def install_codex(c: Ctx):
     c.claim(os.path.join(c.home, ".codex"))                       # codex を流すと出来る
     for name in CODEX_FILES:
@@ -431,7 +454,7 @@ def install_codex(c: Ctx):
             data[name] = tar.extractfile(found).read()
     c.note(codex={"package": pin(c, "codex")["sha256"], **{n: hashlib.sha256(d).hexdigest() for n, d in data.items()}})
     for name, body in data.items():
-        c.put(os.path.join(c.bin, name), body, 0o755)
+        place(c, os.path.join(c.bin, name), body)
     print(f"== 残した一時の物（状態の置き場）：{os.path.basename(tmp)}", file=sys.stderr)
 
 
@@ -461,8 +484,16 @@ def logged(c: Ctx, name: str, status: tuple) -> bool:
     return bool(have) and c.run(p, *status, timeout=60)[0] == 0
 
 
+def distrusted(c: Ctx, name: str) -> bool:
+    """段 2 が「違う」とした道具。照らすだけの回でも流さない。"""
+    return name in PIN_NAMES and CHECK2[name](c)[0] == DIFF
+
+
 def check3(c: Ctx):
-    lack = [n for n, s, _ in logins(c) if not logged(c, n, s)]
+    skip = [n for n, _, _ in logins(c) if distrusted(c, n)]
+    lack = [n for n, s, _ in logins(c) if n not in skip and not logged(c, n, s)]
+    if skip:
+        return TODO, "・".join((["ログインが未：" + "・".join(lack)] if lack else []) + ["段 2 が違うので流していない：" + "・".join(skip)])
     if lack:
         return TODO, "ログインが未：" + "・".join(lack)
     if c.a.trial:                                    # 試し：old_server_stopped は見ないし、立てない
@@ -740,8 +771,9 @@ def team(c: Ctx, *args: str) -> tuple[str, ...]:
 
 
 def engine_dir(c: Ctx) -> str:
-    """同じ正本（project.toml・engines.toml・CLAUDE.md・rules.md・役の札）から engine_profile.py が作る写し。版と深さは profile.json。"""
-    return os.path.join(c.place, ".arh-engine")
+    """同じ正本（project.toml・engines.toml・CLAUDE.md・rules.md・役の札）から engine_profile.py が作る写し。版と深さは profile.json。
+    名は担当の記録（.arh-engine、writer_guard.py が読むファイル）と重ねない。"""
+    return os.path.join(c.place, ".arh-engine-view")
 
 
 def engine_build(c: Ctx) -> tuple[str, ...]:
@@ -854,6 +886,8 @@ def check9(c: Ctx):
         return TODO, f"{MISSING}：{NO_LAUNCH}"
     if not os.path.isfile(program(c, "claude")) or not os.path.isdir(c.place):
         return TODO, ""
+    if distrusted(c, "claude"):
+        return TODO, "段 2 が違うので claude を流していない"
     now, sessions = listed(c), c.journal.get("sessions", {})
     for r in c.roles():
         if now.count(r) > 1:
@@ -863,7 +897,9 @@ def check9(c: Ctx):
         if r in now and r in sessions and seen(c, sessions[r]) != {c.project()["roles"][r]["model"]}:
             return DIFF, f"{r.upper()} の版が違うか読めない（人が見て止める）"
     lack = [r.upper() for r in c.roles() if r not in now]
-    return (TODO, "起きていない役：" + " ".join(lack)) if lack else (DONE, "")
+    if lack:
+        return TODO, "起きていない役：" + " ".join(lack)
+    return DONE, f"{MISSING}：{NO_LAUNCH}" if "codex" in c.engines else ""   # both の check にも残す
 
 
 def again(c: Ctx, until: str | None = None) -> str:
@@ -1040,7 +1076,10 @@ def start_p(c: Ctx) -> None:
 
 def do9(c: Ctx):
     if "claude" not in c.engines:                    # Codex だけ：起こさない。段 10 の表をここで出して止まる
-        show(c, table(c, False))
+        rows = table(c, False)
+        show(c, rows)
+        if any(s == DIFF for _, s in rows):          # Claude の時の「違う」と同じ終了の値（1）
+            raise Stop("確かめに通らない行が在る（表）")
         raise Stop(f"{MISSING}：{NO_LAUNCH}", 3)
     if "p" not in listed(c):
         if not c.human.present():
@@ -1117,7 +1156,7 @@ STEPS = (
     ("共有の道具", check4, do4, "承認済みの最新のリリースを /opt に置き、pin・hook・git のひな型を書く", "log と、言われた物を人が見て、同じ命令"),
     ("非公開の設定", check5, do5, "HOST.md・leak-local.toml・ledger.conf を作る（人が数問）", "端末で人が答えて、同じ命令"),
     ("研究", check6, do6, "研究のクローンとハッシュつきの venv", "log を見て、同じ命令"),
-    ("体制", check7, do7, "team.py build --clones と check。Codex は同じ正本から役の AGENTS.md と設定", "team.py check を見て、人が直す"),
+    ("体制", check7, do7, "team.py build --clones と check。Codex は同じ正本から役の AGENTS.md（Codex が読む設定は置かない）", "team.py check を見て、人が直す"),
     ("台帳", check8, do8, "計器を 1 本起こして show（前の走りは続けない）", "台帳の置き場の meter.out を見て、同じ命令"),
     ("起動", check9, do9, "P 統括だけを tmux で起こし、版を照らす（人が流す）。ほかの役は role_start.py の道（この版は起こさない）。Codex の起動は無い（#356）",
      "出た訳を人が見てから、同じ命令"),

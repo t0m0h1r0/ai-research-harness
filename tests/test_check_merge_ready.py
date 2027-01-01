@@ -26,6 +26,14 @@ GOOD = [c("C", "harness #136 head `635dcff`：**判定：OK**（重要 0）", "2
         c("E", "PR の再確認（635dcff）：判定：OK", "2026-12-02T10:01:00Z")]
 
 
+def checks(path, runs=None, **swap):
+    """head の検査の偽の応答。runs が無ければ success の unit が 1 つ。"""
+    sha = path.split("/commits/")[1].split("/")[0]
+    one = {"name": "unit", "status": "completed", "conclusion": "success", "head_sha": sha, "app": {"slug": "github-actions"}, **swap}
+    runs = [one] if runs is None else runs
+    return {"total_count": len(runs), "check_runs": runs}
+
+
 class CheckMergeReadyTests(unittest.TestCase):
     def test_both_name_current_head(self):
         ok, lines = cmr.judge(pr(), GOOD)
@@ -144,6 +152,8 @@ class MainMergeTests(unittest.TestCase):
 
         def fake(path):
             self.reads.append(path)
+            if "/check-runs" in path:
+                return self.checks(path)
             if path.endswith("/files?per_page=100"):
                 return [{"filename": "arh/x.py"}]              # 当たらない場所＝C・E の両方
             if "/pulls/" in path:
@@ -156,6 +166,7 @@ class MainMergeTests(unittest.TestCase):
         import io
         import subprocess
         self.reads, self.calls = [], []
+        self.checks = getattr(self, "checks", checks)
 
         def run(a, **kw):
             self.calls.append(a)
@@ -173,6 +184,34 @@ class MainMergeTests(unittest.TestCase):
         self.assertEqual(a[a.index("--match-head-commit") + 1], HEAD)        # 40 字のまま（7 字に縮めない）
         self.assertEqual(len([r for r in self.reads if "/pulls/" in r and not r.endswith("/files?per_page=100")]), 1)  # head を取り直さない
         self.assertIn(HEAD, out)
+
+    def test_unit_not_success_refuses(self):
+        def broken(path):
+            raise RuntimeError("gh api の失敗")
+        other = {"name": "unit", "status": "completed", "conclusion": "success", "app": {"slug": "x"}}
+        cases = {
+            "失敗": lambda p: checks(p, conclusion="failure"),
+            "skipped": lambda p: checks(p, conclusion="skipped"),
+            "走行中": lambda p: checks(p, status="in_progress", conclusion=None),
+            "読めない": broken,
+            "形が違う": lambda p: {"message": "x"},
+            "一覧が欠けている": lambda p: {**checks(p), "total_count": 2},
+            "検査が無い": lambda p: checks(p, runs=[]),
+            "ほかの app の unit だけ": lambda p: checks(p, runs=[{**other, "head_sha": HEAD}]),
+            "ほかの head の unit だけ": lambda p: checks(p, head_sha=OLD),
+            "1 つは success で 1 つは失敗": lambda p: checks(p, runs=checks(p)["check_runs"] + checks(p, conclusion="failure")["check_runs"]),
+        }
+        for name, fake in cases.items():
+            with self.subTest(name):
+                self.checks = fake
+                code, out = self.run_main(["136", "--merge"])
+                self.assertEqual((code, self.calls), (1, []), out)
+                self.assertIn("unit", out)
+
+    def test_unit_is_read_for_the_checked_head(self):
+        code, out = self.run_main(["136"])
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r.split("/commits/")[1].split("/")[0] for r in self.reads if "/check-runs" in r], [HEAD])
 
     def test_no_merge_without_flag_or_when_refused(self):
         code, out = self.run_main(["136"])
@@ -284,6 +323,8 @@ class HandoverLineTests(unittest.TestCase):
         p = pr(labels=labels)
 
         def gh(path):
+            if "/check-runs" in path:
+                return checks(path)
             if path.endswith("/comments?per_page=100"):
                 return GOOD if comments is None else comments
             if "/files" in path:
