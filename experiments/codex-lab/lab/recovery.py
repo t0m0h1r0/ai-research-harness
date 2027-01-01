@@ -64,8 +64,13 @@ def exercise(dest,auth,info,online=None):
         cmd.remove('--unshare-net')
         for path in ('/etc/resolv.conf','/etc/hosts','/etc/ssl'):
             cmd[1:1]=['--ro-bind',path,path]
-    login=subprocess.run(cmd[:cmd.index('app-server')]+['login','status'],capture_output=True,timeout=25)
-    require(login.returncode==0 and b'ChatGPT' in login.stdout+login.stderr)
+    if auth is None:
+        require(not online)
+        idx=cmd.index('/data/auth.json')
+        del cmd[idx-2:idx+1]
+    else:
+        login=subprocess.run(cmd[:cmd.index('app-server')]+['login','status'],capture_output=True,timeout=25)
+        require(login.returncode==0 and b'ChatGPT' in login.stdout+login.stderr)
     with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True) as p:
         seq=0
         def send(obj):

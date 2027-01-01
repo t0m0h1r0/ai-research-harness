@@ -1,0 +1,41 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+test "$#" = 4
+for path in "$1" "$2" "$3"; do [[ "$path" =~ ^/[a-zA-Z0-9._/-]+$ ]]; done
+[[ "$4" =~ ^[a-zA-Z0-9_-]+/ai-research-preserve$ ]]
+test -f "$1/remote-lab/daily.py"
+test -s "$2/recipient"
+test -s "$3/remote-lab/state/threads"
+unit=crest-codex-lab-vault
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+cat >"$tmp/$unit.service" <<EOF
+[Unit]
+Description=Encrypted Codex Lab snapshot
+After=network-online.target
+[Service]
+Type=oneshot
+UMask=0077
+Nice=15
+NoNewPrivileges=yes
+PrivateTmp=yes
+TimeoutStartSec=9min
+ExecStart=/usr/bin/python3 -B $1/remote-lab/daily.py backup $4 $2 $3
+EOF
+cat >"$tmp/$unit.timer" <<EOF
+[Unit]
+Description=Daily Codex Lab snapshot
+[Timer]
+OnCalendar=*-*-* 18:15:00 UTC
+Persistent=true
+[Install]
+WantedBy=timers.target
+EOF
+for f in "$tmp"/*; do
+  dst=/etc/systemd/system/${f##*/}
+  if test -e "$dst"; then cmp "$f" "$dst"; else install -m 644 "$f" "$dst"; fi
+done
+systemctl daemon-reload
+systemctl enable --now "$unit.timer"
+systemctl is-active "$unit.timer"

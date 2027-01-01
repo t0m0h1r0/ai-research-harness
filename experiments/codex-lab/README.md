@@ -46,3 +46,15 @@ SQLiteのバックアップと会話履歴は一時的に非公開領域に複�
 復元は一時コピーを使用する演習で、終了後に平文コピーを削除する。Claude Codeのログイン済み環境と稼働元のCodex認証が別途必要。オンライン演習は既存の会話文脈をCodexに、模擬結果をClaudeに送る。利用枠を消費する。
 同じ構築先・同じ名前の再実行は保存済み工程を照合し、新たなモデルターンを送らない。未確定の送信は保留。別の構築先では新しい試験になる。
 排他制御はこの演習内でのみ有効。本番サービスを停止せず、権限の変更や切り替えを行わない。
+
+## サーバー喪失・定期保存・書き込み権限の演習
+Linux amd64、GitHub CLI（指定の非公開保全先のみ）、Git、systemdが必要。保全先の codex-lab-vault ブランチは暗号文1ファイルだけを入れる独立した履歴。既定枝にしない。復旧には鍵と保全先へのアクセスが別途必要。初回の age-keygen の出力は安全な経路で別端末の vault seal に保存し、公開受信者1行だけを TOOLS/recipient として配置する。TOOLS は専用の0700ディレクトリ。鍵の出力や認証を記録しない。
+
+    bash age-install "$TOOLS"
+    python3 -B "$NEW/remote-lab/daily.py" backup "$PRIVATE_REPO" "$TOOLS" "$LIVE"
+    bash schedule "$NEW" "$TOOLS" "$LIVE" "$PRIVATE_REPO"
+    python3 -B authority.py
+
+schedule は管理権限で既存設定と一致する時だけ再適用できる。毎日18:15 UTC、停止中の分は起動後に実行。失敗時は systemctl status crest-codex-lab-vault.service を確認する。
+復元試験は別途GitHubから構築し、daily.py restore PRIVATE_REPO TOOLS の標準入力に保護したage秘密鍵を直接パイプする。元環境・ログインは使わない。隔離した一時領域で照合後にコピーを削除。新規ログインや実運用への反映は行わない。
+実モデルを使う別試験では、既存の transfer.py と同様に vault open の復号済み会話を SSH 経由で python3 -B live.py NEW LIVE JOB の標準入力に送る。GitHub API はテスト用に差し替え、基盤の envmark と role.writer_state で送信直前に権限を照合する。許可のない書き込み、解放中、古い世代を検査。Git・SQLite は演習専用、予約・成果等は合成データ。外部の実計算台帳・定期処理・既存セッションを強制停止する仕組みは含まない。

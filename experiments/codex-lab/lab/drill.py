@@ -48,7 +48,7 @@ def put(p,d):
     try: os.fsync(fd)
     finally: os.close(fd)
 
-def run(source,job):
+def run(source,job,gate=None):
     require(job.isalnum() and len(job)<=48)
     raw=sys.stdin.buffer.read()
     require(0<len(raw)<64*1024*1024)
@@ -80,6 +80,7 @@ def run(source,job):
                 require(d['done'][i]==[provider,epoch,want])
                 return
             require(i==len(d['done']) and d['owner']==provider and d['epoch']==epoch and not d['pending'])
+            if gate: require(gate.allowed(provider,epoch))
             d['pending']=i+1
             put(p,d)
             require(send()==want)
@@ -88,6 +89,7 @@ def run(source,job):
             put(p,d)
             print(i,provider,'OK',flush=True)
         step(0,'claude',1,lambda:claude('Synthetic rehearsal. For the sum of squares 1 through 12, assign planning P, theory T, enumeration N, verification V, record K in that order. Reply only with the five concatenated capital letters.'),roles)
+        if gate: gate.transfer('claude','codex',1)
         if d['epoch']<=2:
             for _ in range(2): change('codex',1)
         def online(call,results):
@@ -112,6 +114,7 @@ def run(source,job):
                     raise TimeoutError
                 step(i,'codex',2,send,want)
         exercise(dest,source/'home/auth.json',info,online)
+        if gate: gate.transfer('codex','claude',2)
         for _ in range(2): change('claude',2)
         evidence=json.dumps([x[2] for x in d['done'][:6]])
         step(6,'claude',3,lambda:claude('Synthetic audit. Assignment, plan, theory, enumeration, verification and record for sum of squares 1..12: '+evidence+'. If all numerical results are correct reply only PASS otherwise FAIL.'),'PASS')
