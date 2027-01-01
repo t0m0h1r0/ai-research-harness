@@ -60,6 +60,45 @@ def put_mark(run: Callable[..., Any], body_d: dict[str, Any], sha: str | None, m
         raise Stop(f"印を書けない（gh の終了 {p.returncode}。その間に印が替わったか、権限）")
 
 
+def inventory_digest(work, mark, expected=None, *, not_before=0):
+    import handover
+    try:
+        return handover.reconcile(work,mark["gen"],expected,not_before=not_before)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, OverflowError, subprocess.SubprocessError) as e:
+        raise Stop("引き継ぎ記録が不一致・未確定・取得不能。印を替えない") from e
+
+
+def lost_confirmation(previous, generation):
+    """Operator acknowledgement, not proof of identity or decommissioning."""
+    if not sys.stdin.isatty():
+        return False
+    phrase = f"{previous}/{generation}"
+    try:
+        return input(f"旧環境を隔離済み、照合を省略し計算保留。確認のため {phrase} を入力：") == phrase
+    except EOFError:
+        return False
+
+
+def confirm_compute(work, me, args, run, out):
+    mark, sha = read_mark(run)
+    if (not mark or mark["env"] != me or released(mark) or mark.get("gen") != args.generation
+            or not mark.get("lost_host") or not re.fullmatch(r"[0-9a-f]{64}", args.inventory)):
+        raise Stop("喪失後の担当・世代・照合値を確認できない")
+    if "compute_hold" not in mark:
+        if mark.get("checked_inventory") == args.inventory:
+            return 0
+        raise Stop("計算保留が無い")
+    since = mark["compute_hold"]
+    if type(since) is not int or since <= 0:
+        raise Stop("計算保留の記録が不正")
+    inventory_digest(work, mark, args.inventory, not_before=since)
+    updated = dict(mark, checked_inventory=args.inventory)
+    del updated["compute_hold"]
+    put_mark(run, updated, sha, f"印：{me} の計算台帳を照合")
+    print("== 台帳・実行中の計算の照合を記録。投入は行っていない", file=out)
+    return 0
+
+
 def release(work: str, me: str, a: argparse.Namespace, run: Callable[..., Any], out, now: Callable[[], _dt.datetime],
             proc: str, tmux_socket: str | None) -> int:
     visibility(run)                                               # 書く前：置き先が非公開か
@@ -69,6 +108,8 @@ def release(work: str, me: str, a: argparse.Namespace, run: Callable[..., Any], 
         raise Stop(f"{v}（手放す物が無い）") from None
     if mark is None or mark["env"] != me:
         raise Stop(f"印がこの環境 {me} を指していない（{mark['env'] if mark else '印が無い'}）：手放せない・取り消せない")
+    if "compute_hold" in mark:
+        raise Stop("喪失後の計算台帳の照合が済むまで手放せない")
     r = released(mark)
     if a.cancel:
         if not r:
@@ -90,6 +131,9 @@ def release(work: str, me: str, a: argparse.Namespace, run: Callable[..., Any], 
                    "・".join(found + [f"読めない印 {'・'.join(broken)}"] * bool(broken)) + "）：手放さない")
     body = dict(mark)
     body["released"] = {"at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "snapshot": a.snapshot, "note": a.note}
+    if os.path.lexists(os.path.join(work, ".arh-handover.json")) or mark.get("reconcile"):
+        body["released"]["inventory"] = inventory_digest(work,mark)
+        body["reconcile"] = True
     put_mark(run, body, sha, f"印：{me} が手放した")
     print(f"== 印を手放した：{me}（世代 {mark.get('gen', '―')}、写し {a.snapshot}）。この環境の role.py start は止まる。"
           f"次の環境が claim --from {me} --old-stopped で取る", file=out)
@@ -104,9 +148,14 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("init")
     sub.add_parser("status")
-    s3 = sub.add_parser("claim")
+    s3 = sub.add_parser("claim", allow_abbrev=False)
     s3.add_argument("--from", dest="frm", required=True)
     s3.add_argument("--note", default="")
+    s3.add_argument("--lost-host", action="store_true",
+                    help="旧環境を喪失し隔離済みの場合のみ。対話確認し、計算は保留")
+    confirmation = sub.add_parser("confirm-compute")
+    confirmation.add_argument("--generation", type=int, required=True)
+    confirmation.add_argument("--inventory", required=True)
     s3.add_argument("--old-stopped", action="store_true",
                     help="前の環境の役割を止め、定期の起動を無効にした事を、人が確かめた（無ければ止まる）")
     s4 = sub.add_parser("release")
@@ -135,6 +184,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         me = env_name(work)
         if me is None:
             raise Stop("この環境の名が無い（先に init）")
+        if a.cmd == "confirm-compute":
+            return confirm_compute(work, me, a, run, out)
         if len(a.note) > 100:
             raise Stop("--note は 100 字まで")
         if a.cmd == "release":
@@ -170,6 +221,26 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         body_d = {"env": me, "gen": gen, "since": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "note": a.note}
         if released(mark):
             body_d["after_release"] = released(mark)              # 前の環境が手放した後に取った事を残す
+        receipt = released(mark) or {}
+        if a.lost_host:
+            if (not mark or not NAME.fullmatch(have) or type(mark.get("gen")) is not int
+                    or mark["gen"] <= 0 or not a.note.strip() or not mark.get("reconcile")
+                    or not lost_confirmation(have, mark["gen"])):
+                raise Stop("旧環境喪失の明示確認・記録が無い")
+            body_d.update(lost_host=dict(env=have, generation=mark["gen"], inventory_skipped=True),
+                          reconcile=True, compute_hold=int(now().timestamp())+1)
+            print("== 旧環境喪失の申告。照合を省略、N の台帳確認まで再投入禁止", file=out)
+        elif mark and "compute_hold" in mark:
+            raise Stop("喪失後の計算台帳の照合が済んでいない")
+        elif (os.path.lexists(os.path.join(work, ".arh-handover.json")) or
+                (mark and mark.get("reconcile")) or "inventory" in receipt):
+            if have == "vanished" and mark is None:
+                raise Stop("前の印の照合情報が読めない")
+            if mark is not None:
+                if not receipt.get("inventory"):
+                    raise Stop("引き継ぎ記録付きの手放しが必要")
+                inventory_digest(work,mark,receipt["inventory"])
+            body_d["reconcile"] = True
         put_mark(run, body_d, sha, f"印：{a.frm} → {me}")
         print(f"== 印を替えた：{a.frm} → {me}（世代 {gen}{'。前の環境が手放した後' if released(mark) else ''}）", file=out)
         print("== 前の環境を止めた事は、人の申告（--old-stopped）で確かめた。技術の強制ではない（既知の制約）", file=out)
