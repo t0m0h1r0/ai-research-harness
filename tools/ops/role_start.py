@@ -86,7 +86,7 @@ def alive(pid: int) -> bool:
 def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
     """decisions.md の、3 欄がそろい、元の欄が番号だけの行の (決め, 番号)。
 
-    注が触れた行と、コードの囲みの中の行は読まない。everything は番号を「使った」にする側で、隠れた行も全部拾う。
+    注が触れた行と、コードの囲みの中の行は読まない。everything は番号を「使った」にする側で、行そのものと注を除いた行の両方から拾う。
     """
     try:
         with open(decisions, encoding="utf-8") as f:
@@ -94,22 +94,40 @@ def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
     except (OSError, ValueError):
         raise Refuse("decisions.md が読めない") from None
     if everything:
-        cuts = (r"<!--.*?(-->|$)", r"^.*?-->")            # 行の中の注と、前の行から続く注の尻
-        seen = (s for line in text.splitlines() for s in (line, *(re.sub(c, "", line) for c in cuts)))
-        return [(m[1], m[2]) for m in map(ROW.fullmatch, seen) if m]
-    # 注の在った行には、消さずに印を残す
-    text = re.sub(r"<!--.*?(-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
-    rows, fence = [], ""
-    for line in text.splitlines():
-        mark = re.match(r"(\s*)(`{3,}|~{3,})(.*)", line)
-        if fence:                                         # 閉じは、同じ字で開き以上の長さ、後ろに字が無い行
-            if mark and len(mark[1]) <= 3 and mark[2].startswith(fence) and not mark[3].strip("\0 \t"):
+        # こちらは使い直しを防ぐための広い読み。承認の可否には絶対に使わない。
+        # 注で丸ごと隠した行・注の始めや終わりと同じ行・欄の途中の複数行の注を含む。
+        seen = set()
+        for source in (text, re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.S)):
+            for line in source.splitlines():
+                # 閉じない注や囲みの例があっても、後続の各行を独立に調べる。
+                for candidate in (line, re.sub(r"<!--.*?(?:-->|$)", "", line)):
+                    for m in ROW.finditer(candidate):
+                        seen.add((m[1], m[2]))
+        return sorted(seen)
+    # 注と囲みの解釈が食い違っても、注に触れた元の行は採らない。
+    marked = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
+    rows, fence, comment = [], "", False
+    for line, guarded in zip(text.split("\n"), marked.split("\n"), strict=True):
+        # 囲みの中の注はただの字。閉じには空白以外を許さない。
+        mark = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
+        if fence:
+            if mark and mark[1].startswith(fence) and not mark[2].strip(" \t"):
                 fence = ""
             continue
-        if mark and not (mark[2][0] == "`" and "`" in mark[3]):
-            fence = mark[2]
+        if not comment and mark and not (mark[1][0] == "`" and "`" in mark[2]):
+            fence = mark[1]
             continue
-        m = None if "\0" in line else ROW.fullmatch(line)
+        if comment or "<!--" in line:
+            pos = 0
+            while True:
+                token = "-->" if comment else "<!--"
+                i = line.find(token, pos)
+                if i < 0:
+                    break
+                comment = not comment
+                pos = i + len(token)
+            continue
+        m = None if "\0" in guarded else ROW.fullmatch(line)
         if m:
             rows.append((m[1], m[2]))
     return rows

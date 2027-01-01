@@ -250,6 +250,56 @@ class RoleStartTests(unittest.TestCase):
             self.assertIn("承認の行が無い", self.refused(approval=n))
         self.assertEqual(self.call("plan", approval="400008")[0], 0)        # 行内の字は囲みを開かない
 
+    def test_fence_delimiters_are_literal_inside_code(self):
+        self.record("K", dead_pid())
+        row = "| 2027-01-01 | 役の起動：K | %s |"
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("\n".join(["```", "<!--", "```", "```", "-->", row % "600001", "```",
+                               "```", "``` <!-- 注 -->", row % "600002", "```",
+                               "    ```", "```", row % "600003", "```",
+                               "~~~", "    ~~~", row % "600004", "~~~", row % "600005", ""]))
+        for n in ("600001", "600002", "600003", "600004"):
+            self.assertIn("承認の行が無い", self.refused("plan", approval=n))
+        self.assertEqual(self.call("plan", approval="600005")[0], 0)
+
+    def test_comment_veto_even_when_fence_parser_disagrees(self):
+        from pathlib import Path
+        self.record("K", dead_pid())
+        for i, (prefix, close) in enumerate([("- a", "-->"), ("- a", ""),
+                                             ("1. a", "-->"), ("<div>", "-->")]):
+            with self.subTest(prefix=prefix, close=close):
+                def hidden(action):
+                    Path(self.decisions).write_text(
+                        f"{prefix}\n  ```\n<!--\n```\n| 2027-01-01 | {action} | {700001+i} |\n{close}\n")
+                n = str(700001+i)
+                hidden("役の起動：K")
+                self.assertIn("承認の行が無い", self.refused(approval=n))
+                word = self.hold()
+                hidden(f"役を戻す：K（止め {word}）")
+                self.assertIn("承認の行が無い", self.refused("release", approval=n))
+                self.assertIn("わざと止めた", self.refused())
+                Path(self.decisions).write_text("")
+                self.rows((f"役を戻す：K（止め {word}）", str(710001+i)))
+                self.assertEqual(self.call("release", approval=str(710001+i))[0], 0)
+
+    def test_release_retires_wrapped_and_split_rows(self):
+        self.record("K", dead_pid())
+        word = self.hold()
+        row = "| 2027-01-01 | 役の起動：K | %s |"
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("\n".join(["<!-- " + row % "610001" + " -->",
+                               "<!-- " + row % "610002", row % "610003" + " -->",
+                               "| 2027-01-01 | 役の起動：K<!--", "注 --> | 610004 |",
+                               "<!--", "注 --> " + row % "610005" + " <!-- 終 -->",
+                               "| 2027-01-01 | 役を戻す：K（止め " + word + "） | 610006 |", ""]))
+        self.assertEqual(self.call("release", approval="610006")[0], 0)
+        for i in range(1,7):
+            n = f"61000{i}"
+            self.assertTrue(os.path.isfile(os.path.join(self.state, "used", n)))
+            self.rows(("役の起動：K", n))
+            self.assertIn("使った物", self.refused("plan", approval=n))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "used", "100003")))
+
     def test_release_uses_up_hidden_rows_too(self):
         self.record("K", dead_pid())
         word = self.hold()
