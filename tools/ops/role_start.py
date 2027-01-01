@@ -2,7 +2,7 @@
 """役の会話を、1 つずつ名指しで起こす入口（#346 の ①）。まだ使わない：使い始めるのはユーザーの承認の後。
 
     python3 -I role_start.py adopt <役>   <共通の引数>                      # 今動いている会話を、記録に取り込む
-    python3 -I role_start.py hold <役>    <共通の引数>                      # わざと止めた役にする（起こさない）
+    python3 -I role_start.py hold <役>    <共通の引数>                      # わざと止めた役にする（起こさない）。合図の字を出す
     python3 -I role_start.py release <役> --approval <番号> <共通の引数>   # 上を戻す
     python3 -I role_start.py plan <役>    --approval <番号> <共通の引数>   # 何を起こすかを出すだけ
     python3 -I role_start.py start <役>   --approval <番号> <共通の引数>
@@ -12,12 +12,14 @@
 役の題・モデル・深さは、この道具と同じ写しの profiles/basilisk-cupy/project.toml から読む。
 
 決まり：分からなければ起こさない。全部の役を一度に起こす形は無い。会話を止める命令は持たない。
-承認は、decisions.md の表の 3 欄がそのまま「| 日付 | 役の起動：<役> | 番号 |」の行。戻す承認は「役を戻す：<役>」。
-hold は、その時点で在るその役の承認の番号を全部「使った」にする（止める前の番号では、戻せず、起こせない）。
+承認は、decisions.md の表の 3 欄がそのまま「| 日付 | 役の起動：<役> | 番号 |」の行（囲みの中の行と、注が触れた行は読まない）。
+戻す承認は「役を戻す：<役>（止め <合図>）」。合図は hold が打つたびに新しく作る（打ち直すと、前の合図の承認では戻せない）。
+release は、その時の decisions.md に在るその役の起動と戻しの番号を全部「使った」にする（戻した後は、新しい起動の承認が要る）。
 1 つの番号は 1 回だけ（流す前に使った扱いにする）。
-起こした後に、会話の記録の応答の版を指定と照らす。違う・読めないは終了 3（止めていない。人が止める）。深さは照らせない。
+adopt は承認も版も見ない。記録が「分からない」の役は取り込まない。
+起こした後に、会話の記録の最初の応答の版を指定と照らす。違う・読めないは終了 3（止めていない。人が止める）。深さは照らせない。
 限り：同じ利用者・同じ権限の下では、番号も記録も、本人の承認の証明にならない。一覧（claude agents --json）に出ない会話は見えない。
-終了：0 通った ／ 2 起こさない（何もしていない） ／ 3 人が見る（起こした後の確かめが外れた、hold が番号を使った扱いにできない）。
+終了：0 通った ／ 2 起こさない（何もしていない） ／ 3 起こした後の確かめが外れた（人が見る）。
 """
 from __future__ import annotations
 
@@ -26,6 +28,7 @@ import fcntl
 import json
 import os
 import re
+import secrets
 import shlex
 import subprocess
 import sys
@@ -79,14 +82,36 @@ def alive(pid: int) -> bool:
     return True
 
 
-def table(decisions: str) -> list[tuple[str, str]]:
-    """decisions.md の、3 欄がそろい、元の欄が番号だけの行の (決め, 番号)。"""
+def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
+    """decisions.md の、3 欄がそろい、元の欄が番号だけの行の (決め, 番号)。
+
+    注が触れた行と、コードの囲みの中の行は読まない。everything は番号を「使った」にする側で、隠れた行も全部拾う。
+    """
     try:
         with open(decisions, encoding="utf-8") as f:
-            lines = f.read().splitlines()
+            text = f.read()
     except (OSError, ValueError):
         raise Refuse("decisions.md が読めない") from None
-    return [(m[1], m[2]) for m in map(ROW.fullmatch, lines) if m]
+    if everything:
+        cuts = (r"<!--.*?(-->|$)", r"^.*?-->")            # 行の中の注と、前の行から続く注の尻
+        seen = (s for line in text.splitlines() for s in (line, *(re.sub(c, "", line) for c in cuts)))
+        return [(m[1], m[2]) for m in map(ROW.fullmatch, seen) if m]
+    # 注の在った行には、消さずに印を残す
+    text = re.sub(r"<!--.*?(-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
+    rows, fence = [], ""
+    for line in text.splitlines():
+        mark = re.match(r"(\s*)(`{3,}|~{3,})(.*)", line)
+        if fence:                                         # 閉じは、同じ字で開き以上の長さ、後ろに字が無い行
+            if mark and len(mark[1]) <= 3 and mark[2].startswith(fence) and not mark[3].strip("\0 \t"):
+                fence = ""
+            continue
+        if mark and not (mark[2][0] == "`" and "`" in mark[3]):
+            fence = mark[2]
+            continue
+        m = None if "\0" in line else ROW.fullmatch(line)
+        if m:
+            rows.append((m[1], m[2]))
+    return rows
 
 
 def approved(decisions: str, number: str, words: str) -> None:
@@ -173,20 +198,47 @@ def check_start(a, role: str) -> None:
         raise Refuse(f"{role} の前の会話の処理が残っている（止まったと確かめられない）")
 
 
+def held_word(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read().strip()
+    except (OSError, ValueError):
+        return ""
+
+
 def hold_role(a, role: str) -> int:
     path = os.path.join(a.state, f"{role}.hold")
-    open(path, "w").close()                              # 先に止める。下が外れても、起こさない
-    try:
-        rows = table(a.decisions)
-    except Refuse as e:
-        print(f"=== {role} は止めた。ただし {e}：前の番号を使った扱いにできない。読める物で hold を打ち直すまで戻せない ===")
-        return 3
-    for words, number in rows:
-        if words in (f"役の起動：{role}", f"役を戻す：{role}") and not used(a.state, number):
+    word = secrets.token_hex(4)                          # 打ち直しのたびに替える（出ていた戻しの承認は通らなくなる）
+    tmp = f"{path}.{os.getpid()}.new"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(word)
+    os.replace(tmp, path)
+    print(f"== {role} を、起こさない役にした。戻す承認の字：役を戻す：{role}（止め {word}）")
+    return 0
+
+
+def release_role(a, role: str) -> int:
+    path = os.path.join(a.state, f"{role}.hold")
+    if not os.path.lexists(path):
+        raise Refuse(f"{role} は、止めた役でない")
+    word = held_word(path)
+    if not re.fullmatch(r"[0-9a-f]{8}", word):
+        raise Refuse(f"{role} の止めの合図が読めない（hold を打ち直す）")
+    words = f"役を戻す：{role}（止め {word}）"
+    approved(a.decisions, a.approval, words)
+    if used(a.state, a.approval):
+        raise Refuse(f"承認の番号 {a.approval} は使った物")
+    start_word = f"役の起動：{role}"
+    for w, number in table(a.decisions, everything=True):  # 止める前の起動の番号は、ここで全部使った扱いにする
+        if (w == start_word or w.startswith(f"役を戻す：{role}")) and not used(a.state, number):
             use_number(a.state, number)
-    with open(path, "w") as f:
-        f.write("burned")
-    print(f"== {role} を、起こさない役にした")
+    released = f"{path}.released-{a.approval}"
+    os.rename(path, released)
+    if held_word(released) != word:                       # 戻している間に hold が打たれた
+        if not os.path.lexists(path):
+            os.rename(released, path)
+        raise Refuse(f"{role} は、戻している間に止め直された")
+    print(f"== {role} を戻した")
     return 0
 
 
@@ -205,13 +257,14 @@ def start(a, role: str) -> int:
         print(f"=== 起こせたか分からない（{role}）。人が見る ===")
         return 3
     pids, seen = None, set()
-    for _ in range(a.tries):
+    deadline = time.monotonic() + a.wait
+    while True:
         try:
             pids = [pid for r, pid in listing(a.claude, a.place) if r == role]
         except Refuse:
             pids = None
         seen = answered(os.path.join(a.transcripts, f"{session}.jsonl"))
-        if pids and seen:
+        if (pids and seen) or time.monotonic() >= deadline:
             break
         time.sleep(1)
     save(a.state, role, dict(record, seen=sorted(seen)))
@@ -233,29 +286,28 @@ def start(a, role: str) -> int:
 def run(a) -> int:
     role = a.role
     os.makedirs(a.state, mode=0o700, exist_ok=True)
+    if a.verb == "hold":                                  # 止めるのは錠を待たない
+        return hold_role(a, role)
     with open(os.path.join(a.state, "lock"), "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Refuse("ほかの起こしが動いている") from None
-        if a.verb == "hold":
-            return hold_role(a, role)
         if a.verb == "release":
-            hold = os.path.join(a.state, f"{role}.hold")
-            if not os.path.lexists(hold):
-                raise Refuse(f"{role} は、止めた役でない")
-            with open(hold) as f:
-                if f.read() != "burned":
-                    raise Refuse(f"{role} の止めは、前の番号を使った扱いにできていない（hold を打ち直す）")
-            approved(a.decisions, a.approval, f"役を戻す：{role}")
-            use_number(a.state, a.approval)
-            os.rename(hold, f"{hold}.released-{a.approval}")
-            print(f"== {role} を戻した")
-            return 0
+            return release_role(a, role)
         if a.verb == "adopt":
             pids = [p for r, p in listing(a.claude, a.place) if r == role]
             if len(pids) != 1 or not alive(pids[0]):
                 raise Refuse(f"{role} の会話が、ちょうど 1 つ動いていない")
+            record = os.path.join(a.state, f"{role}.json")
+            if os.path.lexists(record):
+                try:
+                    with open(record, encoding="utf-8") as f:
+                        known = int(json.load(f)["pid"]) > 0
+                except (OSError, KeyError, TypeError, ValueError, OverflowError):
+                    known = False
+                if not known:
+                    raise Refuse(f"{role} の記録が「分からない」か読めない（人が確かめて、記録を片づける）")
             save(a.state, role, dict(pid=pids[0], approval=None, at=int(time.time())))
             print(f"== {role} の今の会話を記録した")
             return 0
@@ -273,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--approval", default="")
     for name in ("state", "place", "claude", "tmux", "transcripts", "decisions"):
         ap.add_argument(f"--{name}", required=True)                              # 既定の道を持たない
-    ap.add_argument("--tries", type=int, default=180)
+    ap.add_argument("--wait", type=int, default=180, help="起こした後に確かめを待つ秒数")
     a = ap.parse_args(argv)
     os.umask(0o077)
     try:
