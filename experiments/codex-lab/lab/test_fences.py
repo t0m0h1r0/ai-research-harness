@@ -167,3 +167,82 @@ class Gates(unittest.TestCase):
             with self.assertRaises(guard.Denied):
                 call()
         self.assertFalse(self.job.file.exists())
+
+    def test_rpc_names(self):
+        self.mark['gen']=2
+        for cls,methods in ((rpc.Server,('thread/start','thread/resume','remoteControl/enable',
+                                         'remoteControl/pairing/start','thread/name/set')),
+                            (dispatch.Remote,('thread/settings/update',))):
+            api=cls.__new__(cls)
+            api.writer=self.api.writer
+            api._call=Mock()
+            for method in methods:
+                with self.subTest(method=method),self.assertRaises(guard.Denied):
+                    api.call(method)
+            api._call.assert_not_called()
+        remote=dispatch.Remote.__new__(dispatch.Remote)
+        remote.writer=self.api.writer
+        remote._send=Mock()
+        with self.assertRaises(guard.Denied):
+            remote.send('P','message')
+        remote._send.assert_not_called()
+
+    def test_start_shell(self):
+        import shutil,subprocess
+        stage=self.root/'lab'
+        stage.mkdir()
+        (stage/'state').mkdir()
+        shutil.copy(Path(__file__).with_name('start'),stage)
+        (stage/'fence.py').write_text('raise SystemExit(37)')
+        (stage/'control.py').write_text('raise SystemExit(1)')
+        p=subprocess.run(['bash',stage/'start'],capture_output=True,timeout=8)
+        self.assertEqual(p.returncode,37)
+        self.assertFalse((stage/'state/start.lock').exists())
+
+    def server_fixture(self):
+        server=Mock()
+        def call(method,params):
+            if method=='thread/resume':
+                return {'thread':{'id':params['threadId'],'cwd':params['cwd']}}
+        server.call.side_effect=call
+        self.patch(control,'Server',return_value=server)
+        self.patch(control,'status',return_value='connected')
+        self.patch(control.local,'listen',return_value=None)
+        (self.root/'verify').touch()
+        control.put('threads',{r:dict(id=r,start='ok',resume='ok') for r in control.ROLES})
+        return server
+
+    def test_loop_guard(self):
+        server=self.server_fixture()
+        self.patch(control.local,'listen',side_effect=lambda:self.mark.update(gen=2))
+        self.patch(control.local,'receive',side_effect=AssertionError)
+        with self.assertRaises(guard.Denied):
+            control.worker()
+        server.close.assert_called_once()
+
+    def test_stale_exercise_is_local(self):
+        self.run_exercise()
+        pending=(self.root/'exercise').read_bytes()
+        self.bind(2)
+        server=self.server_fixture()
+        (self.root/'training').touch()
+        calls=[]
+        def receive(srv,api):
+            server.close.assert_not_called()
+            calls.append(api)
+            if len(calls)==2:(self.root/'halt').touch()
+        self.patch(control.local,'receive',side_effect=receive)
+        with patch.object(exercise,'advance',wraps=exercise.advance) as advance:
+            control.worker()
+            advance.assert_called_once()
+        self.assertEqual(calls,[server,server])
+        self.assertEqual(control.get('exercise-hold',{})['reason'],'Denied')
+        self.assertEqual((self.root/'exercise').read_bytes(),pending)
+        self.assertEqual(len(control.get('threads',{})),5)
+        server._call.assert_not_called()
+
+    def test_ambiguous_exercise_is_local(self):
+        control.put('exercise',[dict(role='P',ok=False,writer=self.api.writer.identity)])
+        control.advance_training(self.api,self.info)
+        self.assertEqual(control.get('exercise-hold',{})['reason'],'RuntimeError')
+        self.api._call.assert_not_called()

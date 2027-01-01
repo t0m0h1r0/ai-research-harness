@@ -39,7 +39,7 @@
 状態（status）：役割ごとに、印・生きているか・窓・作業の場所が合う claude の処理・橋の有無。読むだけ。壊れた印は、その役割の行に
   「読めない」と出して続ける。--queue（v0.2.0-3）：研究と基盤のリポジトリの開いている Issue・PR を 1 回ずつ読み（gh、読むだけ）、
   役割ごとに owner:<x>・needs:<x> の物を並べる。ラベルは今の最優先を表さない事が在る（v0.1 の既知の制約）。
-終了の値：0 = できた、1 = 止まった（止まる前にした事は、止まりの行に書く。起こす前の確かめで止まった時は何も変えていない）。
+終了の値：0 = できた、3 = 起動後に確認が失敗（役は止めていない）、1 = 止まった（止まる前にした事は、止まりの行に書く。起こす前の確かめで止まった時は何も変えていない）。
 """
 
 from __future__ import annotations
@@ -917,8 +917,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
                 return launch()
         return launch()
     except (OSError, subprocess.SubprocessError) as e:
-        print(f"=== 処理に失敗。起動状態を確認してください：{e}",file=out)
-        return 3
+        print(f"=== ROLE STOP：{e} ===",file=out)
+        return 1
     except Stop as e:
         print(f"=== ROLE STOP：{e} ===", file=out)
         return 1

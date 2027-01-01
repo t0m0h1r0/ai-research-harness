@@ -122,6 +122,14 @@ class RoleTests(unittest.TestCase):
             (root/".arh-engine").write_text(json.dumps(dict(env=env,engine=engine,generation=gen)))
             if engine=="codex" or gen==2:
                 self.assertEqual(self.main("start","a")[0],1)
+        import fcntl
+        with (root/".arh-writer.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            self.assertEqual(self.main("start","a")[0],1)
+        with patch.object(RL.Tmux,"windows",side_effect=OSError("before launch")):
+            rc,out=self.main("start","a")
+            self.assertEqual(rc,1,out)
+            self.assertIn("before launch",out)
         self.see(851,["codex"],self.work)
         self.assertEqual(self.main("start","a")[0],1)
         shutil.rmtree(os.path.join(self.fproc,"851"))

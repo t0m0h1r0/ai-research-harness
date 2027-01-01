@@ -119,6 +119,30 @@ class RoleStartTests(unittest.TestCase):
         self.assertEqual((code, self.launches()), (2, before), out)
         return out
 
+    def test_mark_lock(self):
+        from pathlib import Path
+        self.record("K",dead_pid())
+        root=Path(self.d)/"authority"
+        root.mkdir()
+        with (root/".arh-writer.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            self.refused(mark_work=str(root))
+        self.assertEqual(self.call("start",mark_work=str(root))[0],0)
+
+    def test_contradictory_place(self):
+        from pathlib import Path
+        self.record("K",dead_pid())
+        root=Path(self.d)/"authority"
+        root.mkdir()
+        (root/".arh-env").write_text("env-00000000")
+        self.assertIn("--mark-work",self.refused("check",FIXTURE_MARK="this"))
+        for name in (".arh-env",".arh-engine"):
+            path=Path(self.place)/name
+            path.write_text("env-11111111")
+            for action in ("check","start"):
+                self.assertIn("--mark-work",self.refused(action,mark_work=str(root),FIXTURE_MARK="this"))
+            path.unlink()
+
     def test_remote_mark(self):
         self.record("K",dead_pid())
         from pathlib import Path

@@ -77,6 +77,15 @@ def run(s,info,r,check):
         log(r,stage,'OK')
         return
  raise RuntimeError('turn timeout')
+def advance_training(s,info):
+ # Pause only this exercise. Never clear or rewrite its pending delivery.
+ if (D/'exercise-hold').exists():return
+ try:
+    exercise.advance(s,info,get,put,thread,answer,log)
+ except RuntimeError as error:
+    put('exercise-hold',dict(reason=type(error).__name__,writer=s.writer.identity,at=int(time.time())))
+    log('exercise held for reconciliation',type(error).__name__)
+
 def worker():
  from fence import current
  writer=current()
@@ -118,7 +127,7 @@ def worker():
         if (D/'cycle').exists():
             (D/'cycle').unlink();log('controlled restart');return
         if rc=='connected' and (D/'training').exists() and set(roles.values())=={'verified'}:
-            exercise.advance(s,info,get,put,thread,answer,log)
+            advance_training(s,info)
         local.receive(srv,s)
  finally:s.close()
 def supervise():
@@ -139,6 +148,7 @@ def report():
  h=get('health',{})
  if h:
     print('connection',h['connection'],'age',int(time.time())-h['time'],'seconds',h['roles'])
+ if (D/'exercise-hold').exists():print('exercise held',get('exercise-hold',{})['reason'])
  print('saved',len(get('threads',{})), 'training passed',sum(x['ok'] for x in get('exercise',[])))
 if __name__=='__main__':
  mode=sys.argv[1]

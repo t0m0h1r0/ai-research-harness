@@ -345,14 +345,17 @@ def guard(a,stack=None):
     import writer_guard
     work = os.path.realpath(a.mark_work or a.place)
     if not os.path.isdir(work) or not os.path.isdir(a.place):
-        raise Refuse("起動場所または印の場所が無い")
+        raise Refuse("起動場所または印の場所が無い（--mark-work を確認）")
     try:
+        if not os.path.samefile(a.place, work) and any(
+                os.path.lexists(os.path.join(a.place,name)) for name in (".arh-env",".arh-engine")):
+            raise Refuse("起動場所に担当記録があるため別の --mark-work は使用不可")
         if stack is not None:
             stack.enter_context(writer_guard.exclusive(work))
         writer_guard.check_claude(work)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
             writer_guard.Denied, writer_guard.role.Stop) as e:
-        raise Refuse(f"担当権限が確認できない：{e}") from e
+        raise Refuse(f"担当権限が確認できない（--mark-work を確認）：{e}") from e
 
 
 def main(argv: list[str] | None = None) -> int:
