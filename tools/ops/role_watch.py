@@ -18,42 +18,74 @@ def require(ok):
 
 
 class Watch:
-    def __init__(self, root):
-        self.root=Path(root)
-        self.root.mkdir(mode=0o700,parents=True,exist_ok=True)
-        self.path=self.root/"watch.sqlite"
-        with self.db() as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS roles(
+    @classmethod
+    def create(cls,root):
+        root=Path(root).absolute()
+        require(root==root.resolve())
+        root.mkdir(mode=0o700,parents=True,exist_ok=True)
+        path=root/"watch.sqlite"
+        path.touch(mode=0o600,exist_ok=False)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("""CREATE TABLE roles(
                 role TEXT PRIMARY KEY, halted INTEGER DEFAULT 0, pending TEXT,
                 last TEXT, state TEXT DEFAULT 'stopped')""")
-            db.execute("CREATE TABLE IF NOT EXISTS used(number TEXT PRIMARY KEY)")
-            db.executemany("INSERT OR IGNORE INTO roles(role) VALUES(?)",[(r,) for r in "PTNVK"])
+            db.execute("CREATE TABLE used(number TEXT PRIMARY KEY)")
+            db.execute("CREATE TABLE binding(role TEXT PRIMARY KEY, identity TEXT, location TEXT)")
+            for role in "PTNVK":
+                journal=Journal.create(root/(role+".sqlite"))
+                db.execute("INSERT INTO roles(role) VALUES(?)",(role,))
+                db.execute("INSERT INTO binding VALUES(?,?,?)",(role,journal.identity,str(root)))
+        return cls(root)
+
+    def __init__(self,root):
+        self.root=Path(root).absolute()
+        self.path=self.root/"watch.sqlite"
 
     @contextmanager
     def db(self):
-        with closing(sqlite3.connect(self.path)) as db, db:
+        require(self.path.resolve()==self.path and self.path.is_file())
+        with closing(sqlite3.connect(self.path.as_uri()+"?mode=rw",uri=True)) as db, db:
+            require(db.execute("SELECT count(*) FROM binding WHERE location=?",
+                               (str(self.root),)).fetchone()==(5,))
             yield db
 
+    def journal(self,role):
+        require(role in tuple("PTNVK"))
+        record=Journal(self.root/(role+".sqlite"))
+        with self.db() as db:
+            require(db.execute("SELECT identity FROM binding WHERE role=?",(role,)).fetchone()
+                    ==(record.identity,))
+        return record
+
     @contextmanager
-    def lock(self):
-        with (self.root/"watch.lock").open("a") as stream:
+    def lock(self,role):
+        require(role in tuple("PTNVK") and self.path.is_file())
+        with (self.root/(role+".lock")).open("a") as stream:
             fcntl.flock(stream,fcntl.LOCK_EX|fcntl.LOCK_NB)
             yield
 
-    def status(self):
+    def status(self,only=None):
         with self.db() as db:
-            return {r:dict(halted=bool(h),pending=p,last=l,state=s)
-                    for r,h,p,l,s in db.execute("SELECT * FROM roles ORDER BY role")}
+            rows={r:dict(halted=bool(h),pending=p,last=l,state=s)
+                  for r,h,p,l,s in db.execute("SELECT * FROM roles ORDER BY role") if not only or r==only}
+        require(len(rows)==(1 if only else 5))
+        for r,item in rows.items():
+            with self.journal(r).db() as db:
+                pending=db.execute("SELECT number FROM operations WHERE status='pending'").fetchone()
+                if pending:
+                    require(item["pending"] in (None,pending[0]))
+                    item.update(pending=pending[0],state="pending")
+        return rows
 
-    def halt(self, role, value):
-        require(role in tuple("PTNVK") and type(value) is bool)
-        with self.lock(), self.db() as db:
-            db.execute("UPDATE roles SET halted=? WHERE role=?",(value,role))
+    def halt(self,role,value,identity):
+        require(type(value) is bool and self.journal(role).identity==identity)
+        with self.db() as db:
+            require(db.execute("UPDATE roles SET halted=? WHERE role=?",(value,role)).rowcount==1)
 
     def tick(self, role, host):
         # One approval for one named start. No approval means no restart.
-        with self.lock():
-            state=self.status()[role]
+        with self.lock(role):
+            state=self.status(role)[role]
             if state["halted"]:
                 return "halted"
             team=engine_profile.compile_team()
@@ -78,7 +110,7 @@ class Watch:
                                                  engine=engine,model=row[engine],ready=True))
                     require(writer.check()==epoch)
                     if state["pending"]:
-                        if Journal(self.root/(role+".sqlite")).state(token)!="verified":
+                        if self.journal(role).state(token)!="verified":
                             return "verify"
                     finish(token)
                     return "running"
@@ -92,9 +124,10 @@ class Watch:
                                     handoff=handoff,model=row[engine],boot=boot,
                                     previous=state["last"]),sort_keys=True,ensure_ascii=False).encode()
             ticket=host.authorized(role,message)
+            require(ticket.previous==(state["last"] or ""))
             require(ticket.verb=="start" and ticket.role==role and ticket.generation==epoch
                     and ticket.source==engine and ticket.target==engine and ticket.number!=state["last"])
-            record=Journal(self.root/(role+".sqlite"))
+            record=self.journal(role)
             # The host may only consume the exact bytes approved above.
             self_watch=self
             class Start:
@@ -109,6 +142,8 @@ class Watch:
                     return host.boot_id==boot and host.list_role(role)==[] and host.handoff(role)==handoff
                 def start_one(self,t):
                     with self_watch.db() as db:
+                        db.execute("BEGIN IMMEDIATE")
+                        require(db.execute("SELECT halted FROM roles WHERE role=?",(role,)).fetchone()==(0,))
                         db.execute("INSERT INTO used VALUES(?)",(t.number,))
                         db.execute("UPDATE roles SET pending=?,state='pending' WHERE role=?",(t.number,role))
                     host.start_one(t,message)
@@ -122,12 +157,29 @@ class Watch:
             return "started"
 
     def reconcile(self, role, observer):
-        with self.lock():
-            token=self.status()[role]["pending"]
+        with self.lock(role):
+            token=self.status(role)[role]["pending"]
             require(token)
             t=observer.decision(token)
             require(t.role==role and t.number==token and t.verb=="start")
-            return Journal(self.root/(role+".sqlite")).confirm(t,observer)
+            result=self.journal(role).confirm(t,observer)
+            with self.db() as db:
+                db.execute("UPDATE roles SET pending=?,state='pending' WHERE role=?",(token,role))
+            return result
+
+    def close_unstarted(self,role,token,note):
+        # Operator only, after external review. Retain the consumed number.
+        require(isinstance(note,str) and note.strip())
+        with self.lock(role):
+            state=self.status(role)[role]
+            require(state["halted"] and token and state["pending"]==token)
+            with self.journal(role).db() as db:
+                db.execute("CREATE TABLE IF NOT EXISTS closures(number TEXT PRIMARY KEY,note TEXT)")
+                require(db.execute("UPDATE operations SET status='cancelled' WHERE number=? AND status='pending'",
+                                   (token,)).rowcount==1)
+                db.execute("INSERT INTO closures VALUES(?,?)",(token,note))
+            with self.db() as db:
+                db.execute("UPDATE roles SET pending=NULL,last=?,state='stopped' WHERE role=?",(token,role))
 
     def run(self,role,host,stop,interval=10):
         failures=0
@@ -139,9 +191,9 @@ class Watch:
                 failures=0
             except Exception as e:
                 failures+=1
+                print("ALERT",role,type(e).__name__,failures,file=sys.stderr,flush=True)
                 with self.db() as db:
                     db.execute("UPDATE roles SET state='hold' WHERE role=?",(role,))
-                print("ALERT",role,type(e).__name__,failures,file=sys.stderr,flush=True)
             stop.wait(min(300,interval*2**min(5,failures)))
 
 
@@ -150,10 +202,11 @@ if __name__=="__main__":
     parser.add_argument("root")
     parser.add_argument("action",choices=("halt","resume","status"))
     parser.add_argument("role",nargs="?",choices=tuple("PTNVK"))
+    parser.add_argument("--identity")
     args=parser.parse_args()
     watch=Watch(args.root)
     if args.action!="status":
         if not args.role:
             parser.error("name one role")
-        watch.halt(args.role,args.action=="halt")
+        watch.halt(args.role,args.action=="halt",args.identity)
     print(json.dumps(watch.status(),sort_keys=True))

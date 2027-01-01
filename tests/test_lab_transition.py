@@ -50,8 +50,9 @@ class Approvals(unittest.TestCase):
         self.path=Path(tmp.name)/"ops.db"
         self.sim=Simulation()
         self.doc=b"isolated plan"
+        self.journal=Journal.create(self.path)
         self.ticket=Ticket("1",self.sim.commit,hashlib.sha256(self.doc).hexdigest(),
-                           "isolated","switch",1,"claude","codex")
+                           "isolated","switch",1,"claude","codex",self.journal.identity)
         self.sim.tickets["1"]=self.ticket
 
     def test_one_shot(self):
@@ -69,6 +70,10 @@ class Approvals(unittest.TestCase):
             Journal(self.path).confirm(t,Observer(self.sim))
             self.assertEqual(Journal(self.path).execute(t,self.doc,self.sim),"unchanged")
         self.assertEqual(self.sim.current,("claude",3))
+        self.sim.current=("codex",2)
+        self.sim.tickets["3"]=replace(inverse,number="3")
+        with self.assertRaises(Hold):
+            self.journal.execute(self.sim.tickets["3"],self.doc,self.sim)
         self.assertEqual(len(self.sim.events),2)
 
     def test_refuse(self):
@@ -90,3 +95,43 @@ class Approvals(unittest.TestCase):
         with self.assertRaises(Hold):
             Journal(self.path).execute(self.ticket,self.doc,self.sim)
         self.assertEqual(Journal(self.path).state("1"),"pending")
+
+    def test_loss(self):
+        import sqlite3
+        self.journal.execute(self.ticket,self.doc,self.sim)
+        data=self.path.read_bytes()
+        self.sim.current=("claude",1)
+        other=self.path.with_suffix(".other")
+        Journal.create(other)
+        with self.assertRaises(Hold):
+            Journal(other).execute(self.ticket,self.doc,self.sim)
+        for op in ("unlink","truncate","row","table","link","new"):
+            self.path.unlink(missing_ok=True)
+            self.path.write_bytes(data)
+            if op in ("row","table"):
+                with sqlite3.connect(self.path) as db:
+                    db.execute("DELETE FROM operations" if op=="row" else "DROP TABLE operations")
+            elif op=="truncate":
+                self.path.write_bytes(b"")
+            else:
+                self.path.unlink()
+                if op=="link":
+                    self.path.symlink_to(other)
+                if op=="new":
+                    Journal.create(self.path)
+            with self.subTest(op=op),self.assertRaises(Hold):
+                Journal(self.path).execute(self.ticket,self.doc,self.sim)
+        self.assertEqual(len(self.sim.events),1)
+
+    def test_ready_and_double_start(self):
+        self.sim.ready=lambda t:1
+        with self.assertRaises(Hold):
+            self.journal.execute(self.ticket,self.doc,self.sim)
+        self.sim.ready=lambda t:True
+        t=replace(self.ticket,verb="start",target="claude",role="V")
+        self.sim.tickets["1"]=t
+        self.journal.execute(t,self.doc,self.sim)
+        self.journal.confirm(t,Observer(self.sim))
+        self.sim.tickets["2"]=replace(t,number="2")
+        with self.assertRaises(Hold):
+            self.journal.execute(self.sim.tickets["2"],self.doc,self.sim)

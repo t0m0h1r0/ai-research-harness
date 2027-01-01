@@ -5,6 +5,9 @@ import hashlib
 import json
 import re
 import sqlite3
+from pathlib import Path
+import uuid
+from contextlib import contextmanager
 
 
 class Hold(RuntimeError):
@@ -21,19 +24,51 @@ class Ticket:
     generation: int
     source: str
     target: str
+    journal: str
     role: str = ""
+    previous: str = ""
     prior: str = ""
 
 
 class Journal:
-    def __init__(self,path):
-        self.path=path
-        with closing(sqlite3.connect(path)) as db:
-            db.execute("""CREATE TABLE IF NOT EXISTS operations(
+    @classmethod
+    def create(cls,path):
+        path=Path(path).absolute()
+        if path.resolve()!=path:
+            raise Hold("linked path")
+        path.touch(mode=0o600,exist_ok=False)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE identity(id TEXT, path TEXT, count INTEGER)")
+            db.execute("INSERT INTO identity VALUES(?,?,0)",(uuid.uuid4().hex,str(path)))
+            db.execute("""CREATE TABLE operations(
                        number TEXT PRIMARY KEY, frozen TEXT NOT NULL, status TEXT NOT NULL)""")
+        return cls(path)
+
+    def __init__(self,path):
+        self.path=Path(path).absolute()
+        self.identity=None
+        with self.db():
+            pass
+
+    @contextmanager
+    def db(self):
+        if self.path.resolve()!=self.path or not self.path.is_file() or self.path.stat().st_nlink!=1:
+            raise Hold("missing or linked journal")
+        try:
+            with closing(sqlite3.connect(self.path.as_uri()+"?mode=rw",uri=True)) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                [(key,path,count)]=db.execute("SELECT * FROM identity")
+                if (path!=str(self.path) or self.identity not in (None,key) or
+                        not re.fullmatch("[0-9a-f]{32}",key) or
+                        db.execute("SELECT count(*) FROM operations").fetchone()[0]!=count):
+                    raise Hold("journal mismatch")
+                self.identity=key
+                yield db
+        except (sqlite3.Error,ValueError) as exc:
+            raise Hold("invalid journal") from exc
 
     def state(self,number):
-        with closing(sqlite3.connect(self.path)) as db:
+        with self.db() as db:
             row=db.execute("SELECT status FROM operations WHERE number=?",(number,)).fetchone()
         return row[0] if row else None
 
@@ -43,7 +78,7 @@ class Journal:
 
     def execute(self,ticket,document,adapter):
         # Only the controller supplies the decision source and fixed operations.
-        if (not isinstance(document,bytes) or not document.strip() or
+        if (ticket.journal!=self.identity or not isinstance(document,bytes) or not document.strip() or
                 not re.fullmatch("[1-9][0-9]*",ticket.number) or
                 not re.fullmatch("[0-9a-f]{40}",ticket.commit) or
                 hashlib.sha256(document).hexdigest()!=ticket.digest or
@@ -62,16 +97,23 @@ class Journal:
               bool(ticket.prior)!=(ticket.verb=="return")):
             raise Hold("invalid transition")
         frozen=self.freeze(ticket)
-        with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("BEGIN IMMEDIATE")
+        with self.db() as db:
             row=db.execute("SELECT frozen,status FROM operations WHERE number=?",(ticket.number,)).fetchone()
             if row:
                 if row==(frozen,"verified"):
                     return "unchanged"
                 raise Hold("consumed or ambiguous approval")
-            if db.execute("SELECT 1 FROM operations WHERE status!='verified'").fetchone():
+            if db.execute("SELECT 1 FROM operations WHERE status NOT IN ('verified','cancelled')").fetchone():
                 raise Hold("reconcile pending operation first")
+            history=[Ticket(**json.loads(f)) for f, in db.execute(
+                "SELECT frozen FROM operations ORDER BY rowid")]
+            if ticket.verb=="start":
+                starts=[t.number for t in history if t.verb=="start" and t.role==ticket.role]
+                if ticket.previous!=(starts[-1] if starts else ""):
+                    raise Hold("start needs exact predecessor")
             if ticket.prior:
+                if any(t.prior==ticket.prior for t in history):
+                    raise Hold("already returned")
                 prior=db.execute("SELECT frozen FROM operations WHERE number=?",(ticket.prior,)).fetchone()
                 if not prior:
                     raise Hold("unknown switch")
@@ -79,8 +121,9 @@ class Journal:
                 if (old.verb!="switch" or old.target!=ticket.source or old.source!=ticket.target
                         or old.generation+1!=ticket.generation):
                     raise Hold("not an inverse")
-            if adapter.owner()!=(ticket.source,ticket.generation) or not adapter.ready(ticket):
+            if adapter.owner()!=(ticket.source,ticket.generation) or adapter.ready(ticket) is not True:
                 raise Hold("stale or not ready")
+            db.execute("UPDATE identity SET count=count+1")
             db.execute("INSERT INTO operations VALUES(?,?,'pending')",(ticket.number,frozen))
         # Commit intent before the effect. Never replay after an ambiguous crash.
         if ticket.verb=="start":
@@ -93,7 +136,7 @@ class Journal:
         if (observer.verifier!="V" or observer.host!=ticket.host or observer.commit!=ticket.commit
                 or observer.evidence(ticket)!=self.freeze(ticket)):
             raise Hold("independent evidence required")
-        with closing(sqlite3.connect(self.path)) as db, db:
+        with self.db() as db:
             result=db.execute("UPDATE operations SET status='verified' WHERE number=? AND frozen=?",
                               (ticket.number,self.freeze(ticket)))
             if result.rowcount!=1:

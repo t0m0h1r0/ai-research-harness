@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import sqlite3
+from unittest.mock import Mock
 import unittest
 from unittest.mock import patch
 
@@ -60,7 +62,7 @@ class Lab:
     def authorized(self,r,msg):
         n=str(len(self.tickets)+1)
         t=Ticket(n,self.commit,hashlib.sha256(msg).hexdigest(),self.host,"start",
-                 self.generation,self.engine,self.engine,r)
+                 self.generation,self.engine,self.engine,self.ids[r],r,json.loads(msg)['previous'] or '')
         self.tickets[n]=t
         return t
     def decision(self,n):
@@ -94,7 +96,8 @@ class Supervision(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name)
         self.lab=Lab()
-        self.watch=Watch(self.root)
+        self.watch=Watch.create(self.root)
+        self.lab.ids={r:self.watch.journal(r).identity for r in "PTNVK"}
 
     def launch(self,r):
         self.assertEqual(self.watch.tick(r,self.lab),"started")
@@ -124,9 +127,9 @@ class Supervision(unittest.TestCase):
         self.assertEqual(len(self.lab.history),33)
 
     def test_halt_and_uncertainty(self):
-        self.watch.halt("P",True)
+        self.watch.halt("P",True,self.lab.ids["P"])
         self.assertEqual(Watch(self.root).tick("P",self.lab),"halted")
-        self.watch.halt("P",False)
+        self.watch.halt("P",False,self.lab.ids["P"])
         with patch.object(self.lab,"list_role",return_value=None), self.assertRaises(Hold):
             self.watch.tick("P",self.lab)
         with patch.object(self.lab,"start_one",side_effect=TimeoutError),self.assertRaises(TimeoutError):
@@ -152,3 +155,37 @@ class Supervision(unittest.TestCase):
             self.assertTrue(err.write.called)
         self.assertEqual(len(self.lab.history),1)
         self.assertEqual(self.watch.status()["V"]["state"],"running")
+
+    def test_parallel_halt_and_loss(self):
+        with self.watch.lock("P"):
+            self.launch("K")
+            self.watch.halt("P",True,self.lab.ids["P"])
+        with self.assertRaises(Hold):
+            Watch(self.root/"missing").halt("P",True,self.lab.ids["P"])
+        with self.assertRaises(Hold):
+            self.watch.halt("P",True,self.lab.ids["N"])
+        (self.root/"K.sqlite").unlink()
+        with self.assertRaises(Hold):
+            self.watch.tick("K",self.lab)
+
+    def test_crash_before_dispatch(self):
+        with patch.object(Journal,"execute",autospec=True,side_effect=self.crash), self.assertRaises(TimeoutError):
+            self.watch.tick("P",self.lab)
+        self.assertEqual(self.watch.status()["P"]["pending"],"1")
+        self.watch.halt("P",True,self.lab.ids["P"])
+        self.watch.close_unstarted("P","1","operator confirmed absence")
+        self.assertEqual(self.watch.journal("P").state("1"),"cancelled")
+        self.watch.halt("P",False,self.lab.ids["P"])
+        self.launch("P")
+
+    execute_original=staticmethod(Journal.execute)
+
+    def crash(self,j,t,m,a):
+        a.start_one=Mock(side_effect=TimeoutError)
+        return self.execute_original(j,t,m,a)
+
+    def test_corrupt_alert(self):
+        self.watch.path.write_bytes(b"invalid")
+        with patch("sys.stderr") as err, self.assertRaises(sqlite3.Error):
+            self.watch.run("P",self.lab,Mock(is_set=lambda:False))
+        self.assertIn("ALERT",str(err.write.call_args_list))
