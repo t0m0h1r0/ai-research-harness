@@ -49,7 +49,7 @@ def restore(snap,dest,expected):
     shutil.copytree(snap,dest)
     require(inventory(dest)==expected)
 
-def exercise(dest,auth,info):
+def exercise(dest,auth,info,online=None):
     bin=base/'.venv/bin'
     cmd=[bin/'bwrap','--unshare-net','--unshare-pid','--die-with-parent','--new-session',
          '--cap-drop','ALL','--ro-bind','/usr','/usr','--symlink','usr/lib','/lib',
@@ -60,6 +60,10 @@ def exercise(dest,auth,info):
     cmd+=['--chdir','/roles','--clearenv','--setenv','HOME','/tmp','--setenv','CODEX_HOME','/data',
           '--setenv','PATH','/cli:/usr/bin:/bin','--','/cli/codex','app-server','--listen','stdio://',
           '--disable','shell_tool','--disable','unified_exec']
+    if online:
+        cmd.remove('--unshare-net')
+        for path in ('/etc/resolv.conf','/etc/hosts','/etc/ssl'):
+            cmd[1:1]=['--ro-bind',path,path]
     login=subprocess.run(cmd[:cmd.index('app-server')]+['login','status'],capture_output=True,timeout=25)
     require(login.returncode==0 and b'ChatGPT' in login.stdout+login.stderr)
     with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True) as p:
@@ -93,6 +97,7 @@ def exercise(dest,auth,info):
                 require(any(x.get('text','').strip('。 \n`')==item['word'] for t in turns for x in t['items'] if x['type']=='agentMessage'))
                 results[r]=[(t['id'],[x.get('text') for x in t['items'] if x['type']=='agentMessage']) for t in turns]
             require(set(call('thread/loaded/list',limit=100)['data'])=={v['id'] for v in info.values()})
+            if online: online(call,results)
             return results
         finally:
             p.terminate()
