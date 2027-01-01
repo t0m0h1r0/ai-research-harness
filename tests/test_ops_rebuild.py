@@ -156,8 +156,8 @@ elif name == "ledger.sh" and a[0] == "meter":
 
 
 class Person(rebuild.Human):
-    def __init__(self, there=True, may="yes", trial="trial"):
-        self.may, self.trial = may, trial
+    def __init__(self, there=True, may="yes", trial="trial", second="trial"):
+        self.may, self.trial, self.second = may, trial, second
         self.there, self.asked = there, []
 
     def present(self):
@@ -168,6 +168,8 @@ class Person(rebuild.Human):
         for key, text in rebuild.KEYS.items():
             if question == text:
                 return SECRETS[key]
+        if "もう 1 つ起こします" in question:
+            return self.second
         if "trial と打つ" in question:
             return self.trial
         return self.may if "P を止めた印" in question else "yes"
@@ -908,7 +910,7 @@ class Rebuild(unittest.TestCase):
 
     def test_trial_not_started_if_writes_not_refused(self):
         self.isolated()
-        code, out = self.trial(person=Person(may="no"))      # P の起動の手前まで
+        code, out = self.trial(person=Person(second="no"))   # P の起動の手前まで
         self.assertEqual(code, 3, out)
         repos = [rebuild.Ctx(rebuild.parse(["check", "--root", self.root, "--profile", os.path.join(self.root, "profile")]),
                              Person()).repo(n)[0].removeprefix("https://github.com/").removesuffix(".git")
@@ -977,6 +979,57 @@ class Rebuild(unittest.TestCase):
         code, out = self.trial()                             # 直せば、同じ記録の続きで起こす
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.calls("tmux")), 1)
+
+    def test_trial_second_p_needs_word(self):
+        self.isolated()
+        for word in ("yes", "", "TRIAL"):
+            with self.subTest(word):
+                person = Person(second=word)
+                code, out = self.trial(person=person)
+                self.assertEqual(code, 3, out)
+                self.assertIn("段 9", out)
+                self.assertEqual(len([q for q in person.asked if "読むだけの試しの P を、もう 1 つ起こします" in q]), 1)
+                self.assertFalse([q for q in person.asked if "どこでも動いていませんか" in q])
+                self.assertEqual(self.calls("tmux"), [])
+
+    def test_trial_still_stops_on_p_hold(self):
+        self.isolated()
+        self.write("root/roles/P.hold", "0123abcd")
+        person = Person()
+        code, out = self.trial("--role-state", os.path.join(self.root, "root", "roles"), person=person)
+        self.assertEqual(code, 3, out)
+        self.assertIn("わざと止めた役", out)
+        self.assertFalse([q for q in person.asked if "もう 1 つ起こします" in q])
+        self.assertEqual(self.calls("tmux"), [])
+
+    def test_trial_not_started_if_tmux_server_there(self):
+        self.isolated()
+        rel = f"tmp/tmux-{os.geteuid()}/default"
+        self.write(rel, "")
+        self.refused("tmux の server が先に在る")
+        os.remove(os.path.join(self.root, rel))
+        there = rebuild.there
+
+        def no_look(path):
+            if path.endswith(rel):
+                raise PermissionError(path)
+            return there(path)
+
+        with mock.patch.object(rebuild, "there", no_look):
+            self.refused("socket が見られない")
+        self.assertEqual(self.calls("gh", "POST"), [])
+
+    def test_trial_stops_on_real_record(self):
+        self.isolated()
+        for record in ({"old_server_stopped": True}, {"sessions": {"p": "x"}}):
+            with self.subTest(list(record)):
+                self.write("var/lib/arh-rebuild/journal.json", json.dumps(record))
+                before = self.snapshot()
+                code, out = self.trial()
+                self.assertEqual(code, 1, out)
+                self.assertIn("--trial では続けない", out)
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse(os.path.exists(os.path.join(self.root, "state", "calls")))
 
 
 if __name__ == "__main__":

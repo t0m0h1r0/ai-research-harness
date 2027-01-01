@@ -903,6 +903,10 @@ def p_may_start(c: Ctx) -> None:
         why = "指定の場所が空か、印の置き場と分からない"
     if "p" in c.journal.get("sessions", {}):
         why += "。この台本が前に P を起こした記録が在る"
+    if c.a.trial:                                    # 今の P は動いているので、「動いていない」とは聞かない
+        if c.human.ask(f"見た結果：{why}。読むだけの試しの P を、もう 1 つ起こします。今の P は動いたままです（起こすなら trial と打つ）") != "trial":
+            raise Stop("読むだけの試しの P を起こす確認が無いので、起こさない", 3)
+        return
     if c.human.ask(f"見た結果：{why}。P を止めた印は無く、P の会話はどこでも動いていませんか（起こすなら yes。ほかは起こさない）") != "yes":
         raise Stop("P が止まっている事を確かめられないので、起こさない", 3)
 
@@ -937,6 +941,16 @@ def trial_isolated(c: Ctx) -> None:
         raise refuse("/dev に GPU の装置が在る")
     if names_in(c.at("/sys")):
         raise refuse("/sys が空でない")
+
+
+def trial_no_tmux(c: Ctx) -> None:
+    """tmux の server が先に在ると、会話はその server の権限で起きる。起こす命令が使う既定の socket が在れば止まる。"""
+    try:
+        found = there(c.at(f"/tmp/tmux-{os.geteuid()}/default"))
+    except OSError as e:
+        raise refuse(f"tmux の socket が見られない（{type(e).__name__}）") from None
+    if found:
+        raise refuse("tmux の server が先に在る（socket が在る）")
 
 
 def trial_read_only(c: Ctx) -> None:
@@ -993,6 +1007,7 @@ def trial_guard(c: Ctx) -> None:
     if c.a.until != "p" or c.engines != ("claude",):
         raise refuse("P だけ（--engine claude --until p）でない")
     trial_isolated(c)
+    trial_no_tmux(c)
     trial_read_only(c)
     trial_settings(c)                                # 書くのは、ほかが通った後
 
@@ -1161,6 +1176,8 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
         else:
             if c.journal.get("trial") and not a.trial:
                 raise Stop("試しの記録が在る。--trial 無しでは続けない")
+            if a.trial and not c.journal.get("trial") and (c.journal.get("old_server_stopped") or c.journal.get("sessions")):
+                raise Stop("試しでない、前の記録が在る。--trial では続けない")
             for i, (name, check, do, _, hint) in enumerate(STEPS):
                 if a.until and i == 10:
                     break
