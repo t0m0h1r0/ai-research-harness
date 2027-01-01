@@ -1,20 +1,23 @@
 """Explicit resource policy. No claim of benchmark equivalence."""
 import time
 
-MODEL='gpt-6.3-astra'
-PRIMARY={'P':'high','T':'high','N':'medium','V':'high','K':'medium'}
-# Not a grant to spawn. Reserved for a future isolated auxiliary runner.
-AUXILIARY={'opus':'high','sonnet':'medium','fable':'xhigh'}
+ASTRA='gpt-6.3-astra'
+SOL='gpt-6.2-sol'
+PRIMARY={'P':(ASTRA,'medium'),'T':(ASTRA,'medium'),
+         'N':(SOL,'medium'),'V':(SOL,'high'),'K':(SOL,'medium')}
+# Reserved mapping only. This does not enable subagents.
+AUXILIARY={'opus':(ASTRA,'medium'),'sonnet':(SOL,'medium'),'fable':(ASTRA,'xhigh')}
 
 def policy(role):
-    return {'model':MODEL,'effort':PRIMARY[role]}
+    model,effort=PRIMARY[role]
+    return {'model':model,'effort':effort}
 
 def matches(thread,r):
-    return (thread['model'],thread['reasoningEffort'])==(MODEL,PRIMARY[r])
+    return (thread['model'],thread['reasoningEffort'])==PRIMARY[r]
 
 def sync(remote):
     models=remote.call('model/list',limit=100)['data']
-    supported={e['reasoningEffort'] for m in models if m['model']==MODEL for e in m['supportedReasoningEfforts']}
+    supported={(m['model'],e['reasoningEffort']) for m in models for e in m['supportedReasoningEfforts']}
     if not set(PRIMARY.values()).union(AUXILIARY.values())<=supported:
         raise RuntimeError('model policy unavailable')
     def read(r):

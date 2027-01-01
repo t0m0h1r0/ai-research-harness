@@ -60,6 +60,6 @@ schedule は管理権限で既存設定と一致する時だけ再適用でき�
 実モデルを使う別試験では、既存の transfer.py と同様に vault open の復号済み会話を SSH 経由で python3 -B live.py NEW LIVE JOB の標準入力に送る。GitHub API はテスト用に差し替え、基盤の envmark と role.writer_state で送信直前に権限を照合する。許可のない書き込み、解放中、古い世代を検査。Git・SQLite は演習専用、予約・成果等は合成データ。外部の実計算台帳・定期処理・既存セッションを強制停止する仕組みは含まない。
 
 ## モデルの初期配分
-Codexの5役は gpt-6.3-astra の P・T・V high、N・K medium。V は独立した副が使えない前提で深くする。Claude の統括演習は claude-opus-5-6 high。
+Codexの5役は P・T が gpt-6.3-astra medium、N・K が gpt-6.2-sol medium、V が gpt-6.2-sol high。V は独立した副が使えない前提で深くする。Claude の統括演習は claude-opus-5-6 high。
 稼働済みLabは remote-lab 内で python3 -B model_policy.py を実行する。利用可能モデルと5会話の待機を事前確認し、不一致の設定だけ更新する。同一設定なら更新ゼロ。API障害時の全件同時更新は保証しない。
 副の対応表は将来用で、起動は無効のまま。異なるモデル間の性能同等性は未測定。
