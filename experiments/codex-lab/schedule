@@ -7,6 +7,7 @@ for path in "$1" "$2" "$3"; do [[ "$path" =~ ^/[a-zA-Z0-9._/-]+$ ]]; done
 test -f "$1/remote-lab/daily.py"
 test -s "$2/recipient"
 test -s "$3/remote-lab/state/threads"
+[[ "$HOME" =~ ^/[a-zA-Z0-9._/-]+$ ]]
 unit=crest-codex-lab-vault
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
@@ -16,6 +17,7 @@ Description=Encrypted Codex Lab snapshot
 After=network-online.target
 [Service]
 Type=oneshot
+Environment=HOME=$HOME
 UMask=0077
 Nice=15
 NoNewPrivileges=yes
