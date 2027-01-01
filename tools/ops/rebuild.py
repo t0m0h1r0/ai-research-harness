@@ -7,16 +7,19 @@
 終了の値：0 済み／1 違う・失敗／2 まだ無い・使い方の誤り／3 未（人の手が要る・残りが在る）。
 在る物は消さず、上書きしない。認証の中身は読まない。画面には道・氏名・宛先を出さない（命令の出力は状態の置き場の log）。
 版・モデル・役は正本（project.toml・engines.toml・lock）、入れる道具の固定は rebuild-pins.toml から読む。固定が無い物は止まる。
---root は試験用：全部の道をその下に移し、その外への書き込みと、その外の命令を断る。
+--root は試験専用で、本物の命令を呼ばない：印（.rebuild-test-root）の在る、OS の木でない場所だけを受け、全部の道をその下に移し、
+命令はその下に在る物（偽物）だけを、移した HOME と PATH で流す。その外への書き込みは断る。
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 import platform
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -34,6 +37,7 @@ import role_start  # noqa: E402
 
 DONE, TODO, DIFF = "済み", "未", "違う"
 ORDER = "pkvtn"          # 起こす順（#375 の段 9）。役の一覧そのものは project.toml
+MARK = ".rebuild-test-root"   # --root の直下に要る印（試験が作る）
 LOST = "戻らない物：push していない変更、会話の履歴、走りの生の状態（研究の 8141322690：計算し直し）、役の私的な控え、認証。"
 AI_ENV = ("CLAUDECODE", "CODEX_SANDBOX", "CODEX_THREAD_ID")   # AI の道具の中から流した印（在れば、人の手とは数えない）
 
@@ -58,12 +62,14 @@ class Ctx:
     def __init__(self, a: argparse.Namespace, human: Human):
         self.a, self.human, self.rows = a, human, []
         self.root = os.path.realpath(a.root) if a.root else ""
-        if self.root == os.sep:
-            raise Stop("--root に / は使えない", 2)
+        if self.root and (self.root == os.sep or not os.path.isfile(os.path.join(self.root, MARK))
+                          or any(there(os.path.join(self.root, p)) for p in ("usr/bin", "etc/os-release"))):
+            raise Stop(f"--root は試験用：直下に {MARK} が在り、OS の木でない場所だけ", 2)
         if a.profile and not self.root:
             raise Stop("--profile は、--root の時だけ", 2)
-        at = lambda p: self.root + p if self.root else p                                     # noqa: E731
-        self.home = at("/home") if self.root else os.path.expanduser("~")
+        self.at = at = lambda p: self.root + p if self.root else p                           # noqa: E731
+        self.home = os.path.join(self.root, "root") if self.root else os.path.expanduser("~")
+        self.users = at("/home")
         self.opt, self.proc, self.etc = at("/opt"), at("/proc"), at("/etc")
         self.bin, self.statedir, self.lean = at("/usr/local/bin"), at("/var/lib/arh-rebuild"), at("/opt/crest-lean")
         self.path = os.pathsep.join([self.bin, at("/bin")]) if self.root else os.environ.get("PATH", os.defpath)
@@ -89,23 +95,39 @@ class Ctx:
                 raise Stop("移し先（--root）の外を使おうとした")
         return path
 
+    def claim(self, path: str) -> None:
+        """作る前に、段 0 が見る先の名を journal に控える。控える前から在る物は、この台本の物にしない。"""
+        made = self.journal.get("made", [])
+        new: list[str] = []
+        for label, w in watched(self):
+            if (path == w or path.startswith(w + os.sep)) and w not in made + new:
+                if there(w):
+                    raise Stop(f"{label} が、この台本が作る前から在る")
+                new.append(w)
+        if new:
+            self.note(made=made + new)
+
     def mkdir(self, path: str, mode: int = 0o755) -> str:
-        os.makedirs(self.inside(path), mode=mode, exist_ok=True)
+        self.claim(self.inside(path))
+        os.makedirs(path, mode=mode, exist_ok=True)
         return path
 
     def put(self, path: str, data: bytes, mode: int = 0o600) -> None:
-        """無ければ書く。同じなら何もしない。違えば止まる。"""
+        """無ければ書く。同じなら何もしない。違えば止まる。後から出来た物も上書きしない。"""
         self.inside(path)
-        if os.path.lexists(path):
-            if os.path.islink(path) or read(path) != data:
-                raise Stop(f"{os.path.basename(path)} が在り、中身が違う（上書きしない）")
-            return
-        self.mkdir(os.path.dirname(path))
-        fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".new-", dir=os.path.dirname(path))
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
+        if not os.path.lexists(path):
+            self.mkdir(os.path.dirname(path))
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+            except FileExistsError:
+                pass                                              # 下で中身を照らす
+            else:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                os.chmod(path, mode)
+                return
+        if os.path.islink(path) or read(path) != data:
+            raise Stop(f"{os.path.basename(path)} が在り、中身が違う（上書きしない）")
 
     def note(self, **kw) -> None:
         self.journal.update(kw)
@@ -127,13 +149,13 @@ class Ctx:
 
     def env(self) -> dict[str, str]:
         if not self.root:
-            return dict(os.environ)
-        return {"PATH": self.path, "HOME": self.home, "GIT_CONFIG_GLOBAL": os.path.join(self.home, ".gitconfig"), "LANG": "C.UTF-8"}
+            return {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+        return {"PATH": self.path, "HOME": self.home, "GIT_CONFIG_GLOBAL": os.path.join(self.home, ".gitconfig"), "LANG": "C.UTF-8", "PYTHONDONTWRITEBYTECODE": "1"}
 
-    def run(self, *cmd: str, cwd: str | None = None, timeout: int = 1800) -> tuple[int, str]:
+    def run(self, *cmd: str, cwd: str | None = None, timeout: int = 1800, env: dict[str, str] | None = None) -> tuple[int, str]:
         """(終了, 標準出力)。出力は画面に出さない。"""
         try:
-            p = subprocess.run([self.tool(cmd[0]), *cmd[1:]], capture_output=True, text=True, env=self.env(), cwd=cwd,
+            p = subprocess.run([self.tool(cmd[0]), *cmd[1:]], capture_output=True, text=True, env=env or self.env(), cwd=cwd,
                                stdin=subprocess.DEVNULL, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired):
             return 127, ""
@@ -234,11 +256,36 @@ def fetch(c: "Ctx", name: str) -> str:
 
 
 # ---- 段 0 照らし ----
-def existing(c: Ctx) -> list[str]:
-    seen = {"共有の道具": c.tool_dir, "共有の hook": os.path.join(c.opt, "arh-hooks"), "非公開の設定": c.local, "Lean の共有": c.lean,
-            "体制": c.place, "研究のクローン": c.research(), "venv": c.venv, "Claude の利用者の場所": os.path.join(c.home, ".claude")}
-    out = [k for k, p in seen.items() if os.path.lexists(p)]
-    return out + [n for n in ("claude", "codex") if c.which(n)]
+def there(path: str) -> bool:
+    """在るか。見られない時は例外（無いとは数えない）。"""
+    try:
+        os.lstat(path)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return True
+
+
+def watched(c: Ctx) -> list[tuple[str, str]]:
+    """段 0 が見る先（呼び名, 道）。この台本が作る物は、作る前に claim で控える。"""
+    j = os.path.join
+    out = [("共有の道具", c.tool_dir), ("共有の hook", j(c.opt, "arh-hooks")), ("非公開の設定", c.local), ("Lean の共有", c.lean),
+           ("旧い体制の場所", c.at("/srv/arh")), ("旧い体制の状態", c.at("/var/lib/arh")),
+           ("体制", c.place), ("既定の体制の場所", j(c.home, "team")), ("共通の場所", j(c.home, "work")),
+           ("研究のクローン", c.research()), ("venv", c.venv),
+           ("Claude の利用者の場所", j(c.home, ".claude")), ("Codex の利用者の場所", j(c.home, ".codex"))]
+    try:
+        others = sorted(os.listdir(c.users))
+    except FileNotFoundError:
+        others = []
+    for h in (j(c.users, n) for n in others):
+        if h != c.home:
+            out += [("ほかの利用者の体制", j(h, "team")), ("ほかの利用者の .claude", j(h, ".claude"))]
+    for name in ("claude", "codex"):
+        out += [(name, j(d, name)) for d in (j(c.home, ".local", "bin"), c.bin, c.at("/usr/bin"))]
+        found = c.which(name)
+        if found:
+            out.append((name, found))
+    return out
 
 
 def here(c: Ctx) -> dict:
@@ -246,11 +293,18 @@ def here(c: Ctx) -> dict:
 
 
 def check0(c: Ctx):
-    started = c.journal.get("started")
-    if started:
-        return (DONE, "") if started == here(c) else (DIFF, "前の続きと、場所か道具の指定が違う")
-    found = existing(c)
-    return (DIFF, "空のサーバでない：" + "・".join(found)) if found else (TODO, "")
+    """照らせない時は「違う」。続きの回も、在る物を見直す。"""
+    try:
+        started = c.journal.get("started")
+        if started and started != here(c):
+            return DIFF, "前の続きと、場所か道具の指定が違う"
+        made = c.journal.get("made", [])
+        found = list(dict.fromkeys(label for label, p in watched(c) if p not in made and there(p)))
+        if found:
+            return DIFF, ("この台本が作った物でない物が在る：" if started else "空のサーバでない：") + "・".join(found)
+        return (DONE, "") if started else (TODO, "空のサーバ")
+    except Exception as e:                       # noqa: BLE001  通る側に倒さない
+        return DIFF, f"照らせない（{type(e).__name__}）"
 
 
 def do0(c: Ctx):
@@ -292,7 +346,7 @@ def check1(c: Ctx):
 
 def do1(c: Ctx):
     c.must("apt-get", "update")
-    c.must("apt-get", "install", "-y", *packages(c))
+    c.must("apt-get", "install", "-y", "--no-remove", *packages(c))
 
 
 # ---- 段 2 AI の道具 ----
@@ -306,6 +360,8 @@ def check2(c: Ctx):
 
 
 def do2(c: Ctx):
+    c.claim(os.path.join(c.home, ".claude"))                      # claude を 1 度でも流すと出来る
+    c.claim(os.path.join(c.bin, "claude"))
     c.mkdir(c.bin)
     tmp = fetch(c, "claude_code")
     os.chmod(tmp, 0o755)
@@ -316,8 +372,15 @@ def do2(c: Ctx):
 LOGINS = (("gh", ("auth", "status"), ("auth", "login")), ("claude", ("auth", "status"), ("auth", "login")))
 
 
+def program(c: Ctx, name: str) -> str:
+    """claude は、段 2 で照らした場所の物だけを流す。"""
+    return os.path.join(c.bin, "claude") if name == "claude" else name
+
+
 def logged(c: Ctx, name: str, status: tuple) -> bool:
-    return bool(c.which(name)) and c.run(name, *status, timeout=60)[0] == 0
+    p = program(c, name)
+    have = os.path.isfile(p) if os.sep in p else c.which(p)
+    return bool(have) and c.run(p, *status, timeout=60)[0] == 0
 
 
 def check3(c: Ctx):
@@ -332,7 +395,7 @@ def do3(c: Ctx):
         raise Stop("ログインと確認は人が要る。端末で、同じ命令を流す", 3)
     for name, status, login in LOGINS:
         if not logged(c, name, status):
-            if subprocess.run([c.tool(name), *login], env=c.env()).returncode or not logged(c, name, status):
+            if subprocess.run([c.tool(program(c, name)), *login], env=c.env()).returncode or not logged(c, name, status):
                 raise Stop(f"{name} のログインが済んでいない", 3)
     if not c.journal.get("old_server_stopped"):
         repo = c.repo("research")[0].removeprefix("https://github.com/").removesuffix(".git")
@@ -379,7 +442,7 @@ def check4(c: Ctx):
         return TODO, "途中"
     h = head(c, "HEAD")
     pinned = (read(os.path.join(c.local, "pin")) or b"").decode().strip()
-    if not h or h != head(c, f"refs/tags/{tag}^{{commit}}") or pinned != h:
+    if not h or h != c.journal.get("tool_commit") or h != head(c, f"refs/tags/{tag}^{{commit}}") or pinned != h:
         return DIFF, "版か pin が違う"
     return (DONE, "") if hooks_registered(c) else (DIFF, "利用者の設定の hook が無い（在る設定は書き換えない。人が 2 つ足す）")
 
@@ -400,10 +463,16 @@ def do4(c: Ctx):
         c.note(tag=tag)
     if not os.path.lexists(c.tool_dir):
         c.mkdir(c.opt)
+        c.claim(c.tool_dir)
         c.git("clone", "-q", url, c.inside(c.tool_dir))
     want = head(c, f"refs/tags/{tag}^{{commit}}")
     if not want:
         raise Stop("共有の道具に、タグが無いか読めない（人が退けてから、同じ命令）")
+    # 正本にもリリースの行にも commit の固定は無い。最初に入れた 40 桁を控え、後で違えば止まる
+    if c.journal.get("tool_commit", want) != want:
+        raise Stop("タグの commit が、最初に控えた物と違う（人が見る）")
+    c.note(tool_commit=want)
+    print(f"== 共有の道具：{tag} = {want}（公開の値と人が照らせる）", file=sys.stderr)
     if head(c, "HEAD") != want:
         c.must("git", "-C", c.tool_dir, "checkout", "-q", "--detach", f"refs/tags/{tag}")
     src = lambda *p: read(os.path.join(c.tool_dir, *p))                                     # noqa: E731
@@ -520,7 +589,7 @@ def check6(c: Ctx):
         rc, url = c.run("git", "--no-optional-locks", "-C", c.research(), "remote", "get-url", "origin")
         if rc or url.strip() != c.repo("research")[0]:
             return DIFF, "研究のクローンの取り先が違う"
-    if os.path.lexists(c.venv) and not c.journal.get("venv_ours"):
+    if os.path.lexists(c.venv) and c.venv not in c.journal.get("made", []):
         return DIFF, "venv が在るが、この台本の記録が無い"
     done = c.journal.get("venv_lock")
     if done and done != sha(lock_file(c)):
@@ -529,7 +598,7 @@ def check6(c: Ctx):
         return TODO, ""
     if "lean" not in c.a.extras:
         return DONE, ""
-    if os.path.lexists(c.lean) and not c.journal.get("lean_ours"):
+    if os.path.lexists(c.lean) and c.lean not in c.journal.get("made", []):
         return DIFF, "Lean の共有が在るが、この台本の記録が無い"
     got, p = c.journal.get("lean"), pin(c, "elan")
     if not got:
@@ -541,7 +610,6 @@ def lean(c: Ctx):
     """固定の elan を取って Lean の共有の場所に入れ、研究の formal/check.py setup。"""
     home = os.path.join(c.lean, "elan")
     env = {"ELAN_HOME": home}
-    c.note(lean_ours=True)
     c.mkdir(home)
     p = pin(c, "elan")
     if not p:
@@ -565,12 +633,13 @@ def lean(c: Ctx):
 def do6(c: Ctx):
     if not os.path.lexists(c.research()):
         c.mkdir(c.common)
-        c.git("clone", "-q", c.repo("research")[0], c.inside(c.research()))
+        c.claim(c.research())
+        c.git("clone","-q", c.repo("research")[0], c.inside(c.research()))
     if not c.journal.get("venv_lock"):
         lock = lock_file(c)
         if not sha(lock):
             raise Stop("lock が無い")
-        c.note(venv_ours=True)
+        c.claim(c.venv)
         c.must(c.python(), "-m", "venv", c.inside(c.venv))
         c.must(os.path.join(c.venv, "bin", "pip"), "install", "--require-hashes", "-r", lock)
         c.note(venv_lock=sha(lock))
@@ -591,6 +660,7 @@ def check7(c: Ctx):
 
 def do7(c: Ctx):
     c.mkdir(os.path.dirname(c.place))
+    c.claim(c.place)
     c.must(*team(c, "build", c.inside(c.place), "--host-file", os.path.join(c.statedir, "HOST.md"), "--clones", "--opt", c.opt))
 
 
@@ -628,11 +698,30 @@ def do8(c: Ctx):
 
 
 # ---- 段 9 起動 ----
-def listed(c: Ctx) -> list[str]:
+# この台本が起こすのは P 統括だけ。ほかの役は、いつも tools/ops/role_start.py の道で起こす（続けて効く道は #346：この版は呼ばない）。
+SESSION_ENV = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "USER", "LOGNAME", "SHELL")   # 役の会話へ渡す物だけ（認証の変数は継がない）
+
+
+@contextlib.contextmanager
+def only_env(env: dict[str, str]):
+    """role_start.listing は env を受けないので、呼ぶ間だけ替える。"""
+    saved = dict(os.environ)
     try:
-        return [r.lower() for r, _ in role_start.listing(c.tool("claude"), c.place)]
+        os.environ.clear()
+        os.environ.update(env)
+        yield
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def listed(c: Ctx) -> list[str]:
+    claude = c.tool(program(c, "claude"))
+    try:
+        with only_env(c.env()):
+            return [r.lower() for r, _ in role_start.listing(claude, c.place)]
     except role_start.Refuse as e:
-        raise Stop(str(e)) from None
+        raise Stop(f"{e}。起こさない。人が見る：P の会話は動いていますか", 3) from None
 
 
 def seen(c: Ctx, session: str) -> set[str]:
@@ -641,12 +730,14 @@ def seen(c: Ctx, session: str) -> set[str]:
 
 
 def check9(c: Ctx):
-    if not c.which("claude") or not os.path.isdir(c.place):
+    if not os.path.isfile(program(c, "claude")) or not os.path.isdir(c.place):
         return TODO, ""
     now, sessions = listed(c), c.journal.get("sessions", {})
     for r in c.roles():
         if now.count(r) > 1:
             return DIFF, f"{r.upper()} の会話が複数"
+        if r == "p" and r in now and r not in sessions:
+            return DIFF, "P の会話が既に動いている（この台本が起こした記録が無い）。起こさない"
         if r in now and r in sessions and seen(c, sessions[r]) != {c.project()["roles"][r]["model"]}:
             return DIFF, f"{r.upper()} の版が違うか読めない（人が見て止める）"
     lack = [r.upper() for r in c.roles() if r not in now]
@@ -655,30 +746,55 @@ def check9(c: Ctx):
 
 def again(c: Ctx, until: str | None = None) -> str:
     extra = f" --with {','.join(sorted(c.a.extras))}" if c.a.extras else ""
-    extra += "".join(f" --{k} <同じ場所>" for k in ("place", "common") if getattr(c.a, k))
+    extra += "".join(f" --{k.replace('_', '-')} <同じ場所>" for k in ("place", "common", "role_state") if getattr(c.a, k))
     return "tools/ops/rebuild.sh up --engine claude" + (f" --until {until}" if until else "") + extra
 
 
-def do9(c: Ctx):
-    if not c.human.present():
-        raise Stop(f"会話の起動は人が流す。端末に貼る 1 行：{again(c, c.a.until)}", 3)
+def p_may_start(c: Ctx) -> None:
+    """止めた印（role_start.py の hold と同じ形 <記録の置き場>/P.hold）を見る。確かめられなければ、人に 1 行で聞く。"""
+    state = c.inside(c.a.role_state or os.path.join(c.statedir, "roles"))
+    try:
+        held = there(os.path.join(state, "P.hold"))
+        # 記録の置き場は正本に決まりが無い。指定が在って読め、前に起こした記録も無い時だけ「確かめた」
+        sure = bool(c.a.role_state) and os.path.isdir(state) and "p" not in c.journal.get("sessions", {})
+    except OSError:
+        held, sure = False, False
+    if held:
+        raise Stop("P は、わざと止めた役（止めた印が在る）。起こさない", 3)
+    if not sure and c.human.ask("P を止めた印は無く、P の会話はどこでも動いていませんか（yes と打つ）") != "yes":
+        raise Stop("P が止まっている事を確かめられないので、起こさない", 3)
+
+
+def start_p(c: Ctx) -> None:
     role_start.PROJECT = os.path.join(c.profile(), "project.toml")
-    for r in c.roles():
-        now = listed(c)
-        if r in now:
-            continue
-        session = str(uuid.uuid4())
-        a = types.SimpleNamespace(claude=c.tool("claude"), tmux=c.tool("tmux"), place=c.place)
-        cmd = role_start.command(a, r.upper(), session)
-        model = role_start.wanted(r.upper())[1]
-        c.note(sessions={**c.journal.get("sessions", {}), r: session})
-        if c.run(*cmd, cwd=c.place, timeout=60)[0]:
-            raise Stop(f"{r.upper()} を起こせたか分からない（人が見る）")
-        deadline = time.monotonic() + c.a.wait
-        while not (r in listed(c) and seen(c, session)) and time.monotonic() < deadline:
-            time.sleep(1)
-        if listed(c).count(r) != 1 or seen(c, session) != {model}:
-            raise Stop(f"{r.upper()} の本数か版が違う・読めない（止めていない。人が見る）")
+    session = str(uuid.uuid4())
+    a = types.SimpleNamespace(claude=c.tool(program(c, "claude")), tmux=c.tool("tmux"), place=c.place)
+    cmd = role_start.command(a, "P", session)
+    model = role_start.wanted("P")[1]
+    env = {k: v for k, v in c.env().items() if k in SESSION_ENV}
+    # tmux の server が先に在ると client の env は効かないので、会話の命令の頭でも空にする
+    cmd[-1] = shlex.join([c.at("/usr/bin/env"), "-i", *(f"{k}={v}" for k, v in env.items())]) + " " + cmd[-1]
+    c.note(sessions={**c.journal.get("sessions", {}), "p": session})
+    if c.run(*cmd, cwd=c.place, timeout=60, env=env)[0]:
+        raise Stop("P を起こせたか分からない（人が見る）")
+    deadline = time.monotonic() + c.a.wait
+    while not ("p" in listed(c) and seen(c, session)) and time.monotonic() < deadline:
+        time.sleep(1)
+    if listed(c).count("p") != 1 or seen(c, session) != {model}:
+        raise Stop("P の本数か版が違う・読めない（止めていない。人が見る）")
+
+
+def do9(c: Ctx):
+    if "p" not in listed(c):
+        if not c.human.present():
+            raise Stop(f"P の起動は人が流す。端末に貼る 1 行：{again(c, c.a.until)}", 3)
+        p_may_start(c)
+        if "p" in listed(c):
+            raise Stop("P の会話が既に動いている。起こさない", 3)
+        start_p(c)
+    rest = [r.upper() for r in c.roles() if r != "p" and r not in listed(c)]
+    if rest:
+        raise Stop(f"残りの {len(rest)} 役（{' '.join(rest)}）は role_start.py の用意が入ってから。この版は起こさない", 3)
 
 
 # ---- 段 10 確かめ ----
@@ -734,7 +850,7 @@ STEPS = (
     ("研究", check6, do6, "研究のクローンとハッシュつきの venv", "log を見て、同じ命令"),
     ("体制", check7, do7, "team.py build --clones と check", "team.py check を見て、人が直す"),
     ("台帳", check8, do8, "計器を 1 本起こして show（前の走りは続けない）", "台帳の置き場の meter.out を見て、同じ命令"),
-    ("起動", check9, do9, "役の会話を 1 つずつ tmux で起こし、版を照らす（人が流す）", "tmux の会話を人が見てから、同じ命令"),
+    ("起動", check9, do9, "P 統括だけを tmux で起こし、版を照らす（人が流す）。ほかの役は role_start.py の道（この版は起こさない）", "出た訳を人が見てから、同じ命令"),
     ("確かめ", check10, do10, "確かめを機械で流し、表にする", "表の違う行を直して、同じ命令"),
 )
 
@@ -742,7 +858,7 @@ STEPS = (
 def status(c: Ctx, check) -> tuple[str, str]:
     try:
         return check(c)
-    except (Stop, OSError, ValueError, KeyError) as e:
+    except Exception as e:                       # noqa: BLE001  道を出さず、型の名だけ
         return TODO, str(e) if isinstance(e, Stop) else f"照らせない（{type(e).__name__}）"
 
 
@@ -757,7 +873,8 @@ def parse(argv):
     ap.add_argument("--common", help="共通の場所（既定 ~/work）")
     ap.add_argument("--wait", type=int, default=180)
     ap.add_argument("--json", action="store_true")
-    ap.add_argument("--root", help="試験用：全部の道を移す")
+    ap.add_argument("--root", help=f"試験専用（本物の命令を呼ばない）：直下に {MARK} の在る場所へ全部の道を移し、その下の偽物だけを流す")
+    ap.add_argument("--role-state", help="role_start.py の記録の置き場（P の止めた印を見る）")
     ap.add_argument("--profile", help="試験用（--root の時だけ）")
     a = ap.parse_args(argv)
     a.extras = {x for x in a.extras.split(",") if x}
@@ -778,7 +895,10 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
             result = [{"step": i, "name": s[0], "do": s[3]} for i, s in enumerate(STEPS)]
         elif a.verb == "check":
             for i, s in enumerate(STEPS):
-                state, note = status(c, s[1])
+                if i and result[0]["state"] not in (DONE, TODO):   # 段 0 が通らない場所では、命令を流さない
+                    state, note = "照らしていない", "段 0 が通らない"
+                else:
+                    state, note = status(c, s[1])
                 result.append({"step": i, "name": s[0], "state": state, "note": note})
             states = {r["state"] for r in result}
             code = 1 if DIFF in states else 3 if TODO in states else 0
@@ -799,7 +919,7 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
                             if state != DONE:
                                 raise Stop(note or "済みにならない", 1)
                     row.update(state=DONE, note="")
-                except (Stop, OSError, ValueError, KeyError, role_start.Refuse) as e:
+                except Exception as e:             # noqa: BLE001  道を出さず、型の名だけ
                     why = str(e) if isinstance(e, (Stop, role_start.Refuse)) else type(e).__name__
                     code = e.code if isinstance(e, Stop) else 1
                     row.update(state=TODO if code == 3 else DIFF, note=why, next=hint)
@@ -807,7 +927,7 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
                 finally:
                     if i == 10 and c.rows:
                         row["table"] = c.rows
-    except (Stop, OSError, ValueError, KeyError) as e:
+    except Exception as e:                       # noqa: BLE001
         why = str(e) if isinstance(e, Stop) else type(e).__name__
         code = e.code if isinstance(e, Stop) else 1
         result = [{"state": DIFF, "note": why}]
