@@ -158,6 +158,8 @@ def command(a, role: str, session: str) -> list[str]:
         prompt = template.format(title=title, instructions="CLAUDE.md")
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as e:
         raise Refuse("共通の起動指示が読めない") from e
+    if not prompt.strip():
+        raise Refuse("共通の起動指示が空")
     inner = [a.claude, "--session-id", session, "--name", title, "--model", model, "--effort", effort,
              "--remote-control", title, prompt]
     return [a.tmux, "new-session", "-d", "-s", f"crest-main-{role}", "-c", a.place, shlex.join(inner)]
