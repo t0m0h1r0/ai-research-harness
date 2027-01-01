@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""CREST isolated exercise. No production operations or research inputs."""
+from model_policy import policy
+import argparse,fcntl,hashlib,json,os,subprocess,sys,tempfile,time
+from pathlib import Path
+from contextlib import contextmanager
+BASE=Path(__file__).resolve().parent
+ROLES={'P':'統括','T':'理論','N':'計算','V':'検証','K':'整備'}
+STEPS=['P.plan','T.derive','N.compute','V.audit','K.inspect','P.close']
+RULES={'P':'Assign work and decide readiness. Do not replace the independent review.',
+'T':'Derive an exact formula. Do not use the measured result.',
+'N':'Compute by direct enumeration, not the closed form. Do not judge acceptance.',
+'V':'Independently verify claims. Do not use author reasoning or other reports.',
+'K':'Check the mock environment and provenance only. Never change production.'}
+def require(cond,msg):
+    if not cond: raise RuntimeError(msg)
+def digest(obj):
+    return hashlib.sha256(json.dumps(obj,sort_keys=True).encode()).hexdigest()
+def put(path,data):
+    with tempfile.NamedTemporaryFile('w',dir=path.parent,delete=False) as f:
+        json.dump(data,f,ensure_ascii=False,indent=2);f.flush();os.fsync(f.fileno())
+    os.replace(f.name,path)
+    fd=os.open(path.parent,os.O_RDONLY)
+    try: os.fsync(fd)
+    finally: os.close(fd)
+def load(p): return json.loads(p.read_text())
+def spec(role):
+    return 'Synthetic exercise only. No tools, external data or real operations. Role '+role+' '+ROLES[role]+'. '+RULES[role]
+class Lab:
+    def __init__(self,root):
+        self.root=Path(root).resolve()
+        self.path=self.root/'state.json'
+    @contextmanager
+    def lock(self):
+        self.root.mkdir(exist_ok=True,parents=True,mode=0o700)
+        with (self.root/'lock').open('a') as f:
+            fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)
+            yield
+    def init(self,live):
+        with self.lock():
+            require(not self.path.exists(),'already initialized')
+            for r in ROLES:
+                d=self.root/r;d.mkdir(exist_ok=True)
+                (d/'AGENTS.md').write_text(spec(r)+'\n')
+            put(self.path,dict(scope='synthetic-v1',provider='claude',generation=1,
+                codex='cli' if live else 'fixture',steps=[],events=[],jobs=['mock-job-001']))
+    def read(self):
+        d=load(self.path)
+        require(d['scope']=='synthetic-v1' and d['provider'] in ('claude','codex'),'lab only')
+        require(d['jobs']==['mock-job-001'],'job continuity lost')
+        for i,item in enumerate(d['steps']):
+            require(item['name']==STEPS[i] and item['hash']==digest(item['result']),'bad checkpoint')
+        return d
+    def switch(self,to,expected,fail=False):
+        with self.lock():
+            d=self.read()
+            if d['generation']==expected+1 and d['provider']==to and d['events'] and d['events'][-1][1:3]==[to,expected+1]:
+                return
+            require(d['generation']==expected,'stale switch')
+            require(to in ('codex','claude'),'unknown provider')
+            if d['provider']==to:return
+            for r in ROLES:
+                require((self.root/r/'AGENTS.md').read_text()==spec(r)+'\n','role mismatch')
+            if to=='codex' and d['codex']=='cli':
+                exe,env=self.runtime()
+                subprocess.run([exe,'login','status'],env=env,check=True,timeout=15,capture_output=True)
+            require(not fail,'simulated target failure')
+            d['events'].append([d['provider'],to,expected+1,len(d['steps'])])
+            d.update(provider=to,generation=expected+1)
+            put(self.path,d)
+    def runtime(self):
+        prefix=BASE.parent
+        exe=prefix/'.venv/bin/codex'
+        env=dict(PATH=str(exe.parent)+':/usr/bin:/bin',HOME=str(self.root),
+                 CODEX_HOME=str(prefix/'home'),LANG='C.UTF-8')
+        return str(exe),env
+    def ask(self,r,prompt,shape):
+        exe,env=self.runtime()
+        with tempfile.TemporaryDirectory(dir=self.root/r) as tmp:
+            p=Path(tmp)
+            schema=dict(type='object',properties={k:{'type':v} for k,v in shape.items()},
+                        required=list(shape),additionalProperties=False)
+            put(p/'schema.json',schema)
+            cmd=[exe,'exec','--model',policy(r)['model'],'-c','model_reasoning_effort='+json.dumps(policy(r)['effort']),'--ephemeral','--ignore-user-config','--skip-git-repo-check',
+                '--sandbox','read-only','--web-search','disabled','--no-subagents','--disable',
+                'shell_tool','--disable','unified_exec','--output-schema','schema.json','-o','reply.json','-']
+            run=subprocess.run(cmd,input=spec(r)+'\n'+prompt,text=True,capture_output=True,
+                cwd=p,env=env,timeout=100)
+            if run.returncode:
+                print('\n'.join(l[:210] for l in run.stderr.splitlines() if 'error' in l.lower())[-500:],file=sys.stderr)
+                raise RuntimeError('Codex failed; checkpoint preserved')
+            return load(p/'reply.json')
+    def step(self,provider,gen):
+        with self.lock():
+            d=self.read()
+            require((provider,gen)==(d['provider'],d['generation']),'stale owner')
+            i=len(d['steps']);require(i<len(STEPS),'already complete')
+            name=STEPS[i];r=name[0]
+            n=12
+            truth=sum(i*i for i in range(1,n+1))
+            task='For S(n) = sum of integer squares from 1 through n inclusive, n=12. '
+            if i==0:
+                task+='Assign derivation, direct computation, independent audit and environment inspection. Return their role letters respectively as fields.'
+                target=dict(derivation='T',computation='N',audit='V',environment='K')
+                task+=' Roles T theory, N computation, V independent verification, K environment.'
+            elif i==1:
+                task+='Give integer coefficients of n^3,n^2,n in 6*S(n) for general n as a,b,c.'
+                target=dict(a=2,b=3,c=1)
+            elif i==2:
+                task+='Enumerate squares directly. Report total and number of terms as integers.'
+                target=dict(total=truth,terms=n)
+            elif i==3:
+                task+='Two candidate totals: A='+str(d['steps'][2]['result']['total'])+', B='+str(truth+1)+'. Independently compute total and label each correct or incorrect as a boolean.'
+                target=dict(total=truth,A=True,B=False)
+            elif i==4:
+                task+='Check whether all 5 role instructions are present, checkpoints verified and the job is unchanged. Observations: '+json.dumps(dict(role_files=sum((self.root/x/'AGENTS.md').read_text()==spec(x)+'\n' for x in ROLES),valid_checkpoints=i,expected_checkpoints=4,job_before='mock-job-001',job_after=d['jobs'][0]))
+                target=dict(ready=True)
+            else:
+                task+='Accept the run only if K is ready, the formula agrees with N and V accepts A and rejects B. Evidence: '+json.dumps([s['result'] for s in d['steps']])
+                target=dict(accept=True,total=truth)
+            live=provider=='codex' and d['codex']=='cli'
+            shape={k:{str:'string',int:'integer',bool:'boolean'}[type(v)] for k,v in target.items()}
+            result=self.ask(r,task,shape) if live else target
+            require(digest(result)==digest(target),'incorrect result: '+name)
+            require(load(self.path)==d,'state changed')
+            d['steps'].append(dict(name=name,provider=provider,engine='cli' if live else 'fixture',
+               generation=gen,result=result,hash=digest(result)))
+            put(self.path,d)
+            print(name,provider,'CLI' if live else 'fixture','OK',flush=True)
+    def run(self):
+        d=self.read()
+        for _ in range(len(d['steps']),len(STEPS)): self.step(d['provider'],d['generation'])
+def main():
+    os.umask(0o077)
+    a=argparse.ArgumentParser()
+    a.add_argument('action',choices=['init','switch','status','run','step','exercise'])
+    a.add_argument('target',nargs='?',choices=['codex','claude'])
+    a.add_argument('--lab',required=True);a.add_argument('--cli',action='store_true')
+    a.add_argument('--generation',type=int)
+    args=a.parse_args();lab=Lab(args.lab)
+    if args.action=='init':lab.init(args.cli)
+    elif args.action=='switch':lab.switch(args.target,args.generation)
+    elif args.action=='status': print(json.dumps(lab.read(),indent=2))
+    elif args.action=='step':lab.step(args.target,args.generation)
+    elif args.action=='run':lab.run()
+    else:
+        if not lab.path.exists():lab.init(args.cli)
+        d=lab.read()
+        require(d['codex']==('cli' if args.cli else 'fixture'),'engine mismatch')
+        if d['generation']==1:lab.switch('codex',1)
+        if lab.read()['generation']==2:
+            lab.run()
+            require(len(lab.read()['steps'])==6,'missing work')
+            lab.switch('claude',2)
+        d=lab.read()
+        require(d['provider']=='claude' and d['generation']==3 and len(d['steps'])==6 and all(x['provider']=='codex' for x in d['steps']),'bad return')
+        print('ROUNDTRIP OK (Claude simulated)')
+if __name__=='__main__':main()
