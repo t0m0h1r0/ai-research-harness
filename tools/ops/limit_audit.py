@@ -16,6 +16,21 @@ def audit(now, profile=PROFILE):
     if now.utcoffset() is None:
         raise ValueError("timezone required")
     src = tomllib.loads((profile/"project.toml").read_text())
+    def same(actual, expected):
+        if json.dumps(actual,sort_keys=True)!=json.dumps(expected,sort_keys=True):
+            raise ValueError("decision table mismatch")
+
+    same({k:src["plan"].get(k) for k in ("heavy_runs","five_hour","stop")},
+         dict(heavy_runs=3,five_hour=98,stop=99))
+    same(src.get("verdicts"), {"重・定理":[["独立","通し","最終"]],
+         "重・測り":[["一人目","独立"]],"中":[["独立"]],"軽":[[]]})
+    same({k:v.get("subagents") for k,v in src["roles"].items()},
+         {k:dict(opus=a,sonnet=b) for k,(a,b) in
+          dict(p=(0,0),t=(4,2),n=(2,4),v=(2,2),k=(0,2)).items()})
+    same({k:v for k,v in src["subagents"].items() if k not in ("models","efforts")},
+         dict(opus=8,sonnet=10,fable=1))
+    for key in ("models","efforts"):
+        same(sorted(src["subagents"][key]),["fable","opus","sonnet"])
     team = engine_profile.compile_team()
     observed = {k: src["plan"][k] for k in ("stop","five_hour")}
     observed.update({a["alias"]:a["limit"] for a in team["agents"].values()})
