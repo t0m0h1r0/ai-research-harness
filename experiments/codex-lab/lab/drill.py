@@ -97,14 +97,18 @@ def run(source,job):
             for i,(r,q,want) in enumerate(recipe(12)[:5],1):
                 def send():
                     tid=info[r]['id']
-                    msg='隔離復旧試験。ツール禁止。'+q+'。答えだけを半角で返す。'
-                    turn=call('turn/start',threadId=tid,input=[dict(type='text',text=msg)],effort='low')['turn']['id']
+                    msg='隔離復旧試験。ツール禁止。'+q+'。途中式や列挙は出力せず、answerには最終結果だけを半角で格納する。'
+                    schema=dict(type='object',properties=dict(answer=dict(type='integer' if r in 'TNV' else 'string')),required=['answer'],additionalProperties=False)
+                    turn=call('turn/start',threadId=tid,input=[dict(type='text',text=msg)],effort='low',outputSchema=schema)['turn']['id']
                     for _ in range(90):
                         time.sleep(1)
                         obj=call('thread/read',threadId=tid,includeTurns=True)['thread']['turns'][-1]
                         if obj['id']==turn and obj['status']!='inProgress':
                             require(obj['status']=='completed')
-                            return ''.join(x.get('text','') for x in obj['items'] if x['type']=='agentMessage').strip()
+                            text=''.join(x.get('text','') for x in obj['items'] if x['type']=='agentMessage').strip()
+                            value=str(json.loads(text)['answer']).strip()
+                            print(r,'received', 'match' if value==want else 'mismatch',flush=True)
+                            return value
                     raise TimeoutError
                 step(i,'codex',2,send,want)
         exercise(dest,source/'home/auth.json',info,online)
