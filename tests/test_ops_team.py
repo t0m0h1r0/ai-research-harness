@@ -95,6 +95,26 @@ class PlaceTests(Base):
         os.remove(os.path.join(self.place, ".claude", "settings.local.json"))
         self.assertEqual(self.team("check", self.place)[0], 0)
 
+    def test_fix_keeps_the_old_helper_outside_agents(self):
+        """控えが在っても、fix の後の check は版と同じ（#330）。前の控えは上書きしない。"""
+        self.build()
+        dot = os.path.join(self.place, ".claude")
+        agent = os.path.join(dot, "agents", "opus.md")
+        for n, text in ((1, "手の字 1\n"), (2, "手の字 2\n")):
+            self.write(agent, text)
+            code, out = self.team("fix", self.place)
+            self.assertEqual(code, 0, out)
+            with open(os.path.join(dot, f"opus.md.before-{n}"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), text)
+        self.assertEqual(sorted(os.listdir(os.path.join(dot, "agents"))), ["fable.md", "opus.md", "sonnet.md"])
+        self.assertEqual(self.team("check", self.place)[0], 0)
+        self.write(agent, "手の字 3\n")                                          # 前の回の書きかけが外に在れば、上書きせずに止まる
+        left = self.write(os.path.join(dot, "opus.md.arh-new"), "書きかけ\n")
+        self.assertEqual(self.team("fix", self.place)[0], 1)
+        for path, text in ((left, "書きかけ\n"), (agent, "手の字 3\n")):       # 定義も、退けて無くしたままにしない
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), text)
+
     def test_a_failed_clone_is_not_a_place(self):
         """E（#296）：クローンの途中で落ちた物を、もう 1 度貼った時に「できた」と読まない。"""
         bin_ = os.path.join(self.d, "bin")

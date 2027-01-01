@@ -13,7 +13,7 @@
 | 替わった物 | 替わった時に要る段 |
 | --- | --- |
 | どれでも | 写しと `pin`（`arh_env.py --work $W update --tag <タグ>`）。場所の設定が直接呼ぶ hook はこの段で替わる |
-| `profiles/basilisk-cupy/`・`team.py`・`roles.py`（または `team.py check $N` が違う） | 5 役の場所の写し（`team.py fix $N`）。副の定義の控え `.before-N` が `.claude/agents/` に残ると `check` が終了 1 になるので、外（`.claude/`）へ移す段を付ける |
+| `profiles/basilisk-cupy/`・`team.py`・`roles.py`（または `team.py check $N` が違う） | 5 役の場所の写し（`team.py fix $N`）。副の定義の控えと書きかけは、`fix` が `.claude/` に置く（#330）ので、用意の文に移す段は要らない |
 | `tools/ops/hooks/session_start.py` | 始めの hook の写しが先の版と違う時だけ、古い控え `.before-team` の名を替えて `team.py hook` |
 | `tools/ops/hooks/no_wait.py` | 道具は替えない。別の段を書く（控えを残して置き替える） |
 | `arh/hooks/pre-push`・`tools/ops/research_hooks/g_pre_push.sh` | 各クローンの `.git/hooks/pre-push` と、ひな形 `$L/git-template/hooks/pre-push` は古いまま残り、置き直す道具は無い。持ち主がそれぞれ置き直す段を書く |
@@ -41,7 +41,7 @@
 
 **戻らない物**：
 - 先の版が足した副の定義は、前の版の `fix` では「余り」として残る（`check`・`line` は違うまま。文で外へ移す）。
-- 戻す文の `fix` も `.claude/agents/` に控え `.before-N` を残して終了 1 になるので、同じく外（`.claude/`）へ移す。
+- 戻す先が #330 の直しより前の版（v0.8.5 まで）なら、戻す文の `fix` は `.claude/agents/` に控え `.before-N` を残して終了 1 になるので、外（`.claude/`）へ移す段を付ける。
 - 動いている会話が読み込んだ物（役の札と決まりの字、場所の `CLAUDE.md`、副の定義、設定）と、動いているジョブが読み込んだ module は、ファイルを戻しても戻らない。
 
 **版ごとの文に書く限り**（#314 の V の Minor 3〜6。当たる段を持つ文では、必ず書く）：
