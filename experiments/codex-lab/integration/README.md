@@ -1,7 +1,12 @@
-# 固定した 12 本の統合試験
+# 固定した13本の統合試験
 
-独立した Linux 試験機で Git、Python 3.13、bwrap を用意し、
-`bash experiments/codex-lab/integration/replay` を実行する。
+実行前に、V の別の副2人と P が同じ replay の SHA-256 を許可し、K がその値を照合する。独立した Linux 試験機の管理者が事前に配布した固有の印と、別経路で控えた SHA-256、信頼する bwrap の絶対パスを使う。印はその場で作らず、本番に複製しない。Git、Python 3.13、GNU coreutils が必要。
+
+```bash
+./experiments/codex-lab/integration/replay "$MARKER" "$EXPECTED_SHA256" "$BWRAP"
+```
+
+印が確認できない時は一時領域を作らない。照合したコピーだけを使用する。外部の変数を持ち込まず、取得の上限は180秒。印と実行器を指定する人の信頼は別途必要。#391 は #366 と #378 を合わせた時の試験だけの補正。
 GitHub から公開済みの完全な commit 番号を取得し、一時ディレクトリだけで統合する。
 同一の版と Git で 2 回実行し、表示された commit と tree が一致することを確認する。
 取得できない・競合・想定外の木の場合は中止。main や各 PR の新しい版への置換はしない。

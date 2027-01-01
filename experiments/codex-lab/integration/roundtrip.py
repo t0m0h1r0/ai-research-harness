@@ -27,7 +27,9 @@ def run(h,root):
     shared=root/'shared'
     profile.build(shared)
     lab=Lab()
-    journal=Journal(root/'switch.db')
+    watch=Watch.create(root/'watch')
+    lab.ids={r:watch.journal(r).identity for r in "PTNVK"}
+    journal=Journal.create(root/'switch.db')
     desk=Simulation()
     places={'claude':h.a,'codex':h.b}
     previous=[]
@@ -89,13 +91,13 @@ def run(h,root):
         plan=('switch' if epoch==1 else 'return').encode()
         t=Ticket(str(100+epoch),desk.commit,hashlib.sha256(plan).hexdigest(),'isolated',
                  plan.decode(),epoch,engine,('codex' if epoch==1 else 'claude'),
-                 prior='' if epoch==1 else '101')
+                 journal=journal.identity,prior='' if epoch==1 else '101')
         desk.tickets[t.number]=t
         assert journal.execute(t,plan,desk)=='pending'
         journal.confirm(t,Observer(desk))
         assert journal.execute(t,plan,desk)=='unchanged'
     assert len(lab.history)==30 and len(desk.events)==2
-    print('PASS: 30 synthetic role starts, 2 approved transitions, same job/reservation, 0 real jobs')
+    print('PASS: 30 synthetic role starts, 2 approved transitions, same job/reservation')
 
 
 if __name__=='__main__':
