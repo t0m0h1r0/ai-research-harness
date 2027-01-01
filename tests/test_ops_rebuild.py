@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest import mock
@@ -51,7 +52,12 @@ if name == "dpkg-query":
 elif name == "apt-get" and a[0] == "install":
     write(ST + "/apt", " ".join(a[2:]))
 elif name == "curl" and "-o" in a:
-    write(a[a.index("-o") + 1], me)
+    if "curl-o" in read(ST + "/fail").split():
+        sys.exit(22)
+    src = ST + "/elan.tar.gz" if a[-1].endswith(".tar.gz") else os.path.abspath(sys.argv[0])
+    open(a[a.index("-o") + 1], "wb").write(open(src, "rb").read())
+elif name == "elan-init":
+    write(os.environ["ELAN_HOME"] + "/bin/elan", "x")
 elif name == "hostname":
     print("192.0.2.7" if a else "himitsu-host")
 elif name in ("gh", "claude") and a[:1] == ["auth"]:
@@ -99,6 +105,8 @@ elif name == "git":
 elif name == "python3.13" and a[0] == "-m":
     fake(a[2] + "/bin/python")
     fake(a[2] + "/bin/pip")
+elif name == "python3.13" and a[1].endswith("formal/check.py"):
+    write(ST + "/lean-setup", os.environ["ELAN_HOME"])
 elif name == "python3.13":
     verb, place = a[2], a[3]
     if verb == "build":
@@ -150,10 +158,13 @@ class Rebuild(unittest.TestCase):
         self.fake = f"#!{sys.executable} -I\n" + FAKE.replace("@ROOT@", repr(self.root))
         for n in TOOLS:
             self.write(f"bin/{n}", self.fake, 0o755)
-        self.write("proc/meminfo", "MemTotal: 33554432 kB\n")
-        digest = hashlib.sha256(self.fake.encode()).hexdigest()
-        self.pins(f'claude_code = "9.9.9"\nclaude_code_sha256 = "{digest}"\nclaude_code_url = "https://example.invalid/claude"')
-        shutil.copy(os.path.join(PROFILE, "engines.toml"), os.path.join(self.root, "profile"))
+        self.write("proc/meminfo", "MemTotal: 33554432 kB\nMemAvailable: 31457280 kB\n")
+        self.pins()
+        for n in ("project.toml", "engines.toml"):
+            shutil.copy(os.path.join(PROFILE, n), os.path.join(self.root, "profile"))
+        disk = mock.patch.object(rebuild, "free_bytes", return_value=100 << 30)
+        disk.start()
+        self.addCleanup(disk.stop)
         env = mock.patch.dict(os.environ, {"PATH": os.path.join(self.root, "bin"), "HOME": os.path.join(self.root, "home")}, clear=True)
         env.start()
         self.addCleanup(env.stop)
@@ -165,11 +176,19 @@ class Rebuild(unittest.TestCase):
             f.write(text)
         os.chmod(p, mode)
 
-    def pins(self, lines):
-        with open(os.path.join(PROFILE, "project.toml"), encoding="utf-8") as f:
-            text, n = re.subn(r"^claude_code = .*$", lambda m: lines, f.read(), flags=re.M)
-        self.assertEqual(n, 1)
-        self.write("profile/project.toml", text)
+    def pins(self, claude=None, elan=None, member="elan-init"):
+        """偽の固定（claude は偽物の字、elan は偽の elan-init を 1 つ入れた包み）。"""
+        archive = os.path.join(self.root, "state", "elan.tar.gz")
+        data = self.fake.encode()
+        with tarfile.open(archive, "w:gz") as tar:
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+        text = ""
+        for name, digest, url in (("claude_code", claude or hashlib.sha256(data).hexdigest(), "https://example.invalid/claude"),
+                                  ("elan", elan or rebuild.sha(archive), "https://example.invalid/elan.tar.gz")):
+            text += f'[{name}]\nversion = "9.9.9"\nsha256 = "{digest}"\nurl = "{url}"\nsource = "test"\ncopied = "2027-01-01"\n'
+        self.write("profile/rebuild-pins.toml", text)
 
     def go(self, *args, person=None):
         out = io.StringIO()
@@ -295,23 +314,97 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(code, 1, out)
         self.assertEqual(len(self.calls("tmux")), 1)
 
-    def test_no_pin_in_canon_stops(self):
-        self.pins('claude_code = "unpinned"')
-        code, out = self.up()
-        self.assertEqual(code, 1, out)
-        self.assertIn("固定が無い", out)
-        self.assertEqual(self.calls("curl", "-o"), [])
+    def test_no_or_broken_pin_stops(self):
+        for text in ("", '[claude_code]\nversion = "latest"\n'):
+            with self.subTest(text):
+                self.write("profile/rebuild-pins.toml", text)
+                code, out = self.up()
+                self.assertEqual(code, 1, out)
+                self.assertIn("固定が無いか読めない", out)
+                self.assertEqual(self.calls("curl", "-o"), [])
 
-    def test_sha_mismatch_installs_nothing(self):
-        self.pins(f'claude_code = "9.9.9"\nclaude_code_sha256 = "{"0" * 64}"\nclaude_code_url = "https://example.invalid/claude"')
+    def test_pinned_version_not_downloadable(self):
+        self.write("state/fail", "curl-o")
         code, out = self.up()
         self.assertEqual(code, 1, out)
+        self.assertIn("取れない", out)
+        self.assertIn("PR で替える", out)
         self.assertFalse(os.path.exists(os.path.join(self.root, "usr/local/bin/claude")))
 
-    def test_lean_stops_for_lack_of_pin(self):
-        code, out = self.up("--with", "lean")
+    def test_sha_mismatch_installs_nothing(self):
+        self.pins(claude="0" * 64)
+        code, out = self.up()
         self.assertEqual(code, 1, out)
-        self.assertIn("SHA-256", out)
+        self.assertIn("SHA-256 が固定と違う", out)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "usr/local/bin/claude")))
+
+    def test_real_pins_file_is_readable(self):
+        c = rebuild.Ctx(rebuild.parse(["check", "--root", self.root]), Person())
+        for name, version in (("claude_code", "2.1.358"), ("elan", "4.5.0")):
+            self.assertEqual(rebuild.pin(c, name)["version"], version)
+
+    def test_lines_at_step0(self):
+        gib, kib = 1 << 30, 1 << 20
+        cases = (([], 19, 32, 20, False), ([], 20, 7, 0, True), ([], 20, 6, 20, False),
+                 (["--with", "lean"], 29, 32, 20, False), (["--with", "lean"], 30, 7, 10, True),
+                 (["--with", "lean"], 30, 32, 9, False))
+        for extra, disk, total, avail, passes in cases:
+            with self.subTest((extra, disk, total, avail)):
+                self.write("proc/meminfo", f"MemTotal: {total * kib} kB\nMemAvailable: {avail * kib} kB\n")
+                with mock.patch.object(rebuild, "free_bytes", return_value=disk * gib):
+                    c = rebuild.Ctx(rebuild.parse(["check", "--root", self.root, "--profile", os.path.join(self.root, "profile"), *extra]), Person())
+                    with contextlib.redirect_stderr(io.StringIO()) as err:
+                        if passes:
+                            rebuild.do0(c)
+                        else:
+                            self.assertRaises(rebuild.Stop, rebuild.do0, c)
+                self.assertIn("9.9.9（写した日 2027-01-01）", err.getvalue())
+                journal = os.path.join(self.root, "var/lib/arh-rebuild/journal.json")
+                self.assertEqual(os.path.exists(journal), passes)
+                if passes:
+                    os.remove(journal)
+
+    def test_lines_are_not_checked_on_resume(self):
+        code, out = self.up("--until", "p")
+        self.assertEqual(code, 0, out)
+        self.write("proc/meminfo", "MemTotal: 1 kB\n")
+        with mock.patch.object(rebuild, "free_bytes", return_value=0):
+            code, out = self.up()
+        self.assertEqual(code, 0, out)
+
+    def test_lean_installs_once(self):
+        code, out = self.up("--with", "lean")
+        self.assertEqual(code, 0, out)
+        home = os.path.join(self.root, "opt/crest-lean/elan")
+        self.assertEqual(self.calls("elan-init"), [["elan-init", "-y", "--no-modify-path", "--default-toolchain", "none"]])
+        with open(os.path.join(self.root, "state/lean-setup"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), home)
+        n = len(self.calls("python3.13"))
+        code, out = self.up("--with", "lean")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.calls("elan-init")), 1)
+        self.assertFalse([r for r in self.calls("python3.13")[n:] if r[-1] == "setup"])
+
+    def test_lean_wrong_sha_or_member_runs_nothing(self):
+        for kw, word in ((dict(elan="0" * 64), "SHA-256"), (dict(member="other"), "elan-init の 1 つでない")):
+            with self.subTest(word):
+                self.pins(**kw)
+                code, out = self.up("--with", "lean")
+                self.assertEqual(code, 1, out)
+                self.assertIn(word, out)
+                self.assertEqual(self.calls("elan-init"), [])
+
+    def test_step10_shows_replaced_claude(self):
+        code, out = self.up()
+        self.assertEqual(code, 0, out)
+        self.assertIn("自動の更新", out)
+        with open(os.path.join(self.root, "usr/local/bin/claude"), "a", encoding="utf-8") as f:
+            f.write("# updated\n")
+        code, out = self.go("check", "--json")
+        self.assertEqual(code, 1, out)
+        last = json.loads(out.splitlines()[-1])["steps"][10]
+        self.assertEqual(last["state"], "違う")
+        self.assertIn("claude の SHA-256", last["note"])
 
     def test_existing_user_settings_are_not_rewritten(self):
         code, out = self.up("--until", "p")

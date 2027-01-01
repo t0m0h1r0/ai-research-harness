@@ -6,7 +6,7 @@
 
 終了の値：0 済み／1 違う・失敗／2 まだ無い・使い方の誤り／3 未（人の手が要る・残りが在る）。
 在る物は消さず、上書きしない。認証の中身は読まない。画面には道・氏名・宛先を出さない（命令の出力は状態の置き場の log）。
-版・モデル・役は正本（project.toml・engines.toml・lock）から読む。正本に固定の元が無い物は、値を作らずに止まる。
+版・モデル・役は正本（project.toml・engines.toml・lock）、入れる道具の固定は rebuild-pins.toml から読む。固定が無い物は止まる。
 --root は試験用：全部の道をその下に移し、その外への書き込みと、その外の命令を断る。
 """
 from __future__ import annotations
@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import tomllib
@@ -138,12 +139,12 @@ class Ctx:
             return 127, ""
         return p.returncode, p.stdout
 
-    def must(self, *cmd: str, cwd: str | None = None) -> str:
+    def must(self, *cmd: str, cwd: str | None = None, extra: dict[str, str] | None = None) -> str:
         """変える命令。出力は log に足す。"""
         self.mkdir(self.statedir, 0o700)
         log = self.inside(os.path.join(self.statedir, "log"))
         with open(os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as f:
-            rc = subprocess.run([self.tool(cmd[0]), *cmd[1:]], stdout=f, stderr=f, env=self.env(), cwd=cwd,
+            rc = subprocess.run([self.tool(cmd[0]), *cmd[1:]], stdout=f, stderr=f, env={**self.env(), **(extra or {})}, cwd=cwd,
                                 stdin=subprocess.DEVNULL).returncode
         if rc:
             raise Stop(f"{os.path.basename(cmd[0])} が終了 {rc}（出力は状態の置き場の log）")
@@ -191,6 +192,47 @@ def sha(path: str) -> str:
     return "" if data is None else hashlib.sha256(data).hexdigest()
 
 
+def free_bytes(path: str) -> int:
+    return shutil.disk_usage(path).free
+
+
+def meminfo(c: "Ctx", key: str) -> int:
+    """<proc>/meminfo の値（KiB）。読めなければ 0（段 0 の線で止まる側）。"""
+    m = re.search(rf"^{key}:\s*(\d+)", (read(os.path.join(c.proc, "meminfo")) or b"").decode(), re.M)
+    return int(m[1]) if m else 0
+
+
+# ---- 入れる道具の固定 ----
+NEW_PIN = "新しい版を人が選んで、profiles/basilisk-cupy/rebuild-pins.toml の 1 枚を PR で替える（最新は入れない）"
+
+
+def pin(c: "Ctx", name: str) -> dict[str, str] | None:
+    try:
+        with open(os.path.join(c.own_profile, "rebuild-pins.toml"), "rb") as f:
+            p = tomllib.load(f)[name]
+        ok = (re.fullmatch(r"\d+\.\d+\.\d+", p["version"]) and re.fullmatch(r"[0-9a-f]{64}", p["sha256"])
+              and p["url"].startswith("https://") and p["source"] and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p["copied"]))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+    return p if ok else None
+
+
+def fetch(c: "Ctx", name: str) -> str:
+    """固定の物を一時の場所に取り、SHA-256 を照らす。取れた物の道。失敗した物も消さない。"""
+    p = pin(c, name)
+    if not p:
+        raise Stop(f"{name} の固定が無いか読めない。{NEW_PIN}")
+    fd, tmp = tempfile.mkstemp(prefix=f"{name}.download-", dir=c.mkdir(c.statedir, 0o700))
+    os.close(fd)
+    try:
+        c.must("curl", "-fsSL", "--proto", "=https", "-o", tmp, p["url"])
+    except Stop:
+        raise Stop(f"固定の {name} {p['version']} が取れない（配布に無いか、網）。配布に無い時は、{NEW_PIN}") from None
+    if sha(tmp) != p["sha256"]:
+        raise Stop(f"取った {name} の SHA-256 が固定と違う（残した：状態の置き場の {os.path.basename(tmp)}）。{NEW_PIN}")
+    return tmp
+
+
 # ---- 段 0 照らし ----
 def existing(c: Ctx) -> list[str]:
     seen = {"共有の道具": c.tool_dir, "共有の hook": os.path.join(c.opt, "arh-hooks"), "非公開の設定": c.local, "Lean の共有": c.lean,
@@ -218,9 +260,20 @@ def do0(c: Ctx):
         raise Stop("GPU のドライバが見えない（--with gpu）")
     if c.which("curl") and c.run("curl", "-fsSI", c.repo("harness")[0], timeout=30)[0]:
         raise Stop("GitHub に届かない")
-    mem = re.search(r"MemTotal:\s*(\d+)", (read(os.path.join(c.proc, "meminfo")) or b"").decode())
-    top = c.root or os.sep
-    print(f"== 空きの容量 {shutil.disk_usage(top).free >> 30} GB、メモリ {int(mem[1]) >> 20 if mem else '?'} GB", file=sys.stderr)
+    for name in ("claude_code", "elan"):
+        p = pin(c, name)
+        print(f"== 固定：{name} {p['version']}（写した日 {p['copied']}）" if p else f"== 固定：{name} は無いか読めない", file=sys.stderr)
+    lean = "lean" in c.a.extras
+    free, total, avail = free_bytes(c.root or os.sep), meminfo(c, "MemTotal"), meminfo(c, "MemAvailable")
+    print(f"== 空きの容量 {free >> 30} GB、メモリ {total >> 20} GB", file=sys.stderr)
+    # 始めに止まる線（続きの回では見ない）
+    disk = 30 if lean else 20      # Lean の共有が約 4.6 GB、クローンは 1 つ約 0.4 GB で役の数だけ要る／arh doctor が 20 GB で警告
+    if free < disk << 30:
+        raise Stop(f"空きの容量が {disk} GB 未満")
+    if total < 7 << 20:            # 8 GB の入れ物で通す
+        raise Stop("メモリ（MemTotal）が 7 GiB 未満")
+    if lean and avail < 10 << 20:  # team-rebuild.md の 7 節の check.py setup は 10 GB 以上
+        raise Stop("--with lean は、使えるメモリ（MemAvailable）が 10 GiB 以上")
     c.note(started=here(c))
 
 
@@ -243,32 +296,18 @@ def do1(c: Ctx):
 
 
 # ---- 段 2 AI の道具 ----
-def pin(c: Ctx) -> tuple[str, str, str] | None:
-    d = c.project(own=True)["dependencies"]
-    v, h, u = (str(d.get(k, "")) for k in ("claude_code", "claude_code_sha256", "claude_code_url"))
-    ok = re.fullmatch(r"\d+\.\d+\.\d+", v) and re.fullmatch(r"[0-9a-f]{64}", h) and u.startswith("https://")
-    return (v, h, u) if ok else None
-
-
 def check2(c: Ctx):
-    p, dst = pin(c), os.path.join(c.bin, "claude")
+    p, dst = pin(c, "claude_code"), os.path.join(c.bin, "claude")
     if not p:
-        return TODO, "Claude Code の版・SHA-256・取り先の固定が、正本に無い"
+        return TODO, "Claude Code の固定が rebuild-pins.toml に無いか読めない"
     if not os.path.lexists(dst):
         return TODO, ""
-    return (DONE, "") if sha(dst) == p[1] else (DIFF, "claude が固定の SHA-256 と違う")
+    return (DONE, "") if sha(dst) == p["sha256"] else (DIFF, "claude が固定の SHA-256 と違う（自動の更新でも替わり得る）")
 
 
 def do2(c: Ctx):
-    p = pin(c)
-    if not p:
-        raise Stop("固定が無い（project.toml の dependencies の claude_code・claude_code_sha256・claude_code_url）")
     c.mkdir(c.bin)
-    fd, tmp = tempfile.mkstemp(prefix="claude.download-", dir=c.mkdir(c.statedir, 0o700))
-    os.close(fd)
-    c.must("curl", "-fsSL", "--proto", "=https", "-o", tmp, p[2])
-    if sha(tmp) != p[1]:
-        raise Stop(f"取った物の SHA-256 が違う（残した：状態の置き場の {os.path.basename(tmp)}）")
+    tmp = fetch(c, "claude_code")
     os.chmod(tmp, 0o755)
     os.replace(tmp, os.path.join(c.bin, "claude"))
 
@@ -450,10 +489,9 @@ def do5(c: Ctx):
             base = read(os.path.join(c.tool_dir, "docs", "host-notes-template.md"))
             if base is None:
                 raise Stop("HOST.md の雛形が無い")
-            mem = re.search(r"MemTotal:\s*(\d+)", (read(os.path.join(c.proc, "meminfo")) or b"").decode())
             more = (f"\n## このホストの値（rebuild が書いた）\n- 使い方：{v['usage']}\n- 体制：{c.place}\n- 共通：{c.common}\n"
                     f"- 仮想環境：{c.venv}\n- 台帳の入口：{ledger}\n- ホスト名とアドレス：{' '.join(names)}\n"
-                    f"- コア {os.cpu_count()}、メモリ {int(mem[1]) >> 20 if mem else '?'} GB\n")
+                    f"- コア {os.cpu_count()}、メモリ {meminfo(c, 'MemTotal') >> 20} GB\n")
             c.put(host, base + more.encode())
         if not os.path.lexists(leak_path(c)):
             words = [c.place, c.common, c.tool_dir, os.path.join(c.home, ".claude"), v["real_name"], v["private_email"],
@@ -489,7 +527,39 @@ def check6(c: Ctx):
         return DIFF, "lock が、入れた時の物と違う"
     if not done or not os.path.isdir(c.research()):
         return TODO, ""
-    return (TODO, "Lean：elan の SHA-256 の固定が、正本に無い") if "lean" in c.a.extras else (DONE, "")
+    if "lean" not in c.a.extras:
+        return DONE, ""
+    if os.path.lexists(c.lean) and not c.journal.get("lean_ours"):
+        return DIFF, "Lean の共有が在るが、この台本の記録が無い"
+    got, p = c.journal.get("lean"), pin(c, "elan")
+    if not got:
+        return TODO, ""
+    return (DONE, "") if p and got == p["sha256"] else (DIFF, "elan の固定が、入れた時の物と違う")
+
+
+def lean(c: Ctx):
+    """固定の elan を取って Lean の共有の場所に入れ、研究の formal/check.py setup。"""
+    home = os.path.join(c.lean, "elan")
+    env = {"ELAN_HOME": home}
+    c.note(lean_ours=True)
+    c.mkdir(home)
+    p = pin(c, "elan")
+    if not p:
+        raise Stop(f"elan の固定が無いか読めない。{NEW_PIN}")
+    if not os.path.isfile(os.path.join(home, "bin", "elan")):
+        tmp = fetch(c, "elan")
+        with tarfile.open(tmp, "r:gz") as tar:
+            found = tar.getmembers()
+            if [(m.name, m.isfile()) for m in found] != [("elan-init", True)]:
+                raise Stop(f"elan の包みの中身が elan-init の 1 つでない。{NEW_PIN}")
+            data = tar.extractfile(found[0]).read()
+        unpack = tempfile.mkdtemp(prefix="elan.unpack-", dir=c.statedir)
+        init = os.path.join(unpack, "elan-init")
+        c.put(init, data, 0o700)
+        print(f"== 残した一時の物（状態の置き場）：{os.path.basename(tmp)}、{os.path.basename(unpack)}", file=sys.stderr)
+        c.must(init, "-y", "--no-modify-path", "--default-toolchain", "none", extra=env)
+    c.must(c.python(), "-I", os.path.join(c.research(), "formal", "check.py"), "setup", cwd=c.research(), extra=env)
+    c.note(lean=p["sha256"])
 
 
 def do6(c: Ctx):
@@ -504,8 +574,8 @@ def do6(c: Ctx):
         c.must(c.python(), "-m", "venv", c.inside(c.venv))
         c.must(os.path.join(c.venv, "bin", "pip"), "install", "--require-hashes", "-r", lock)
         c.note(venv_lock=sha(lock))
-    if "lean" in c.a.extras:
-        raise Stop("Lean は入れない：elan の SHA-256 の固定が無い（--with から lean を外すと先へ進む）")
+    if "lean" in c.a.extras and not c.journal.get("lean"):
+        lean(c)
 
 
 # ---- 段 7 体制 ----
@@ -627,6 +697,8 @@ def table(c: Ctx, readonly: bool) -> list[tuple[str, str]]:
             state = TODO if not gates else DONE if all(c.run(h, "origin", "x", cwd=d)[0] == 0 for d, h in gates) else DIFF
         rows.append((f"{r.upper()} の push の前の門" + ("（在るかだけ）" if readonly else ""), state))
     rows.append(("会話と副のモデルの版", DONE if built and c.run(*team(c, "models", c.place, "--opt", c.opt, "--home", c.home))[0] == 0 else TODO))
+    claude, p = os.path.join(c.bin, "claude"), pin(c, "claude_code")
+    rows.append(("claude の SHA-256 が固定と同じ", TODO if not os.path.isfile(claude) else DONE if p and sha(claude) == p["sha256"] else DIFF))
     rows.append(("台帳の計器 1 本", check8(c)[0]))
     if not readonly:                                              # show は状態を書く
         rows.append(("台帳の show", DONE if c.run(ledger(c), "show", timeout=60)[0] == 0 else DIFF))
@@ -643,6 +715,7 @@ def check10(c: Ctx):
 
 
 def do10(c: Ctx):
+    print("== 注：Claude Code の自動の更新で、版が後から替わり得る（rebuild.sh check で固定と照らす）", file=sys.stderr)
     rows = table(c, False)
     if not c.a.json:
         print("\n".join(f"{s}\t{n}" for n, s in rows))
@@ -654,7 +727,7 @@ def do10(c: Ctx):
 STEPS = (
     ("照らし", check0, do0, "OS・空き・GPU・網と、空のサーバかを照らす", "空の別のサーバで流す"),
     ("包み", check1, do1, "apt で git・gh・python・venv・tmux・curl ほかを入れる", "root と網を確かめて、同じ命令"),
-    ("AI の道具", check2, do2, "Claude Code を固定の版と SHA-256 で入れる", "正本に固定を足す（K 整備）か、log を見て同じ命令"),
+    ("AI の道具", check2, do2, "Claude Code を固定の版と SHA-256 で入れる", "出た訳のとおり（固定の替えは PR）か、log を見て同じ命令"),
     ("ログイン", check3, do3, "gh と Claude の公式のログイン（人）、前のサーバの確認（人）", "端末で人が同じ命令"),
     ("共有の道具", check4, do4, "承認済みの最新のリリースを /opt に置き、pin・hook・git のひな型を書く", "log と、言われた物を人が見て、同じ命令"),
     ("非公開の設定", check5, do5, "HOST.md・leak-local.toml・ledger.conf を作る（人が数問）", "端末で人が答えて、同じ命令"),
