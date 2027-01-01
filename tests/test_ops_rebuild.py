@@ -61,6 +61,7 @@ elif name == "elan-init":
 elif name == "hostname":
     print("192.0.2.7" if a else "himitsu-host")
 elif name == "codex" and a[:1] == ["login"]:
+    write(os.path.join(ROOT, "root", ".codex", "x"), "x")
     if a[1:] == ["status"]:
         sys.exit(0 if os.path.exists(ST + "/login-codex") else 1)
     write(ST + "/login-codex", "x")
@@ -81,6 +82,7 @@ elif name == "gh" and a[0] == "api":
 elif name == "gh" and a[0] == "release":
     print(json.dumps([{"tagName": "v9.9.9", "isLatest": True, "isDraft": False, "isPrerelease": False}]))
 elif name == "claude" and a[0] == "agents":
+    write(ST + "/agents-env", json.dumps(sorted(os.environ)))
     print(json.dumps(jload("sessions", [])))
 elif name == "git":
     d = ""
@@ -120,7 +122,8 @@ elif name == "python3.13" and a[0] == "-m":
 elif name == "python3.13" and a[1].endswith("formal/check.py"):
     write(ST + "/lean-setup", os.environ["ELAN_HOME"])
 elif name == "python3.13":
-    verb, place = a[2], a[3]
+    i = next(j for j, x in enumerate(a) if x.endswith("team.py"))
+    verb, place = a[i + 1], a[i + 2]
     if verb == "build":
         write(place + "/.arh-team", "x")
         write(place + "/HOST.md", read(a[a.index("--host-file") + 1]))
@@ -131,6 +134,7 @@ elif name == "python3.13":
     elif verb == "models":
         sys.exit(0 if jload("sessions", []) else 1)
 elif name == "tmux":
+    write(ST + "/tmux-env", json.dumps([sorted(os.environ), a[-1]]))
     cmd = shlex.split(a[-1])
     get = lambda k: cmd[cmd.index(k) + 1]
     place = a[a.index("-c") + 1]
@@ -138,7 +142,7 @@ elif name == "tmux":
     write(ST + "/sessions", json.dumps(rows))
     model = read(ST + "/wrong-model") or get("--model")
     folder = "".join(c if c.isascii() and c.isalnum() else "-" for c in place)
-    write(os.path.join(ROOT, "home", ".claude", "projects", folder, get("--session-id") + ".jsonl"),
+    write(os.path.join(ROOT, "root", ".claude", "projects", folder, get("--session-id") + ".jsonl"),
           json.dumps({"type": "assistant", "message": {"model": model}}) + "\n")
 elif name == "ledger.sh" and a[0] == "meter":
     write(ROOT + "/proc/" + str(os.getpid()) + "/cmdline", "python\0budget.py\0meter\0")
@@ -146,7 +150,8 @@ elif name == "ledger.sh" and a[0] == "meter":
 
 
 class Person(rebuild.Human):
-    def __init__(self, there=True):
+    def __init__(self, there=True, may="yes"):
+        self.may = may
         self.there, self.asked = there, []
 
     def present(self):
@@ -157,7 +162,7 @@ class Person(rebuild.Human):
         for key, text in rebuild.KEYS.items():
             if question == text:
                 return SECRETS[key]
-        return "yes"
+        return self.may if "P を止めた印" in question else "yes"
 
 
 class Rebuild(unittest.TestCase):
@@ -165,11 +170,12 @@ class Rebuild(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = os.path.realpath(tmp.name)
-        for d in ("bin", "state", "proc", "home", "profile", "opt"):
+        for d in ("bin", "state", "proc", "root", "home", "profile", "opt"):
             os.makedirs(os.path.join(self.root, d))
         self.fake = f"#!{sys.executable} -I\n" + FAKE.replace("@ROOT@", repr(self.root))
         for n in TOOLS:
             self.write(f"bin/{n}", self.fake, 0o755)
+        self.write(rebuild.MARK, "")
         self.write("proc/meminfo", "MemTotal: 33554432 kB\nMemAvailable: 31457280 kB\n")
         self.pins()
         for n in ("project.toml", "engines.toml"):
@@ -177,7 +183,7 @@ class Rebuild(unittest.TestCase):
         disk = mock.patch.object(rebuild, "free_bytes", return_value=100 << 30)
         disk.start()
         self.addCleanup(disk.stop)
-        env = mock.patch.dict(os.environ, {"PATH": os.path.join(self.root, "bin"), "HOME": os.path.join(self.root, "home")}, clear=True)
+        env = mock.patch.dict(os.environ, {"PATH": os.path.join(self.root, "bin"), "HOME": os.path.join(self.root, "root")}, clear=True)
         env.start()
         self.addCleanup(env.stop)
 
@@ -237,6 +243,24 @@ class Rebuild(unittest.TestCase):
                 out[p] = rebuild.sha(p) if os.path.isfile(p) else "dir"
         return out
 
+    def sessions(self, rows):
+        self.write("state/sessions", json.dumps(rows))
+
+    def others(self):
+        """人が role_start.py で残りの役を起こした形（偽の一覧に足す）。"""
+        with open(os.path.join(self.root, "state", "sessions"), encoding="utf-8") as f:
+            rows = json.load(f)
+        place = os.path.join(self.root, "root", "team")
+        self.sessions(rows + [{"cwd": place, "name": f"【{r}】", "pid": 200 + i} for i, r in enumerate("TNVK")])
+
+    def full(self, *args):
+        """P まで起こして止まり、残りを人が起こした後の続き。"""
+        code, out = self.up(*args)
+        self.assertEqual(code, 3, out)
+        self.assertIn("role_start.py", out)
+        self.others()
+        return self.up(*args)
+
     def test_00_fakes_are_used(self):
         for n in TOOLS:
             self.assertEqual(shutil.which(n), os.path.join(self.root, "bin", n))
@@ -246,12 +270,12 @@ class Rebuild(unittest.TestCase):
         c = rebuild.Ctx(a, Person())
         self.assertTrue(all(c.which(n).startswith(self.root + os.sep) for n in TOOLS))
         self.assertTrue(all(p.startswith(self.root) for p in (c.opt, c.home, c.place, c.common, c.statedir, c.proc, c.bin, c.lean)))
-        self.assertTrue(all(v.startswith(self.root) or k == "LANG" for k, v in c.env().items()))
+        self.assertTrue(all(v.startswith(self.root) or k == "LANG" for k, v in c.env().items() if k != "PYTHONDONTWRITEBYTECODE"))
 
     def test_all_steps_then_twice_is_same(self):
-        code, out = self.up()
+        code, out = self.full()
         self.assertEqual(code, 0, out)
-        self.assertEqual([r[r.index("-s") + 1] for r in self.calls("tmux")], [f"crest-main-{r}" for r in "PKVTN"])
+        self.assertEqual([r[r.index("-s") + 1] for r in self.calls("tmux")], ["crest-main-P"])
         code, out = self.go("check")
         self.assertEqual(code, 0, out)
         before, n = self.snapshot(), [len(self.calls(x)) for x in ("apt-get", "tmux")]
@@ -263,7 +287,7 @@ class Rebuild(unittest.TestCase):
         self.assertFalse({k for k in changed if not k.endswith("/log")}, changed)
 
     def test_private_values_stay_private(self):
-        code, out = self.up()
+        code, out = self.full()
         self.assertEqual(code, 0, out)
         for word in (*(SECRETS[k] for k in ("real_name", "private_email", "author_email")), "himitsu-host", "192.0.2.7", self.root):
             self.assertNotIn(word, out)
@@ -278,23 +302,194 @@ class Rebuild(unittest.TestCase):
         self.assertIn("段 6", out)
         self.assertEqual(self.calls("tmux"), [])
         self.write("state/fail", "")
-        code, out = self.up()
+        code, out = self.full()
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.calls("git", "clone")), 2)
 
+    EXISTING = ("opt/arh-tool/x", "opt/arh-hooks/x", "opt/arh-tool-local/x", "opt/crest-lean/x", "srv/arh/x", "var/lib/arh/x",
+                "root/team/x", "root/work/x", "root/.claude/x", "root/.codex/x", "home/other/team/x", "home/other/.claude/x",
+                "root/.local/bin/claude", "root/.local/bin/codex", "usr/local/bin/codex", "usr/local/bin/bwrap", "bin/claude", "bin/codex")
+
+    def remove_top(self, rel):
+        top = os.path.join(self.root, *rel.split("/")[:2])
+        shutil.rmtree(top) if os.path.isdir(top) else os.remove(top)
+
     def test_existing_host_stops_at_step0_without_changes(self):
-        for rel in ("opt/arh-tool/x", "opt/arh-tool-local/x", "home/team/x", "home/.claude/x", "home/.codex/x", "bin/claude", "bin/codex"):
+        for rel in self.EXISTING:
             with self.subTest(rel):
                 self.write(rel, self.fake, 0o755)
                 before = self.snapshot()
-                code, out = self.up()
+                code, out = self.up("--place", os.path.join(self.root, "root", "elsewhere"))
                 self.assertEqual(code, 1, out)
                 self.assertIn("空のサーバでない", out)
                 self.assertNotIn("段 1", out)
+                code, out = self.go("check", "--json")
+                self.assertEqual(code, 1, out)
+                states = [r["state"] for r in json.loads(out)["steps"]]
+                self.assertEqual(states, ["違う"] + ["照らしていない"] * 10)
                 self.assertEqual(self.snapshot(), before)
-                self.assertEqual(self.calls("apt-get") + self.calls("git", "clone"), [])
-                top = os.path.join(self.root, *rel.split("/")[:2])
-                shutil.rmtree(top) if os.path.isdir(top) else os.remove(top)
+                self.assertFalse(os.path.exists(os.path.join(self.root, "state", "calls")), "命令が呼ばれた")
+                self.remove_top(rel)
+
+    def test_cannot_look_is_different(self):
+        with mock.patch.object(rebuild, "watched", side_effect=PermissionError("/secret/path")):
+            code, out = self.up()
+        self.assertEqual(code, 1, out)
+        self.assertIn("照らせない（PermissionError）", out)
+        self.assertNotIn("/secret/path", out)
+        self.assertEqual(self.calls("apt-get"), [])
+
+    def test_old_start_record_and_later_team(self):
+        code, out = self.up("--until", "p")
+        self.assertEqual(code, 0, out)
+        self.write("root/.codex/x", "x")
+        code, out = self.up()
+        self.assertEqual(code, 1, out)
+        self.assertIn("作った物でない", out)
+        self.remove_top("root/.codex/x")
+        path = os.path.join(self.root, "var/lib/arh-rebuild/journal.json")
+        with open(path, encoding="utf-8") as f:
+            journal = json.load(f)
+        self.write("var/lib/arh-rebuild/journal.json", json.dumps({"started": journal["started"]}))
+        n = len(self.calls("git", "clone"))
+        code, out = self.up()          # 始めた記録だけ古く残り、体制は「後から出来た物」
+        self.assertEqual(code, 1, out)
+        self.assertIn("体制", out)
+        self.assertEqual(len(self.calls("git", "clone")), n)
+
+    def test_root_needs_mark_and_no_os_tree(self):
+        mark = os.path.join(self.root, rebuild.MARK)
+        os.remove(mark)
+        code, out = self.up()
+        self.assertEqual(code, 2, out)
+        self.write(rebuild.MARK, "")
+        for rel in ("usr/bin/x", "etc/os-release"):
+            with self.subTest(rel):
+                self.write(rel, "x")
+                code, out = self.up()
+                self.assertEqual(code, 2, out)
+                self.remove_top(rel)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "state", "calls")))
+
+    def test_child_env_is_closed(self):
+        os.environ.update(ANTHROPIC_API_KEY="himitsu-key", GH_TOKEN="himitsu-token")
+        code, out = self.up()
+        self.assertEqual(code, 3, out)
+        with open(os.path.join(self.root, "state", "agents-env"), encoding="utf-8") as f:
+            agents = json.load(f)
+        self.assertIn("PYTHONDONTWRITEBYTECODE", agents)
+        self.assertNotIn("ANTHROPIC_API_KEY", agents)
+        with open(os.path.join(self.root, "state", "tmux-env"), encoding="utf-8") as f:
+            env, command = json.load(f)
+        self.assertFalse({"ANTHROPIC_API_KEY", "GH_TOKEN"} & set(env))
+        self.assertTrue(command.startswith(os.path.join(self.root, "usr/bin/env") + " -i "), command[:80])
+        self.assertNotIn("himitsu", command)
+        self.assertEqual(os.environ["GH_TOKEN"], "himitsu-token")       # 呼ぶ間だけ替えて、戻す
+
+    def test_only_p_is_started_and_role_start_is_not_called(self):
+        with mock.patch.object(rebuild.role_start, "start") as start:
+            code, out = self.up()
+        self.assertEqual(code, 3, out)
+        self.assertIn("残りの 4 役", out)
+        self.assertEqual([r[r.index("-s") + 1] for r in self.calls("tmux")], ["crest-main-P"])
+        start.assert_not_called()
+
+    def test_p_is_always_asked_with_what_was_seen(self):
+        empty, used = (os.path.join(self.root, "root", n) for n in ("empty", "used-state"))
+        os.makedirs(empty)
+        self.write("root/used-state/lock", "")
+        cases = ((("--role-state", used), "指定の場所を見た：止めた印は無い"),
+                 (("--role-state", empty), "指定の場所が空か、印の置き場と分からない"),
+                 (("--role-state", os.path.join(self.root, "root", "nowhere")), "指定の場所が空か、印の置き場と分からない"),
+                 ((), "--role-state の指定が無い"))
+        for args, want in cases:
+            for answer in ("", "no"):                          # 指定が在っても聞き、yes でなければ起こさない
+                with self.subTest((want, answer)):
+                    person = Person(may=answer)
+                    code, out = self.up(*args, person=person)
+                    self.assertEqual(code, 3, out)
+                    asked = [q for q in person.asked if "P を止めた印" in q]
+                    self.assertEqual(len(asked), 1)
+                    self.assertIn(want, asked[0])
+                    self.assertNotIn("前に P を起こした記録", asked[0])
+                    self.assertEqual(self.calls("tmux"), [])
+        code, out = self.up("--role-state", used, "--until", "p")
+        self.assertEqual(code, 0, out)
+        self.sessions([])
+        person = Person(may="")
+        code, out = self.up("--role-state", used, person=person)
+        self.assertEqual(code, 3, out)
+        self.assertIn("前に P を起こした記録が在る", person.asked[-1])
+        self.assertEqual(len(self.calls("tmux")), 1)
+
+    def test_p_not_started_when_held_or_unsure(self):
+        state = os.path.join(self.root, "root", "roles")
+        self.write("root/roles/P.hold", "0123abcd")
+        code, out = self.up("--role-state", state)
+        self.assertEqual(code, 3, out)
+        self.assertIn("わざと止めた役", out)
+        self.remove_top("root/roles/P.hold")
+        person = Person(may="no")
+        code, out = self.up(person=person)
+        self.assertEqual(code, 3, out)
+        self.assertIn("確かめられない", out)
+        self.assertEqual(self.calls("tmux"), [])
+
+    def test_p_hold_seen_even_if_state_list_unreadable(self):
+        state = os.path.join(self.root, "root", "roles")
+        hold = os.path.join(state, "P.hold")
+        self.write("root/roles/P.hold", "0123abcd")
+        listdir, there = os.listdir, rebuild.there
+
+        def no_list(path="."):
+            if path == state:
+                raise PermissionError(path)
+            return listdir(path)
+
+        def no_look(path):
+            if path == hold:
+                raise PermissionError(path)
+            return there(path)
+
+        for name, target, fake, want in (("一覧が読めない", rebuild.os, no_list, "わざと止めた役"),
+                                         ("印が見られない", rebuild, no_look, "止めた印を見られない")):
+            with self.subTest(name), mock.patch.object(target, "listdir" if fake is no_list else "there", fake):
+                person = Person()                            # 聞かれたら yes と答える人でも、起こさない
+                code, out = self.up("--role-state", state, person=person)
+                self.assertEqual(code, 3, out)
+                self.assertIn(want, out)
+                self.assertFalse([q for q in person.asked if "P を止めた印" in q])
+                self.assertEqual(self.calls("tmux"), [])
+
+    def test_p_not_started_when_running_or_list_unreadable(self):
+        place = os.path.join(self.root, "root", "team")
+        for rows, want in (([{"cwd": place, "name": "【P統括】", "pid": 1}], 1), ([{"cwd": place}], 3)):
+            with self.subTest(want):
+                self.sessions(rows)
+                code, out = self.up()
+                self.assertEqual(code, want, out)
+                self.assertEqual(self.calls("tmux"), [])
+
+    def test_tool_commit_change_stops(self):
+        code, out = self.up("--until", "p")
+        self.assertEqual(code, 0, out)
+        path = os.path.join(self.root, "var/lib/arh-rebuild/journal.json")
+        with open(path, encoding="utf-8") as f:
+            journal = json.load(f)
+        self.assertEqual(journal["tool_commit"], "a" * 40)
+        self.write("var/lib/arh-rebuild/journal.json", json.dumps({**journal, "tool_commit": "b" * 40}))
+        code, out = self.up()
+        self.assertEqual(code, 1, out)
+        self.assertIn("版か pin が違う", out)
+
+    def test_put_never_overwrites(self):
+        c = rebuild.Ctx(rebuild.parse(["check", "--root", self.root]), Person())
+        target = os.path.join(self.root, "opt", "f")
+        self.write("opt/f", "mine")
+        with mock.patch.object(rebuild.os.path, "lexists", return_value=False):   # 確かめの後に出来た形
+            self.assertRaises(rebuild.Stop, c.put, target, b"other")
+        with open(target, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "mine")
 
     def test_no_person_no_login_and_no_answers(self):
         code, out = self.up(person=Person(False))
@@ -312,18 +507,19 @@ class Rebuild(unittest.TestCase):
             os.environ["CLAUDECODE"] = "1"
             self.assertFalse(rebuild.Human().present())
 
-    def test_until_p_then_rest_by_person(self):
+    def test_until_p_then_continue(self):
         code, out = self.up("--until", "p")
         self.assertEqual(code, 0, out)
         self.assertEqual(len(self.calls("tmux")), 1)
         self.assertIn("rebuild.sh up --engine claude", out)
         code, out = self.up(person=Person(False))
         self.assertEqual(code, 3, out)
+        self.assertIn("role_start.py", out)
+        self.sessions([])                                     # P が止まった形：AI や端末なしからは起こさない
+        code, out = self.up(person=Person(False))
+        self.assertEqual(code, 3, out)
         self.assertIn("貼る 1 行", out)
         self.assertEqual(len(self.calls("tmux")), 1)
-        code, out = self.up()
-        self.assertEqual(code, 0, out)
-        self.assertEqual(len(self.calls("tmux")), 5)
 
     def test_wrong_model_stops_after_one(self):
         self.write("state/wrong-model", "claude-other")
@@ -350,6 +546,22 @@ class Rebuild(unittest.TestCase):
         self.assertIn("取れない", out)
         self.assertIn("PR で替える", out)
         self.assertFalse(os.path.exists(os.path.join(self.root, "usr/local/bin/claude")))
+
+    def test_claude_appearing_during_fetch_is_kept(self):
+        real, dst = rebuild.fetch, os.path.join(self.root, "usr/local/bin/claude")
+
+        def fetch(c, name):
+            tmp = real(c, name)
+            self.write("usr/local/bin/claude", "intruder", 0o755)
+            return tmp
+
+        with mock.patch.object(rebuild, "fetch", fetch):
+            code, out = self.up()
+        self.assertEqual(code, 1, out)
+        self.assertIn("取る間に出来た", out)
+        with open(dst, encoding="utf-8") as f:
+            self.assertEqual(f.read(), "intruder")
+        self.assertEqual(self.calls("claude"), [])
 
     def test_sha_mismatch_installs_nothing(self):
         self.pins(claude="0" * 64)
@@ -389,11 +601,11 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.write("proc/meminfo", "MemTotal: 1 kB\n")
         with mock.patch.object(rebuild, "free_bytes", return_value=0):
-            code, out = self.up()
+            code, out = self.full()
         self.assertEqual(code, 0, out)
 
     def test_lean_installs_once(self):
-        code, out = self.up("--with", "lean")
+        code, out = self.full("--with", "lean")
         self.assertEqual(code, 0, out)
         home = os.path.join(self.root, "opt/crest-lean/elan")
         self.assertEqual(self.calls("elan-init"), [["elan-init", "-y", "--no-modify-path", "--default-toolchain", "none"]])
@@ -415,7 +627,7 @@ class Rebuild(unittest.TestCase):
                 self.assertEqual(self.calls("elan-init"), [])
 
     def test_step10_shows_replaced_claude(self):
-        code, out = self.up()
+        code, out = self.full()
         self.assertEqual(code, 0, out)
         self.assertIn("自動の更新", out)
         with open(os.path.join(self.root, "usr/local/bin/claude"), "a", encoding="utf-8") as f:
@@ -429,17 +641,17 @@ class Rebuild(unittest.TestCase):
     def test_existing_user_settings_are_not_rewritten(self):
         code, out = self.up("--until", "p")
         self.assertEqual(code, 0, out)
-        self.write("home/.claude/settings.json", "{}\n")
+        self.write("root/.claude/settings.json", "{}\n")
         code, out = self.up()
         self.assertEqual(code, 1, out)
-        with open(os.path.join(self.root, "home/.claude/settings.json"), encoding="utf-8") as f:
+        with open(os.path.join(self.root, "root/.claude/settings.json"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "{}\n")
 
     def codex(self, engine="codex", *args, **kw):
         return self.go("up", "--engine", engine, *args, **kw)
 
     def agents(self):
-        return [os.path.join(self.root, "home", "team", f"session-{r}", "AGENTS.md") for r in "ptnvk"]
+        return [os.path.join(self.root, "root", "team", f"session-{r}", "AGENTS.md") for r in "ptnvk"]
 
     def test_codex_only_stops_before_start(self):
         code, out = self.codex()
@@ -453,6 +665,10 @@ class Rebuild(unittest.TestCase):
         self.assertEqual([r[-1] for r in self.calls("curl", "-o")], ["https://example.invalid/codex.tgz"])
         self.assertEqual(self.calls("codex", "login", "--device-auth"), [["codex", "login", "--device-auth"]])
         self.assertTrue(all(os.path.isfile(p) for p in self.agents()))
+        with open(os.path.join(self.root, "var/lib/arh-rebuild/journal.json"), encoding="utf-8") as f:
+            made = json.load(f)["made"]                       # 作る前に控えた（claim）
+        for rel in ("root/.codex", "usr/local/bin/codex", "usr/local/bin/bwrap", "root/team"):
+            self.assertIn(os.path.join(self.root, rel), made)
         with open(os.path.join(self.root, "opt/arh-tool-local/leak-local.toml"), encoding="utf-8") as f:
             self.assertIn("/.codex", f.read())
         before, n = self.snapshot(), len(self.calls("apt-get"))
@@ -468,9 +684,13 @@ class Rebuild(unittest.TestCase):
         self.assertIn("#354", steps[10]["note"])
 
     def test_both_starts_claude_only(self):
+        code, out = self.codex("both")                       # P だけ起こして止まる
+        self.assertEqual(code, 3, out)
+        self.assertIn("role_start.py", out)
+        self.others()
         code, out = self.codex("both")
         self.assertEqual(code, 0, out)
-        self.assertEqual(len(self.calls("tmux")), 5)
+        self.assertEqual([r[r.index("-s") + 1] for r in self.calls("tmux")], ["crest-main-P"])
         self.assertFalse([r for r in self.calls("tmux") if "codex" in " ".join(r)])
         self.assertIn("無い\tCodex の起動と復帰（#356）", out)
         self.assertIn("段 9 起動：済み（無い：", out)
@@ -483,7 +703,7 @@ class Rebuild(unittest.TestCase):
         self.assertEqual([len(self.calls(x)) for x in ("apt-get", "tmux")] + [len(self.calls("curl", "-o"))], n)
 
     def test_claude_only_has_no_codex(self):
-        code, out = self.up()
+        code, out = self.full()
         self.assertEqual(code, 0, out)
         self.assertEqual(self.calls("codex"), [])
         self.assertNotIn("Codex の門", out)
@@ -569,8 +789,10 @@ class Rebuild(unittest.TestCase):
 
     def test_shell_entry(self):
         sh = [shutil.which("sh", path="/bin:/usr/bin"), os.path.join(OPS, "rebuild.sh")]
-        p = subprocess.run([*sh, "check"], capture_output=True, text=True, timeout=60)
-        self.assertEqual(p.returncode, 3, p.stderr)
+        for verb in ("check", "up"):
+            p = subprocess.run([*sh, verb], capture_output=True, text=True, timeout=60)
+            self.assertEqual(p.returncode, 3, p.stderr)
+            self.assertIn("apt-get install -y --no-remove python3", p.stderr)
         self.assertEqual(self.calls("apt-get"), [])
         os.symlink(sys.executable, os.path.join(self.root, "bin", "python3"))
         p = subprocess.run([*sh, "plan", "--root", self.root], capture_output=True, text=True, timeout=60)
