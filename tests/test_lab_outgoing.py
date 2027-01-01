@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import test_ops_envmark as fixtures
@@ -63,9 +63,17 @@ class Outgoing(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     ops.push(repo,branch)
                 ops.base=base
-                with patch.object(ops.writer,"check",wraps=ops.writer.check) as check:
-                    ops.push(repo,branch)
-                    self.assertGreaterEqual(check.call_count,2)
+                original_scan=ops.scan
+                def revoke_after_scan(mode,*args):
+                    original_scan(mode,*args)
+                    if mode=="push":
+                        ops.writer.check=Mock(side_effect=Denied("revoked after scan"))
+                with patch.object(ops,"scan",side_effect=revoke_after_scan), patch.object(
+                        ops.writer,"check",wraps=ops.writer.check):
+                    with self.assertRaisesRegex(Denied,"revoked after scan"):
+                        ops.push(repo,branch)
+                self.assertFalse(git("branch","--list",branch,cwd=remote))
+                ops.push(repo,branch)
                 self.assertFalse(git("tag",cwd=remote))
                 ops.post("fixture/project",1,"ok")
                 with self.assertRaises(Denied):
