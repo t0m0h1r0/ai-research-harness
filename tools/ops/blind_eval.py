@@ -44,7 +44,7 @@ def freeze(plan, truth):
         require(row["role"] in CASES and type(row["pr"]) is int and row["pr"] == CASES[row["role"]])
         require(re.fullmatch("[a-f0-9]{64}", row["input_sha256"]))
     require(type(truth) is dict and set(truth) == {"nonce", "answers"})
-    require(re.fullmatch("[a-f0-9]{64}", truth["nonce"]))
+    require(re.fullmatch("[a-f0-9]{64}", truth["nonce"]) and len(set(truth["nonce"]))>1)
     answers = truth["answers"]
     require(type(answers) is dict and answers.keys() == plan.keys())
     require(all(type(value) is bool for value in answers.values()))
@@ -89,9 +89,11 @@ def main(argv=None):
     try:
         data = load(args.plan), load(args.truth)
         if args.responses is None:
-            print(freeze(*data))
+            print("PIN", freeze(*data))
             return 0
-        report = score(*data, load(args.responses), args.expected)
+        raw = args.responses.read_bytes()
+        report = score(*data, json.loads(raw, object_pairs_hook=unique), args.expected)
+        report.update(expected=args.expected, responses_sha256=hashlib.sha256(raw).hexdigest())
     except (OSError, ValueError, TypeError, KeyError, RecursionError):
         ap.error("invalid evaluation input or commitment")
     print(json.dumps(report, sort_keys=True))

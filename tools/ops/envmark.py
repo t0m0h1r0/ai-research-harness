@@ -84,7 +84,7 @@ def release(work: str, me: str, a: argparse.Namespace, run: Callable[..., Any], 
             print(f"== この環境 {me} は既に手放した（{r['at']}、写し {r['snapshot']}。替えない）", file=out)
             return 0
         raise Stop(f"既に手放した（写し {r['snapshot']}）。違う写しで手放し直すなら、先に release --cancel")
-    found, broken = role.busy(work, role.Tmux(run, tmux_socket), role.procs(proc))
+    found, broken = role.busy(work, role.Tmux(run, tmux_socket), role.procs(proc, include_codex=os.path.lexists(os.path.join(work, ".arh-engine"))))
     if found or broken:
         raise Stop("このホストで役割が動いている・印を読めない（" +
                    "・".join(found + [f"読めない印 {'・'.join(broken)}"] * bool(broken)) + "）：手放さない")
@@ -140,7 +140,14 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         if a.cmd == "release":
             if a.snapshot is not None and not SNAP_NAME.fullmatch(a.snapshot):
                 raise Stop("--snapshot は保全の写しの名（YYYYMMDDTHHMMSSZ）")
-            return release(work, me, a, run, out, now, proc, a.tmux_socket)
+            import writer_guard
+            from contextlib import ExitStack
+            with ExitStack() as stack:
+                try:
+                    stack.enter_context(writer_guard.exclusive(work))
+                except (writer_guard.Denied, OSError) as e:
+                    raise Stop(f"書き込み中またはロック取得失敗：{e}") from e
+                return release(work, me, a, run, out, now, proc, a.tmux_socket)
         if not (a.frm in ("none", "vanished") or NAME.fullmatch(a.frm)):
             raise Stop("--from は前の環境の名（env-…）か none（初めて）か vanished（消えた印を戻す）")
         if not a.old_stopped:

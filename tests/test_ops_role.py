@@ -109,6 +109,36 @@ class RoleTests(unittest.TestCase):
             time.sleep(0.1)
         self.fail("偽の claude が起きない")
 
+    def test_managed_launch(self):
+        from pathlib import Path
+        import base64
+        from unittest.mock import patch
+        root=Path(self.work)
+        env="env-1234abcd"
+        (root/".arh-env").write_text(env)
+        body=base64.b64encode(json.dumps(dict(env=env,gen=1)).encode()).decode()
+        self.mark_reply=subprocess.CompletedProcess([],0,json.dumps(dict(content=body,sha="s1")),"")
+        for engine,gen in (("codex",1),("claude",2),("claude",1)):
+            (root/".arh-engine").write_text(json.dumps(dict(env=env,engine=engine,generation=gen)))
+            if engine=="codex" or gen==2:
+                self.assertEqual(self.main("start","a")[0],1)
+        import fcntl
+        with (root/".arh-writer.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            self.assertEqual(self.main("start","a")[0],1)
+        with patch.object(RL.Tmux,"windows",side_effect=OSError("before launch")):
+            rc,out=self.main("start","a")
+            self.assertEqual(rc,1,out)
+            self.assertIn("before launch",out)
+        self.see(851,["codex"],self.work)
+        self.assertEqual(self.main("start","a")[0],1)
+        shutil.rmtree(os.path.join(self.fproc,"851"))
+        with patch.object(RL,"fill_lock",side_effect=OSError("fixture fault")):
+            rc,out=self.main("start","a")
+            self.assertEqual(rc,3,out)
+            self.assertIn("fixture fault",out)
+            self.wait_argv("a")
+
     def test_start_names_task_and_trial_and_writes_the_lock(self):
         code, out = self.main("start", "a", "--task", "t0m0h1r0/ai-research-harness#20", "--trial")
         self.assertEqual(code, 0, out)

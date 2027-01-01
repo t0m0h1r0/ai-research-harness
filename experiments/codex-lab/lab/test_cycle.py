@@ -60,3 +60,21 @@ class TestCycle(unittest.TestCase):
         self.assertFalse(permitted("V","delegate",category="advanced",usage=(1,8)))
         self.assertFalse(permitted("V","delegate",category="final",usage=(0,0)))
         self.assertTrue(permitted("V","delegate",category="final",usage=(0,0),approved=True))
+
+    def test_transfer_during_send(self):
+        from unittest.mock import Mock
+        for start,engine in ((0,"claude"),(5,"codex")):
+            self.path=self.path.with_name(engine)
+            self.sent=[]
+            self.c=self.load()
+            for i in range(start):
+                self.c.step(i,"claude",self.send)
+            if start:
+                self.c.change(1)
+            self.c.gate=Mock()
+            self.c.gate.allowed.side_effect=[True,False]
+            with self.assertRaises(RuntimeError):
+                self.c.step(start,engine,self.send)
+            state=json.loads(self.path.read_text())
+            self.assertEqual(len(state["done"]),start)
+            self.assertTrue(state["pending"])

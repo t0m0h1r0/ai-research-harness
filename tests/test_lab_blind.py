@@ -14,7 +14,7 @@ import blind_eval as b
 class Blind(unittest.TestCase):
     def setUp(self):
         self.plan = {}
-        self.truth = {"nonce": "f"*64, "answers": {}}
+        self.truth = {"nonce": "fa"*32, "answers": {}}
         self.responses = {}
         for role, number in b.CASES.items():
             for i in range(4):
@@ -85,11 +85,17 @@ class Blind(unittest.TestCase):
                 files.append(str(path))
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(b.main(files[:2]), 0)
-            self.assertEqual(output.getvalue().strip(), self.pin)
+            self.assertEqual(output.getvalue().strip(), "PIN "+self.pin)
             args = files[:2]+["--expected",self.pin,"--responses",files[2]]
             with contextlib.redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(b.main(args), 0)
+            import hashlib
+            report=json.loads(output.getvalue())
+            self.assertEqual(report["responses_sha256"],hashlib.sha256(Path(files[2]).read_bytes()).hexdigest())
+            self.assertEqual(report["expected"],self.pin)
             self.assertNotIn(self.truth["nonce"], output.getvalue())
+            with self.assertRaises(ValueError):
+                b.freeze(self.plan,dict(self.truth,nonce="a"*64))
             Path(files[2]).write_text('{"x":1,"x":2}')
             with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as err:
                 b.main(args)
