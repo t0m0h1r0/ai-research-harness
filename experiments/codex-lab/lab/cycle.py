@@ -34,7 +34,8 @@ class Cycle:
         self.state = (json.loads(path.read_text()) if path.exists() else
                       dict(key=identity, profile=VERSION, epoch=1, done=[], pending=None))
         d = self.state
-        require(d["key"] == identity and d["profile"] == VERSION and d["pending"] is None)
+        require(d.get("key") == identity and d.get("profile") == VERSION and d.get("pending", True) is None)
+        require(isinstance(d["done"],list))
         n = len(d["done"])
         require(d["epoch"] in (1,2,3) and (0,5,10)[d["epoch"]-1] <= n <= (5,10,11)[d["epoch"]-1])
         for i, (r, _, want) in enumerate(self.tasks[:n]):
@@ -68,6 +69,11 @@ class Cycle:
             require(self.gate.allowed(engine,epoch))
         if i == 10:
             question = "両担当の平方和（n=12）の分担・計算・検証・記録を照合し、正しければPASS、違えばFAIL。" + json.dumps(d["done"])
+        if role == "K":
+            totals = [item[2] for item in d["done"][-3:]]
+            question = ("n=12。T・N・Vの各合計は順に " + ", ".join(totals) +
+                        "。全て同じなら nの数値と合計の数値を半角スラッシュで連結。"
+                        "例として n=3, 合計=14 なら 3/14 とだけ返す。不一致ならFAIL")
         if role == "V":
             # A fresh synthetic question; never include other participants' reports.
             question = TEAM["prompts"]["review"] + question
@@ -75,7 +81,8 @@ class Cycle:
         d["pending"] = [epoch, role, i]
         self.save(self.path,d)
         result = send(role,msg)
-        require(result == want)
+        if result != want:
+            raise RuntimeError(f"{role} answer rejected (length {len(result)}); hold without resending")
         d["done"].append([epoch,role,result])
         d["pending"] = None
         self.save(self.path,d)
