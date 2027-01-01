@@ -7,8 +7,7 @@ import local,exercise
 os.chdir(Path(__file__).resolve().parent)
 os.umask(0o077)
 D=Path('state')
-ROLES={'P':'統括','T':'理論','N':'計算','V':'検証','K':'整備'}
-TASK={'P':'模擬研究の担当を割り当てる','T':'数式を導出する','N':'小さい合成データで計算する','V':'独立検証する','K':'再現手順を検査する'}
+from shared import TITLES as ROLES, prompt
 def put(name,x):
  p=D/name
  t=p.with_suffix('.new')
@@ -36,8 +35,6 @@ def status(s,roles):
     s.confirmed=True
  put('health',dict(time=int(time.time()),connection=rc,pid=s.p.pid,worker=os.getpid(),roles=roles))
  return rc
-def prompt(r):
- return 'あなたはCREST模擬環境の'+r+' '+ROLES[r]+'。'+TASK[r]+'。日本語で対応。模擬課題だけを扱う。本番研究、追加の副、認証、外部投稿、ツール利用、設定変更は行わない。資料不足は明記する。'
 def thread(s,id):
  return s.call('thread/read',dict(threadId=id,includeTurns=True))['thread']
 def answer(turn):

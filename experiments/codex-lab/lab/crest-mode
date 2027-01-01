@@ -5,13 +5,8 @@ import argparse,fcntl,hashlib,json,os,subprocess,sys,tempfile,time
 from pathlib import Path
 from contextlib import contextmanager
 BASE=Path(__file__).resolve().parent
-ROLES={'P':'統括','T':'理論','N':'計算','V':'検証','K':'整備'}
+from shared import TITLES as ROLES, prompt as spec
 STEPS=['P.plan','T.derive','N.compute','V.audit','K.inspect','P.close']
-RULES={'P':'Assign work and decide readiness. Do not replace the independent review.',
-'T':'Derive an exact formula. Do not use the measured result.',
-'N':'Compute by direct enumeration, not the closed form. Do not judge acceptance.',
-'V':'Independently verify claims. Do not use author reasoning or other reports.',
-'K':'Check the mock environment and provenance only. Never change production.'}
 def require(cond,msg):
     if not cond: raise RuntimeError(msg)
 def digest(obj):
@@ -24,8 +19,6 @@ def put(path,data):
     try: os.fsync(fd)
     finally: os.close(fd)
 def load(p): return json.loads(p.read_text())
-def spec(role):
-    return 'Synthetic exercise only. No tools, external data or real operations. Role '+role+' '+ROLES[role]+'. '+RULES[role]
 class Lab:
     def __init__(self,root):
         self.root=Path(root).resolve()

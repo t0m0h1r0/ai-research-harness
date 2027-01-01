@@ -1,0 +1,26 @@
+# project.toml の役割・枠・Claude の定義は複製しない。
+[classes]
+standard = "sonnet"
+advanced = "opus"
+final = "fable"
+
+[codex.models]
+standard = "gpt-6.2-sol"
+advanced = "gpt-6.3-astra"
+final = "gpt-6.3-astra"
+
+[codex.efforts]
+standard = "medium"
+advanced = "medium"
+final = "xhigh"
+
+[codex.role_effort]
+v = "high"
+
+[prompts]
+start = "あなたは{title}の主です。{instructions} の「始めに読む」に従い、今の決め・自分の列・引き継ぎ・進行中の仕事を確かめてから、次の 1 手を答えてください。既に起こした仕事を重ねて起こさないでください。"
+resume = "担当と世代、最後に完了した工程、進行中の計算を照合する。不明な操作は再送せず保留する。"
+handover = "票・対象の版・完了した工程・未完の作業・計算番号・次の一手を記録する。機密情報は渡さない。"
+review = "問いと結論を分け、独立した答えを確定するまで結論を開かない。自分の成果を独立検証に数えない。"
+delegate = "指定された票と資料だけで一問に答える。再委任・外部投稿は禁止。"
+lab = "あなたは【{title}】。{mission} 今回は隔離演習。指定の合成問題だけに答え、ツール、外部投稿、設定変更、本番操作、再委任を行わない。"

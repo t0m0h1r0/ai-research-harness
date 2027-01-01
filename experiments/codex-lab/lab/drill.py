@@ -3,7 +3,8 @@ from model_policy import policy
 import shutil, sys, os, tempfile, json, io, tarfile, hashlib, fcntl, subprocess, time, signal
 from pathlib import Path
 from recovery import base, roles, save, compare, restore, inventory, require, exercise
-from dispatch import recipe
+from cycle import Cycle
+from shared import ROWS
 
 def export(source):
     with tempfile.TemporaryDirectory(dir=base) as tmp:
@@ -19,7 +20,8 @@ def export(source):
                 t.addfile(member,io.BytesIO(data))
         sys.stdout.buffer.write(stream.getvalue())
 
-def claude(prompt):
+def claude(role,prompt):
+    model,effort=ROWS[role]["claude"]
     exe=Path(shutil.which('claude')).resolve()
     cred=Path.home()/'.claude/.credentials.json'
     require(cred.is_file() and cred.resolve()==cred)
@@ -32,7 +34,7 @@ def claude(prompt):
         cmd+=['--ro-bind',path,path]
     cmd+=['--chdir','/lab','--clearenv','--setenv','HOME','/tmp/home','--setenv','PATH','/cli:/usr/bin:/bin',
           '--setenv','LANG','C.UTF-8','--setenv','CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC','1',
-          '--','/cli/claude','-p','--model','claude-opus-5-6','--effort','high','--no-session-persistence','--tools','','--strict-mcp-config',
+          '--','/cli/claude','-p','--model',model,'--effort',effort,'--no-session-persistence','--tools','','--strict-mcp-config',
           '--setting-sources','','--max-turns','1','--output-format','text',prompt]
     res=subprocess.run(cmd,capture_output=True,text=True,timeout=100,stdin=subprocess.DEVNULL)
     require(res.returncode==0)
@@ -68,39 +70,15 @@ def run(source,job,gate=None):
         files=inventory(snap)
         for _ in range(2): restore(snap,dest,files)
         p=state/('online-'+job)
-        d=json.loads(p.read_text()) if p.exists() else dict(key=key,owner='claude',epoch=1,done=[],pending=None)
-        require(d['key']==key and not d['pending'])
-        def change(owner,epoch):
-            require(not d['pending'])
-            if d['owner']==owner and d['epoch']==epoch+1: return
-            require(epoch==d['epoch'] and owner!=d['owner'])
-            d.update(owner=owner,epoch=epoch+1)
-            put(p,d)
-        def step(i,provider,epoch,send,want):
-            if i<len(d['done']):
-                require(d['done'][i]==[provider,epoch,want])
-                return
-            require(i==len(d['done']) and d['owner']==provider and d['epoch']==epoch and not d['pending'])
-            if gate: require(gate.allowed(provider,epoch))
-            d['pending']=i+1
-            put(p,d)
-            require(send()==want)
-            d['done'].append([provider,epoch,want])
-            d['pending']=None
-            put(p,d)
-            print(i,provider,'OK',flush=True)
-        step(0,'claude',1,lambda:claude('Synthetic rehearsal. For the sum of squares 1 through 12, assign planning P, theory T, enumeration N, verification V, record K in that order. Reply only with the five concatenated capital letters.'),roles)
-        if gate: gate.transfer('claude','codex',1)
-        if d['epoch']<=2:
-            for _ in range(2): change('codex',1)
-        def online(call,results):
-            compare(snap,info,results)
-            require(call('account/read',refreshToken=False)['account'] is not None)
-            print('account OK; verified original turns',sum(map(len,results.values())),flush=True)
-            for i,(r,q,want) in enumerate(recipe(12)[:5],1):
-                def send():
+        cycle = Cycle(p,key,put,gate)
+        def codex_group(run_steps):
+            def online(call,results):
+                compare(snap,info,results)
+                require(call('account/read',refreshToken=False)['account'] is not None)
+                print('account OK; verified original turns',sum(map(len,results.values())),flush=True)
+                def send(r,msg):
                     tid=info[r]['id']
-                    msg='隔離復旧試験。ツール禁止。'+q+'。途中式や列挙は出力せず、answerには最終結果だけを半角で格納する。'
+                    msg += ' JSONのanswerに格納する。'
                     schema=dict(type='object',properties=dict(answer=dict(type='integer' if r in 'TNV' else 'string')),required=['answer'],additionalProperties=False)
                     turn=call('turn/start',threadId=tid,input=[dict(type='text',text=msg)],**policy(r),outputSchema=schema)['turn']['id']
                     for _ in range(90):
@@ -110,16 +88,12 @@ def run(source,job,gate=None):
                             require(obj['status']=='completed')
                             text=''.join(x.get('text','') for x in obj['items'] if x['type']=='agentMessage').strip()
                             value=str(json.loads(text)['answer']).strip()
-                            print(r,'received', 'match' if value==want else 'mismatch',flush=True)
+
                             return value
                     raise TimeoutError
-                step(i,'codex',2,send,want)
-        exercise(dest,source/'home/auth.json',info,online)
-        if gate: gate.transfer('codex','claude',2)
-        for _ in range(2): change('claude',2)
-        evidence=json.dumps([x[2] for x in d['done'][:6]])
-        step(6,'claude',3,lambda:claude('Synthetic audit. Assignment, plan, theory, enumeration, verification and record for sum of squares 1..12: '+evidence+'. If all numerical results are correct reply only PASS otherwise FAIL.'),'PASS')
-        require(d['owner']=='claude' and d['epoch']==3 and len(d['done'])==7)
+                run_steps(send)
+            exercise(dest,source/'home/auth.json',info,online)
+        cycle.execute(claude,codex_group)
         print('PASS Claude -> Codex -> Claude',flush=True)
 
 if __name__=='__main__':

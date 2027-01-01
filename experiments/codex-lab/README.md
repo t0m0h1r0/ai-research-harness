@@ -63,3 +63,23 @@ schedule は管理権限で既存設定と一致する時だけ再適用でき�
 Codexの5役は P・T が gpt-6.3-astra medium、N・K が gpt-6.2-sol medium、V が gpt-6.2-sol high。V は独立した副が使えない前提で深くする。Claude の統括演習は claude-opus-5-6 high。
 稼働済みLabは remote-lab 内で python3 -B model_policy.py を実行する。利用可能モデルと5会話の待機を事前確認し、不一致の設定だけ更新する。同一設定なら更新ゼロ。API障害時の全件同時更新は保証しない。
 副の対応表は将来用で、起動は無効のまま。異なるモデル間の性能同等性は未測定。
+
+## 共通化の検証
+基盤の project.toml、CLAUDE.md、rules.md、roles/*.md が原本。既存の Claude の入口とファイル名は維持する。engines.toml の区分で副の枠を対応づける。枠の増設、実際の副の許可、本番への自動反映は行わない。最終検証の代替能力は未評価。
+
+リポジトリのルートから実行する。比較対象は信頼できる別のチェックアウトに限る。
+
+    python3 -IB tools/ops/engine_profile.py /path/to/new-profile
+    python3 -IB experiments/codex-lab/compat.py /path/to/trusted-main
+    bash experiments/codex-lab/verify
+    python3 -B experiments/codex-lab/authority.py
+
+install は shared/ に2系統の起動文、5役の AGENTS.md、設定、検査用のハッシュを作る。
+ホスト固有の注意は展開しない。AGENTS.md は配布候補であり、隔離演習に本番の作業指示を与えない。
+本番の権限・計算台帳・定期処理の設定はこの手順では変更しない。
+
+live.py は同一の合成課題を Claude の5役、Codexの5役、Claudeの統括の順に実行する。
+共通の役割札から使命を取り出し、合成課題用の制約と一緒に与える。Claude は使い切り、Codex は復元された会話。
+モデル起動前に役割・世代・担当権限を照合する。管理対象はこの実験の送信のみ。GitHubの書き込み先と外部ジョブは模擬。
+同じジョブ名と入力で再実行すると、完了済みの応答は再送しない。未確定送信、旧形式の記録、異なる原本は保留する。
+以前の7工程の実験から移行するときは記録を保存し、別名で新規演習を開始する。
