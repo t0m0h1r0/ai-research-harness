@@ -85,25 +85,62 @@ schedule は管理権限で既存設定と一致する時だけ再適用でき�
 
 1. 管理者が現行の実行版・設定・保存先の先端を記録する。署名なしの
    snapshot.age だけの保存はこの版での保存・復元とも不可。
-   旧版 `f0c0d7927f449af5fe9637327e0335910c30a7eb` を GitHub から別の場所に構築し、
-   その版の daily.py restore で旧保存を復元する。旧版には署名による保証がない。
+   旧版は main の祖先にない。GitHub から次のように取得し、版を確認してから、
+   ディスク上に平文を一時展開してよい専用の隔離環境でのみ試す。
+   旧版の daily.py restore は復号した会話を導入先直下のディスクに一時展開する。
+   旧版も新版も照合後に一時の写しを消し、会話を利用できる形では残さない。
+   旧版には署名による保証がない。
    信頼済みの保存先・版と照合できない場合は中断する。旧枝を削除・上書きしない。
-2. 新版は同じ固定枝名を使うので、旧枝がある間は同じ保存先へ導入できない。
+
+       git init unsigned-test
+       cd unsigned-test
+       rev=f0c0d7927f449af5fe9637327e0335910c30a7eb
+       git fetch --depth=1 https://github.com/t0m0h1r0/ai-research-harness.git "$rev" &&
+         test "$(git rev-parse FETCH_HEAD)" = "$rev" &&
+         git checkout --detach "$rev" &&
+         bash experiments/codex-lab/install "$OLD_TEST_DEST"
+
+   取得できない場合は中止する。移行前にこの版のソースも信頼できる場所に保管する。
+
+2. 新版は同じ固定枝名 codex-lab-vault を使うので、旧枝がある間は同じ保存先へ導入できない。
+   保存先の名前も ai-research-preserve 固定。同じ所有者には同名の 2 つ目を作れない。
+   このまま移すなら別の所有者と、その非公開リポジトリを読み書きできる gh の権限が必要。
    分離した新たな非公開の保存先と権限、または別枝に対応する変更を承認・準備できるまで、
    現行の定期設定を維持する。古い暗号文をその場で署名し直さない。
 3. 承認後、管理者が新しい導入先と空の TOOLS に age、recipient、必要なら
    recovery-recipient、専用の署名鍵 signing、別経路で確認した allowed_signers の順で用意する。
+   定期実行の利用者で OpenSSH の ssh-keygen（-Y 対応）を使う。下の手順は新設時だけ。
+   無人で使うため合言葉なしの専用署名鍵とし、書き換え権限を定期実行の利用者に限定する。
+
+       umask 077
+       chmod 700 "$TOOLS"
+       test ! -e "$TOOLS/signing" && test ! -e "$TOOLS/signing.pub" &&
+         ssh-keygen -q -t ed25519 -N '' -f "$TOOLS/signing" -C lab-backup &&
+         chmod 600 "$TOOLS/signing" &&
+         ssh-keygen -lf "$TOOLS/signing.pub"
+
+   別経路で指紋を確認した公開鍵だけを使って、保存側と復元側で
+   `lab-backup ssh-ed25519 公開鍵のBase64部分` の 1 行を TOOLS/allowed_signers に
+   0600 で新規配置する。署名秘密鍵を復元先や保全先に送らない。
    復号鍵は別々の機器と場所に保管する。新しい保存先で模擬保存・別環境への復元を先に試す。
    署名鍵や信頼する公開鍵が欠ける時は schedule を実行しない。
 4. 管理者が旧 crest-codex-lab-vault.timer を停止・無効化し、実行中の service が
    終わるのを待つ。旧 .timer と .service の両ファイルを設定ディレクトリ外へ退避し、
    systemd を再読込する。schedule は既存ファイルが異なると止まるため上書きしない。
-   新版の schedule を実行し、次回予定、初回の完了、status、復元を確認する。
+   旧導入先、旧 TOOLS、旧 unit の HOME と権限はそのまま保管する。
+   旧 unit と同じ HOME で新版の schedule を実行し、次回予定、初回の完了、status、復元を確認する。
    失敗時は新 timer を停止・無効化し、実行終了を待ち、新しい両ファイルを退避する。
-   旧ファイルと保存先を戻して再読込し、旧 timer のみ再開する。
+   旧ファイルと保存先を戻し、ExecStart・HOME が旧版を指すことを照合する。
+   `systemctl daemon-reload` 後に `systemctl enable --now crest-codex-lab-vault.timer`
+   で旧 timer のみ再開し、次回予定と直近の保存結果を確認する。
 
 ### 復旧時の確認と限界
 
+- 初回を含め、保存が成功するたびに、別の管理者が独立した保管先にリポジトリ名・枝名、
+  commit、署名済み目録の作成日時（UTC）、目録の SHA-256、署名公開鍵の指紋と
+  latest-verified の原本の写しを追記する。manifest.json と写しの一致・署名を独立に
+  確かめてから採用する。復元前にこの控えで対象の版を確認し、最新版の写しを
+  復元側の TOOLS/latest-verified に 0600 で置く。既にある新しい記録を古い物で上書きしない。
 - 復元側の時計に依存する。時刻同期を確認し、表示された署名済み UTC 日時と目録の
   SHA-256 を独立の保管記録と照合する。48時間を超える時だけ、人がその目録を指定して
   `daily.py restore PRIVATE_REPO TOOLS --accept-stale MANIFEST_SHA256` とする。
@@ -111,12 +148,18 @@ schedule は管理権限で既存設定と一致する時だけ再適用でき�
   allowed_signers を失った場合は独立に保管した信頼済みの写しを取り戻すまで停止する。
 - latest-verified の外部保管分で保証できるのは、その時点より古い物と同時刻の
   異なる物の拒否まで。写し以後の巻き戻しは判別できない。保管先だけを信用しない。
-  署名鍵と push 権限は同じサーバーにあり、両方を失うと偽造を排除できない。
-- 署名付き目録には受信者数と一覧のハッシュを含める。受信者の減少・同数の入替は拒否する。
+  署名鍵と push 権限は同じサーバーにあり、署名秘密鍵と push 用の資格情報が両方とも漏れると偽造を排除できない。
+- 署名付き目録の第 3 版は受信者ごとの公開鍵の SHA-256 と受信者数を含む。
+  追加時でも元の受信者が 1 人でも抜けると保存しない。試験用の旧署名形式も拒否する。
   鍵の更新は別途計画する。開始時に backup-status は未成功になり、正常終了時だけ成功に戻る。
 - 未対応（#357）。ファイルを照合後に差し替える競合の完全な排除、SQLite の未知の列を
   含む厳密なスキーマ固定、実際の新規ログインでの継続。通常ファイルの固いリンク、
   SQLite の view・trigger や既知の秘密の形式は拒否するが、任意の秘密の検出は保証しない。
+- 未対応（#357、実会話に使う前）。実際の DB の view・trigger で毎回停止しないかの照合、
+  会話に秘密の形式の例文が残り保存が停止し続けた時の対処、進んだ時計で保存した後の復旧手順、
+  復元側で latest-verified を照合したかの表示、新規枝を作る条件の強制。
+  V の Minor 7 の残り（CLI の引数からの呼び分け、保存先の取り違え、status の期限などに
+  対する検査の個別削除試験）も未対応。
 - test_local_vault は一時的なローカル Git と代替の age で必ず実行する。test_signed_drill
   は age と age-keygen の両方があれば実際に暗号化・復号する。無い場合は模擬の受け渡しであり、
   暗号の試験にはならない。署名はどちらも使い捨ての OpenSSH 鍵で確認する。
