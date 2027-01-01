@@ -60,6 +60,14 @@ def put_mark(run: Callable[..., Any], body_d: dict[str, Any], sha: str | None, m
         raise Stop(f"印を書けない（gh の終了 {p.returncode}。その間に印が替わったか、権限）")
 
 
+def inventory_digest(work, mark, expected=None):
+    import handover
+    try:
+        return handover.reconcile(work,mark["gen"],expected)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
+        raise Stop("引き継ぎ記録が不一致・未確定・取得不能。印を替えない") from e
+
+
 def release(work: str, me: str, a: argparse.Namespace, run: Callable[..., Any], out, now: Callable[[], _dt.datetime],
             proc: str, tmux_socket: str | None) -> int:
     visibility(run)                                               # 書く前：置き先が非公開か
@@ -90,6 +98,9 @@ def release(work: str, me: str, a: argparse.Namespace, run: Callable[..., Any], 
                    "・".join(found + [f"読めない印 {'・'.join(broken)}"] * bool(broken)) + "）：手放さない")
     body = dict(mark)
     body["released"] = {"at": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "snapshot": a.snapshot, "note": a.note}
+    if os.path.lexists(os.path.join(work, ".arh-handover.json")) or mark.get("reconcile"):
+        body["released"]["inventory"] = inventory_digest(work,mark)
+        body["reconcile"] = True
     put_mark(run, body, sha, f"印：{me} が手放した")
     print(f"== 印を手放した：{me}（世代 {mark.get('gen', '―')}、写し {a.snapshot}）。この環境の role.py start は止まる。"
           f"次の環境が claim --from {me} --old-stopped で取る", file=out)
@@ -168,6 +179,14 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         body_d = {"env": me, "gen": gen, "since": now().strftime("%Y-%m-%dT%H:%M:%SZ"), "note": a.note}
         if released(mark):
             body_d["after_release"] = released(mark)              # 前の環境が手放した後に取った事を残す
+        receipt = released(mark) or {}
+        if (os.path.lexists(os.path.join(work, ".arh-handover.json")) or
+                (mark and mark.get("reconcile")) or "inventory" in receipt):
+            if mark is not None:
+                if not receipt.get("inventory"):
+                    raise Stop("引き継ぎ記録付きの手放しが必要")
+                inventory_digest(work,mark,receipt["inventory"])
+            body_d["reconcile"] = True
         put_mark(run, body_d, sha, f"印：{a.frm} → {me}")
         print(f"== 印を替えた：{a.frm} → {me}（世代 {gen}{'。前の環境が手放した後' if released(mark) else ''}）", file=out)
         print("== 前の環境を止めた事は、人の申告（--old-stopped）で確かめた。技術の強制ではない（既知の制約）", file=out)
