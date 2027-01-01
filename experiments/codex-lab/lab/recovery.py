@@ -1,4 +1,5 @@
 """Offline drill for an authorized five-thread lab. Never start a remote listener."""
+import stat
 import json, os, shutil, sqlite3, subprocess, sys, tempfile, hashlib, signal
 from pathlib import Path
 from contextlib import closing
@@ -27,10 +28,14 @@ def save(source, snap):
         require(p.resolve()==p and p.is_file())
         target=snap/p.relative_to(source)
         target.parent.mkdir(parents=True,exist_ok=True)
-        shutil.copyfile(p,target)
+        with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as src:
+            st=os.fstat(src.fileno())
+            require(stat.S_ISREG(st.st_mode) and st.st_nlink==1)
+            with target.open('xb') as dst:
+                shutil.copyfileobj(src,dst)
     for db in home.glob('*.sqlite'):
         if db.name.startswith(('logs_','queue_')): continue
-        require(db.resolve()==db)
+        require(db.resolve()==db and db.is_file() and db.stat().st_nlink==1)
         with closing(sqlite3.connect(db.as_uri()+'?mode=ro',uri=True)) as src, closing(sqlite3.connect(snap/'home'/db.name)) as dst:
             src.backup(dst)
             require(dst.execute('pragma quick_check').fetchall()==[('ok',)])
