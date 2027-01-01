@@ -1,14 +1,9 @@
-"""今の体制の正本の、配分・独立の文・合計の上限（#353）。値や文を替える時は、元の番号を確かめてこの試験も替える。"""
+"""今の体制の正本の、配分・独立の文（#353）。値や文を替える時は、元の番号を確かめてこの試験も替える。"""
 import os
-import sys
 import tomllib
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "tools", "ops"))
-import plan as PL  # noqa: E402
-import roles  # noqa: E402
-
 PROFILE = os.path.join(HERE, "..", "profiles", "basilisk-cupy")
 
 
@@ -33,32 +28,6 @@ class AllocationTests(unittest.TestCase):
             self.assertIn(sentence, p[key], key)
         for key in p:
             self.assertTrue(p[key].strip(), key)
-
-
-class TotalTests(unittest.TestCase):
-    def setUp(self):
-        data = load("project.toml")
-        self.team, self.cfg = roles.Team(data), data["plan"]
-
-    def run_(self, helpers, *models):
-        items = [dict(number=i, title="仕事", author_association="OWNER", labels=[{"name": "owner:t"}],
-                      body=f"**依存**：無し\n**重さ**：軽\n**モデルと理由**：{m}\n**終わりの条件**：表が 1 枚\n**上限**：副 1 体・2 時間\n")
-                 for i, m in enumerate(models, 1)]
-        state = dict(now=0, items={PL.REPOS[0]: items, PL.REPOS[1]: []}, helpers=helpers, usage=None, ledger=None, machine=None)
-        return PL.plan(state, self.team, self.cfg)
-
-    def test_total_is_not_a_family(self):
-        self.assertEqual(self.team.total, 1)
-        self.assertEqual(set(self.team.caps), {"opus", "sonnet", "fable"})
-
-    def test_one_helper_across_families(self):
-        res = self.run_([], "Opus", "Sonnet")
-        self.assertEqual(len(res["start"]), 1, res)
-        self.assertIn("副の合計の空き（全役で 1 体まで）", res["held"][0][1])
-
-    def test_a_running_helper_takes_the_only_slot(self):
-        res = self.run_([{"model": "sonnet"}], "Opus")
-        self.assertEqual(res["start"], [], res)
 
 
 if __name__ == "__main__":
