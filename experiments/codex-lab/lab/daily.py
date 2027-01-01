@@ -1,6 +1,7 @@
 """Private branch only. No plaintext files in the Git working directory."""
 from pathlib import Path
 import os, subprocess as sp, tempfile, hashlib, sys, json, io, gzip, tarfile
+from safety import scratch
 import sqlite3, signal, fcntl, re
 from recovery import save, require, inventory, exercise, compare, restore, base, roles
 
@@ -13,7 +14,7 @@ def private(repo):
     meta=json.loads(do('gh','api','repos/'+repo,'--jq','{private,visibility,full_name,default_branch}'))
     require(meta['private'] and meta['visibility']=='private' and meta['full_name']==repo and meta['default_branch']!=branch)
 
-def archive(source,snap):
+def archive(source,snap,*,compress=True):
     save(source,snap)
     for db in (snap/'home').glob('*.sqlite'):
         c=sqlite3.connect(db)
@@ -25,15 +26,16 @@ def archive(source,snap):
     b=io.BytesIO()
     with tarfile.open(fileobj=b,mode='w') as t:
         for name in sorted(inventory(snap)):
-            require(name.startswith(('home/sessions/','remote-lab/state/')) or
-                    re.fullmatch(r'home/(session_index.jsonl|(goals|memories|state|thread_history|turn_metadata)_\d+\.sqlite)',name))
+            require((name.startswith('home/sessions/') and name.endswith('.jsonl')) or
+                    name in ('remote-lab/state/threads','remote-lab/state/training','remote-lab/state/exercise','remote-lab/state/verify') or
+                    re.fullmatch(r'home/(session_index\.jsonl|(goals|memories|state|thread_history|turn_metadata)_\d+\.sqlite)',name))
             data=(snap/name).read_bytes()
             require(not re.search(rb'-----BEGIN .*PRIVATE KEY-----|sk-(?:proj-)?[a-zA-Z0-9_-]{40,}|gh[pousr]_[A-Za-z0-9]{35,}',data))
             m=tarfile.TarInfo(name)
             m.mode=0o600
             m.size=len(data)
             t.addfile(m,io.BytesIO(data))
-    return gzip.compress(b.getvalue(),mtime=0)
+    return gzip.compress(b.getvalue(),mtime=0) if compress else b.getvalue()
 
 def recover(age,cipher,tmp):
     require(not sys.stdin.isatty())
@@ -57,7 +59,7 @@ def main(mode,repo,tools,source=None):
     age=tools/'usr/bin/age'
     private(repo)
     url='https://github.com/'+repo+'.git'
-    with (tools/'daily.lock').open('a') as lock,tempfile.TemporaryDirectory(dir=base) as tmp:
+    with (tools/'daily.lock').open('a') as lock,scratch() as tmp:
         fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         tmp=Path(tmp)
         root=tmp/'git'
@@ -89,7 +91,7 @@ def main(mode,repo,tools,source=None):
         require(encrypted.startswith(b'age-encryption.org/v1\n') and len(encrypted)<95000000)
         cipher.write_bytes(encrypted)
         git('add','--','snapshot.age')
-        git('-c','user.name=Lab Backup','-c','user.email=lab@users.noreply.github.com','commit','-qm','Encrypted lab snapshot')
+        git('-c','user.name=Lab Backup','-c','user.email=lab@example.invalid','commit','-qm','Encrypted lab snapshot')
         private(repo)
         git('push',url,'HEAD:'+ref)
         temp=tools/'last.new'

@@ -41,7 +41,7 @@ python3 -m zipfile -e lib.whl remote-lab/lib
 rm cli.tar.gz lib.whl
 chmod 700 .venv/bin/* remote-lab/{start,isolated-us,codex,wait-lab.sh}
 remote-lab/codex --version
-(cd remote-lab; python3 -B -c 'import rpc,control'; python3 -B -m unittest -b test_dispatch test_mode test_policy)
+(cd remote-lab; python3 -B -c 'import rpc,control'; python3 -B -m unittest -b test_dispatch test_mode test_policy test_safety)
 echo "$rev" > REVISION
 manifest > MANIFEST
 mv -T "$stage" "$dest"
