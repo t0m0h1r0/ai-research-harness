@@ -60,6 +60,8 @@ def exercise(dest,auth,info):
     cmd+=['--chdir','/roles','--clearenv','--setenv','HOME','/tmp','--setenv','CODEX_HOME','/data',
           '--setenv','PATH','/cli:/usr/bin:/bin','--','/cli/codex','app-server','--listen','stdio://',
           '--disable','shell_tool','--disable','unified_exec']
+    login=subprocess.run(cmd[:cmd.index('app-server')]+['login','status'],capture_output=True,timeout=25)
+    require(login.returncode==0 and b'ChatGPT' in login.stdout+login.stderr)
     with subprocess.Popen(cmd,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,text=True) as p:
         seq=0
         def send(obj):
@@ -79,7 +81,7 @@ def exercise(dest,auth,info):
         try:
             call('initialize',clientInfo=dict(name='offline_drill',version='1.0'))
             send(dict(method='initialized'))
-            require(call('account/read',refreshToken=False)['account'] is not None)
+
             results={}
             for r in roles:
                 item=info[r]
@@ -97,6 +99,31 @@ def exercise(dest,auth,info):
             try: p.wait(5)
             except subprocess.TimeoutExpired: p.kill()
 
+def compare(snap,info,current):
+    for r,item in info.items():
+        files=list((snap/'home/sessions').rglob('*'+item['id']+'.jsonl'))
+        require(len(files)==1)
+        events=[json.loads(line) for line in files[0].read_text().splitlines()]
+        complete=[x['payload'] for x in events if x['type']=='event_msg' and x['payload'].get('type')=='task_complete']
+        require([(x['turn_id'],x['last_agent_message']) for x in complete]==[(tid,msgs[-1]) for tid,msgs in current[r]])
+
+def handoff(root):
+    import runpy
+    Lab=runpy.run_path(str(Path(__file__).resolve().with_name('crest-mode')))['Lab']
+    lab=Lab(root)
+    lab.init(False)
+    lab.step('claude',1)
+    for owner,epoch in [('codex',1),('claude',2)]:
+        lab.switch(owner,epoch)
+        before=lab.path.read_bytes()
+        Lab(root).switch(owner,epoch)
+        require(before==lab.path.read_bytes())
+        lab.step(owner,epoch+1)
+    Lab(root).run()
+    data=lab.read()
+    require(len(data['steps'])==6 and data['generation']==3 and data['provider']=='claude')
+    return data
+
 def main(source):
     os.umask(0o077)
     auth=source/'home/auth.json'
@@ -111,7 +138,10 @@ def main(source):
             restore(snap,dest,expected)
             restore(snap,dest,expected)
             current=exercise(dest,auth,info)
-            if name=='a': first=current
+            compare(snap,info,current)
+            state=handoff(d/('mode-'+name))
+            if name=='a': first,initial=current,state
+            require(state==initial)
             require(first==current)
             print(name,'account recognized offline; resumed',len(current),'turns',sum(map(len,current.values())),flush=True)
         require(inventory(snap)==expected)
@@ -119,5 +149,5 @@ def main(source):
 
 if __name__=='__main__':
     signal.signal(signal.SIGALRM,lambda *_:sys.exit('drill timeout'))
-    signal.alarm(120)
+    signal.alarm(300)
     main(Path(sys.argv[1]).resolve())
