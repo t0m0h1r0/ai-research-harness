@@ -118,7 +118,7 @@ class SendTests(Base):
             self.assertIsNone(self.go(run=fake(usage=usage)), i)
 
     def test_five_hour_line(self):
-        for used, said in ((0.96, True), (0.97, False)):
+        for used, said in ((0.97, True), (0.98, False)):
             for name in (N.CACHE, N.LOG):                    # 送りの記録が残ると、線を見ずに None になる
                 if os.path.exists(os.path.join(self.place, name)):
                     os.remove(os.path.join(self.place, name))
