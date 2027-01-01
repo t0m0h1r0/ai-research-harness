@@ -81,6 +81,8 @@ class Cycle:
         d["pending"] = [epoch, role, i]
         self.save(self.path,d)
         result = send(role,msg)
+        if self.gate:
+            require(self.gate.allowed(engine,epoch))
         if result != want:
             raise RuntimeError(f"{role} answer rejected (length {len(result)}); hold without resending")
         d["done"].append([epoch,role,result])

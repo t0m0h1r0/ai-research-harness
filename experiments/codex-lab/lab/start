@@ -3,6 +3,7 @@ set -eu
 umask 077
 cd "$(dirname "$(realpath "$0")")"
 test ! -e state/halt
+python3 -B fence.py
 exec 8>state/start.lock
 flock -n 8 || exit 0
 if ! flock -n state/manager.lock true; then python3 -B control.py status; exit 0; fi
