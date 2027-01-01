@@ -84,6 +84,12 @@ print(json.dumps(data))
 
 class Supervision(unittest.TestCase):
     def setUp(self):
+        from unittest.mock import patch
+        import roles
+        current=Path(__file__).resolve().parents[1]/"profiles/basilisk-cupy/project.toml"
+        profile=patch.object(roles,"PROFILE",str(current))
+        profile.start()
+        self.addCleanup(profile.stop)
         tmp=tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root=Path(tmp.name)
