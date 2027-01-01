@@ -5,6 +5,9 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
+import re
+import tomllib
 
 import role
 
@@ -81,25 +84,68 @@ class Writer:
             return callback()
 
 
+def original_objects():
+    return dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull)
+
+
 class Operations:
     """Adapters for trusted callers. Keep the same Writer throughout one job."""
-    def __init__(self, writer, actor, ledger, run=subprocess.run):
+    def __init__(self, writer, actor, ledger, run=subprocess.run, *, local=None, base=None):
+        self.local, self.base = local, base
         self.writer, self.actor, self.ledger, self.run = writer, actor, ledger, run
+
+    def scan(self, mode, data="", cwd=None, *args):
+        if not self.local:
+            raise Denied("missing local leak policy")
+        path = Path(self.local)
+        if not path.is_absolute() or path.is_symlink() or not path.is_file():
+            raise Denied("invalid leak policy")
+        try:
+            values = tomllib.loads(path.read_text()).get("forbidden")
+        except (ValueError,OSError) as exc:
+            raise Denied("invalid policy") from exc
+        if not isinstance(values,list) or not any(isinstance(v,str) and len(v)>=3 for v in values):
+            raise Denied("empty local leak policy")
+        tool = Path(__file__).resolve().parents[2]/"arh/leakcheck.py"
+        cmd = [sys.executable,"-IB",str(tool),"--local",str(path)]
+        if cwd:
+            cmd.extend(["--repo",str(cwd)])
+        try:
+            proc = subprocess.run([*cmd,mode,*args],env=original_objects(),input=data,text=True,capture_output=True,
+                                  check=True,timeout=120)
+            result = json.loads(proc.stdout)
+            if result["mode"]!=mode or result["findings"]!=[]:
+                raise Denied("unverified output")
+        except (subprocess.SubprocessError,TypeError,KeyError,ValueError,OSError) as e:
+            raise Denied("leak check failed") from e
 
     def push(self, cwd, branch):
         if branch in ("main","refs/heads/main"):
             raise Denied("main is protected")
-        self.run(["git","check-ref-format","--branch",branch],check=True,capture_output=True)
-        return self.writer.apply("push",lambda:self.run(
-            ["git","push","origin","HEAD:refs/heads/"+branch],cwd=cwd,check=True,timeout=120))
+        self.run(["git","check-ref-format","--branch",branch],env=original_objects(),cwd=cwd,check=True,capture_output=True)
+        def publish():
+            if not re.fullmatch("[0-9a-f]{40}",self.base or ""):
+                raise Denied("trusted published ancestor required")
+            sha = subprocess.check_output(["git","rev-parse","--verify","HEAD^{commit}"],
+                                          env=original_objects(),text=True,cwd=cwd,timeout=20).strip()
+            subprocess.run(["git","merge-base","--is-ancestor",self.base,sha],
+                           env=original_objects(),cwd=cwd,check=True,timeout=20)
+            self.scan("text",branch)
+            self.scan("push","",cwd,"--range",self.base+".."+sha)
+            self.writer.check()
+            return self.run(["git","push","--no-follow-tags","origin",sha+":refs/heads/"+branch],
+                            env=original_objects(),cwd=cwd,check=True,timeout=120)
+        return self.writer.apply("push",publish)
 
     def post(self, repo, issue, body):
-        import re
-        if not re.fullmatch(r"[\w.-]+/[\w.-]+",repo) or type(issue) is not int or issue < 1:
+        if not re.fullmatch(r"[\w.-]+/[\w.-]+",repo) or type(issue) is not int or issue<1:
             raise Denied("bad issue")
-        return self.writer.apply("post",lambda:self.run(
-            ["gh","issue","comment",str(issue),"--repo",repo,"--body-file","-"],
-            input=body,text=True,check=True,timeout=60))
+        def publish():
+            self.scan("text",body)
+            self.writer.check()
+            return self.run(["gh","issue","comment",str(issue),"--repo",repo,"--body-file","-"],
+                            input=body,text=True,check=True,timeout=60)
+        return self.writer.apply("post",publish)
 
     def reserve(self, job):
         return self.writer.apply("ledger",lambda:self.ledger.reserve(job),actor=self.actor)
