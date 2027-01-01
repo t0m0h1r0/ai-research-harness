@@ -1,0 +1,16 @@
+# tools/ops/rebuild.py だけが読む、入れる道具の固定（#375）。1 道具 1 節。新しい版は人が選び、この 1 枚を PR で替える（最新を自動で入れない）。
+# source は値を写した元、copied は写した日。
+
+[claude_code]
+version = "2.1.358"
+sha256 = "b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5"
+url = "https://downloads.claude.ai/claude-code-releases/2.1.358/linux-x64/claude"
+source = "https://downloads.claude.ai/claude-code-releases/2.1.358/manifest.json"
+copied = "2027-01-01"
+
+[elan]
+version = "4.5.0"
+sha256 = "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4"
+url = "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz"
+source = "https://api.github.com/repos/leanprover/elan/releases/tags/v4.5.0 の digest"
+copied = "2027-01-01"

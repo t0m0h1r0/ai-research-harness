@@ -5,6 +5,7 @@
     python3 -I role_start.py hold <役>    <共通の引数>                      # わざと止めた役にする（起こさない）。合図の字を出す
     python3 -I role_start.py release <役> --approval <番号> <共通の引数>   # 上を戻す
     python3 -I role_start.py plan <役>    --approval <番号> <共通の引数>   # 何を起こすかを出すだけ
+    python3 -IB role_start.py check <役> --place <5 役の場所> [--mark-work <印の場所>]
     python3 -I role_start.py start <役>   --approval <番号> <共通の引数>
 
 共通の引数：--state <記録の置き場> --place <5 役の場所> --claude <claude の道> --tmux <tmux の道>
@@ -103,8 +104,10 @@ def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
                     for m in ROW.finditer(candidate):
                         seen.add((m[1], m[2]))
         return sorted(seen)
+    # 注と囲みの解釈が食い違っても、注に触れた元の行は採らない。
+    marked = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
     rows, fence, comment = [], "", False
-    for line in text.splitlines():
+    for line, guarded in zip(text.split("\n"), marked.split("\n"), strict=True):
         # 囲みの中の注はただの字。閉じには空白以外を許さない。
         mark = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
         if fence:
@@ -124,7 +127,7 @@ def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
                 comment = not comment
                 pos = i + len(token)
             continue
-        m = ROW.fullmatch(line)
+        m = None if "\0" in guarded else ROW.fullmatch(line)
         if m:
             rows.append((m[1], m[2]))
     return rows
@@ -278,6 +281,14 @@ def start(a, role: str) -> int:
     if not ok:
         print(f"=== 起こせたか分からない（{role}）。人が見る ===")
         return 3
+    try:
+        return confirm(a, role, session, record, model)
+    except (OSError, ValueError, KeyError, TypeError, Refuse, subprocess.SubprocessError) as e:
+        print(f"=== {role} 起動後の失敗。止めていない：{e}")
+        return 3
+
+
+def confirm(a, role, session, record, model):
     pids, seen = None, set()
     deadline = time.monotonic() + a.wait
     while True:
@@ -307,6 +318,10 @@ def start(a, role: str) -> int:
 
 def run(a) -> int:
     role = a.role
+    if a.verb == "check":
+        guard(a)
+        print("担当の条件は起動可（印・記録の変更なし。承認・既存会話は別途確認）")
+        return 0
     os.makedirs(a.state, mode=0o700, exist_ok=True)
     if a.verb == "hold":                                  # 止めるのは錠を待たない
         return hold_role(a, role)
@@ -337,18 +352,44 @@ def run(a) -> int:
         if a.verb == "plan":
             print(shlex.join(command(a, role, "<起こす時に決める>")))
             return 0
-        return start(a, role)
+        from contextlib import ExitStack
+        with ExitStack() as stack:
+            guard(a,stack)
+            return start(a,role)
+
+
+def guard(a,stack=None):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import writer_guard
+    work = os.path.realpath(a.mark_work or a.place)
+    if not os.path.isdir(work) or not os.path.isdir(a.place):
+        raise Refuse("起動場所または印の場所が無い（--mark-work を確認）")
+    try:
+        if not os.path.samefile(a.place, work) and any(
+                os.path.lexists(os.path.join(a.place,name)) for name in (".arh-env",".arh-engine")):
+            raise Refuse("起動場所に担当記録があるため別の --mark-work は使用不可")
+        if stack is not None:
+            stack.enter_context(writer_guard.exclusive(work))
+        writer_guard.check_claude(work)
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
+            writer_guard.Denied, writer_guard.role.Stop) as e:
+        raise Refuse(f"担当権限が確認できない（--mark-work を確認）：{e}") from e
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="role_start.py")
-    ap.add_argument("verb", choices=("adopt", "hold", "release", "plan", "start"))
+    ap.add_argument("verb", choices=("adopt", "hold", "release", "plan", "check", "start"))
     ap.add_argument("role", choices=ROLES)
+    ap.add_argument("--mark-work", help="envmark の --work と同じ場所。省略時は --place")
     ap.add_argument("--approval", default="")
     for name in ("state", "place", "claude", "tmux", "transcripts", "decisions"):
-        ap.add_argument(f"--{name}", required=True)                              # 既定の道を持たない
+        ap.add_argument(f"--{name}", required=name=="place")
     ap.add_argument("--wait", type=int, default=180, help="起こした後に確かめを待つ秒数")
     a = ap.parse_args(argv)
+    if a.verb != "check":
+        for name in ("state","claude","tmux","transcripts","decisions"):
+            if getattr(a,name) is None:
+                ap.error(f"--{name} が必要")
     os.umask(0o077)
     try:
         return run(a)

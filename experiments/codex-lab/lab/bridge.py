@@ -12,6 +12,9 @@ def connect():
         except OSError:time.sleep(.15)
     raise RuntimeError('no server')
 def relay():
+    sys.path.insert(0,str(root))
+    from fence import current
+    writer=current()
     os.chdir(root)
     with connect() as ws:
         def reader():
@@ -20,5 +23,5 @@ def relay():
             finally:os._exit(0)
         threading.Thread(target=reader,daemon=True).start()
         for line in sys.stdin:
-            if line.strip():ws.send(line.rstrip('\n'))
+            if line.strip():writer.apply("send",lambda:ws.send(line.rstrip()))
 if __name__=='__main__':relay()
