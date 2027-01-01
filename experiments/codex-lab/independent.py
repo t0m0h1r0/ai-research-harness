@@ -26,6 +26,12 @@ def check(data):
     repo = pr["base"]["repo"]["full_name"]
     require(repo and repo == pr["head"]["repo"]["full_name"], "fork or missing origin")
     require(branch.startswith("codex/") and data["files"], "not a Codex change or missing files")
+    require(isinstance(data["files"],list) and all(isinstance(f,str) and f.strip()
+            for f in data["files"]), "invalid files")
+    require(isinstance(pr.get("labels"),list), "missing labels")
+    for comment in comments:
+        require(all(isinstance(comment.get(k),str) and comment[k].strip()
+                    for k in ("created_at","updated_at")), "missing comment timestamps")
     writer = data["writer"]
     require((writer["engine"], writer["repo"], writer["branch"], writer["commit"]) ==
             ("codex", repo, branch, target), "writer mismatch")

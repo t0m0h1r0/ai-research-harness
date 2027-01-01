@@ -88,3 +88,20 @@ class Independence(unittest.TestCase):
             changed["evidence"]["一人目"][field]=changed["evidence"]["独立"][field]
             with self.assertRaises(ValueError):
                 gate.check(changed)
+
+    def test_fields_and_positive_header(self):
+        for key in ("labels","created_at","updated_at","files","item","header"):
+            d=sample()
+            if key=="labels":
+                del d["pr"][key]
+            elif key=="files":
+                d[key]="file"
+            elif key=="item":
+                d["files"]=[1]
+            elif key=="header":
+                c=d["comments"][0]
+                d["comments"].insert(0,dict(c,id=99,body=c["body"].replace("【V 検証】","【K 整備】")))
+            else:
+                del d["comments"][0][key]
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                gate.check(d)
