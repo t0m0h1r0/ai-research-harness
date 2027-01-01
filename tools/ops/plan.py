@@ -22,6 +22,7 @@ Issue は版を照らせないので、判定の後に担当の役のコメン�
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as _dt
 import glob
 import json
@@ -397,6 +398,8 @@ def collect(a: argparse.Namespace) -> dict:
         s["usage"]["fable"] = dict(left=float(left), at=at or "日付なし")
     if not (a.brief or a.ready or a.aki):           # コメントは通常の表示と --json だけで読む（hook の時間の上限）
         s["judged"] = judged_input(s, _roles.load(a.profile, env=False))
+    if a.aki:
+        s["checks_start"] = checks_start(now_md())
     return s
 
 
@@ -486,6 +489,28 @@ def ready(state: dict, res: dict) -> list[dict]:
             if t["owner"] and t["id"] in trusted and not any(n == "needs-user" or n.startswith("needs:") for n in t["labels"])]
 
 
+def checks_start(text: str | None) -> int | None:
+    """P の決めの目安（研究の docs/now.md の字）。読めなければ None（表示は今のまま）。"""
+    m = re.search(r"確かめ待ちが (\d+) 件を超えたら", text or "")
+    return int(m.group(1)) if m else None
+
+
+def now_md() -> str | None:
+    try:
+        return base64.b64decode(problems.gh(f"repos/{problems.OWNER}/{REPOS[0]}/contents/docs/now.md")["content"]).decode()
+    except (problems.Unreadable, KeyError, TypeError, ValueError):
+        return None
+
+
+def waiting_only(state: dict, res: dict, team: _roles.Team, cfg: dict) -> list:
+    """確かめ待ちの件数の訳だけで始めない票。件数が now.md の目安を超えるか、目安が読めなければ、空。"""
+    limit = state.get("checks_start")
+    if limit is None or len(res["checks"]) > limit:
+        return []
+    held = {t["id"] for t, why in res["held"] if why.startswith("確かめ待ちが ")}
+    return [x for x in plan(state, team, dict(cfg, checks=10**9))["start"] if x[0]["id"] in held]
+
+
 def aki(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
     """空いた役と、担当の無い始める票（#315。P 統括が読む）。空き＝status:doing の開いた票・PR が 1 つも無い役。
     題は、書き手が OWNER・MEMBER・COLLABORATOR の票の分だけ出す。"""
@@ -510,6 +535,10 @@ def aki(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
         held = sum(1 for t, _ in res["held"] if t["owner"] == r)
         ids = f"（{'・'.join(start)}）" if start else ""
         out.append(f"- {team.title(r)}：始める {len(start)} 件{ids}／始めない {held} 件")
+        freed = [t["id"] for t, _ in state.get("waiting_only") or [] if t["owner"] == r]
+        if freed:
+            out.append(f"  - P の決めで始めてよい（訳は確かめ待ちだけ。now.md の目安は {state['checks_start']} 件、今 {len(res['checks'])} 件。"
+                       f"始めない {held} 件の内）：{'・'.join(freed)}")
     if not empty:
         out.append("- 無い")
     if lost_doing:
@@ -565,6 +594,7 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
         print(json.dumps(ready(state, res)), file=out)
         return 0
     if a.aki:
+        state["waiting_only"] = waiting_only(state, res, team, cfg)
         print("\n".join(aki(state, res, team, a.role.lower())), file=out)
         return 0
     if a.json:

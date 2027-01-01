@@ -431,6 +431,18 @@ class AkiTests(Base):
         self.assertIn("始めない物：2 件", got)                            # 5（進行中）と 7（backlog）
         self.assertNotIn("- K 整備", self.lines(it(2, "owner:n"), role="n"))
 
+    def test_held_only_for_waiting_checks_is_listed_apart(self):
+        self.state["items"][R] = [it(n, "owner:v", "status:review", "needs:v") for n in (1, 2, 3)] + [it(4, "owner:n", weight="中")]
+        res = PL.plan(self.state, self.team, self.cfg)
+        self.assertTrue(any(w.startswith("確かめ待ちが ") for _, w in res["held"]))
+        for limit, listed in ((15, True), (3, True), (2, False), (None, False)):
+            self.state["checks_start"] = limit
+            self.state["waiting_only"] = PL.waiting_only(self.state, res, self.team, self.cfg)
+            got = "\n".join(PL.aki(self.state, res, self.team, ""))
+            self.assertEqual("P の決めで始めてよい" in got, listed, limit)
+        self.assertEqual(PL.checks_start("代わりに、確かめ待ちが 15 件を超えたら、T 理論は直しを先にする"), 15)
+        self.assertIsNone(PL.checks_start("別の字"))
+
     def test_hidden_only_is_not_called_none(self):
         got = self.lines(dict(it(6), author_association="NONE")).split("## 担当が無いか")[1]
         self.assertNotIn("- 無い", got)
