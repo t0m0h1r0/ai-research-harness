@@ -24,6 +24,7 @@ class Team:
 
     def __init__(self, data: dict, place: str = ""):
         self.place, self.verdicts = place, data.get("verdicts") or {}
+        self.external = str((data.get("external_writer") or {}).get("name") or "")      # 役でない書き手の枝の頭の名（無ければ空）
         self.models = (data.get("subagents") or {}).get("models") or {}                    # 系（opus など）→ 固定の版
         self.caps = {k: v for k, v in (data.get("subagents") or {}).items() if isinstance(v, int)}      # 系 → 同時の副の数（全役の合計）
         self.efforts = (data.get("subagents") or {}).get("efforts") or {}                  # 系 → 副の深さ（書いた系だけ。無ければ決めない）

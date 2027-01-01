@@ -238,6 +238,9 @@ SCHEMA = {
                                                      and len(set(g)) == len(g) for g in v) else "行の名の組の一覧（1 組以上）")
         for k in WEIGHTS
     }),
+    "external_writer": (False, {                       # 役でない書き手の枝の頭の名（1 つ。tools/ops/verdict.py）。役の字と重ならないよう 2 字以上
+        "name": F(str, True, _str(re.compile(r"^[a-z][a-z0-9-]+$"), "英小文字で始まる 2 字以上の名")),
+    }),
     "plan": (False, {                                  # 並べ方の数字（tools/ops/plan.py。仮の値で、見直す）
         **{k: F(int, True, _count) for k in ("behind", "ahead", "stop", "reset_hours", "reset_left", "reset_opus", "five_hour", "fable_low", "checks", "heavy_runs")},
         "heavy_core": F(float, True, lambda v: None if v > 0 else "0 より大きい数"),
