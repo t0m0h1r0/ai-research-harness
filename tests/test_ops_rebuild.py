@@ -408,7 +408,7 @@ class Rebuild(unittest.TestCase):
     def test_p_is_always_asked_with_what_was_seen(self):
         empty, used = (os.path.join(self.root, "root", n) for n in ("empty", "used-state"))
         os.makedirs(empty)
-        self.write("root/used-state/lock", "")
+        self.write("root/used-state/T.json", "{}")
         cases = ((("--role-state", used), "指定の場所を見た：止めた印は無い"),
                  (("--role-state", empty), "指定の場所が空か、印の置き場と分からない"),
                  (("--role-state", os.path.join(self.root, "root", "nowhere")), "指定の場所が空か、印の置き場と分からない"),
@@ -956,6 +956,34 @@ class Rebuild(unittest.TestCase):
                 with open(record, "w") as f:
                     f.write(body)
                 self.refused_p(word)
+
+    def test_unknown_role_state_stays_unknown_after_the_lock_is_made(self):
+        self.built_without_p()
+        wrong = os.path.join(self.root, "root", "wrong-state")
+        for _ in range(2):
+            person = Person(may="no")
+            self.assertEqual(self.up("--until", "p", "--role-state", wrong, person=person)[0], 3)
+            self.assertTrue([q for q in person.asked if "印の置き場と分からない" in q], person.asked)
+        os.makedirs(wrong, exist_ok=True)
+        open(os.path.join(wrong, "lock"), "w").close()
+        person = Person(may="no")
+        self.up("--until", "p", "--role-state", wrong, person=person)
+        self.assertTrue([q for q in person.asked if "印の置き場と分からない" in q], person.asked)
+
+    def test_p_hold_set_while_the_person_is_asked(self):
+        state = self.built_without_p()
+
+        class Holds(Person):
+            def ask(self, question):
+                if "P を止めた印" in question:
+                    os.makedirs(state, exist_ok=True)
+                    open(os.path.join(state, "P.hold"), "w").close()
+                return super().ask(question)
+
+        code, out = self.up("--until", "p", person=Holds())
+        self.assertEqual(code, 3, out)
+        self.assertIn("わざと止めた役", out)
+        self.assertEqual(self.calls("tmux"), [])
 
     def test_writer_check_with_claude_team(self):
         self.real_views_then_writer_check("claude")

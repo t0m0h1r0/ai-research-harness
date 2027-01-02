@@ -952,7 +952,7 @@ def same_checks_as_roles(c: Ctx):
             role_start.guard(types.SimpleNamespace(place=c.place, mark_work=None), stack, run, c.proc)
         except role_start.Refuse:
             raise Stop("P の担当の確かめが通らないので、起こさない。理由は role_start.py check P --place <体制の場所> で見る"
-                       "（別の環境の印なら envmark.py claim が先）", 3) from None
+                       "（別の環境の印なら、出来た体制の場所で envmark.py claim が先。check が起動可と言うなら、書き込みの錠が使用中）", 3) from None
         yield
 
 
@@ -968,7 +968,7 @@ def p_may_start(c: Ctx) -> None:
         raise Stop("P は、わざと止めた役（止めた印が在る）。起こさない", 3)
     if not c.a.role_state:
         why = "--role-state の指定が無い"
-    elif any(ROLE_FILES.fullmatch(n) for n in names):
+    elif any(ROLE_FILES.fullmatch(n) for n in names if n != "lock"):   # lock は、この台本も作る：置き場の証拠に数えない
         why = "指定の場所を見た：止めた印は無い"
     else:
         why = "指定の場所が空か、印の置き場と分からない"
