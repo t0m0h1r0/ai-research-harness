@@ -110,9 +110,12 @@ def store(place: str, d: dict) -> None:
 
 def probe(run) -> dict:
     """小さい問いを 1 回流す。時間切れは、起こした子 1 つを run が止める。読めなければ空。"""
+    def ask(_argv, **kw):                                # 流す問いは、この hook の PROBE
+        return run(PROBE, **kw)
+
     try:
         with tempfile.TemporaryDirectory(prefix="arh-nudge-") as tmp:
-            return engines.first().usage(engines.Source(run=run), tmp, probe=True, timeout=PROBE_TIMEOUT, env={**os.environ, MARK: "1"})
+            return engines.first().usage(engines.Source(run=ask), tmp, probe=True, timeout=PROBE_TIMEOUT, env={**os.environ, MARK: "1"})
     except (engines.Trouble, OSError, ValueError, TypeError):
         return {}
 

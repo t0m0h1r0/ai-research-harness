@@ -35,6 +35,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "hooks"))
 import engines  # noqa: E402
+from engines import claude  # noqa: E402
 import roles as _roles  # noqa: E402
 import team_gate  # noqa: E402
 
@@ -298,7 +299,7 @@ def seen_version(d: dict) -> str | None:
 
 def models(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
     """会話の記録の応答のモデルを数える。会話の識別は出さない。"""
-    engine = engines.first()
+    engine = claude                                   # 場所も記録の形もこの製品の物。道具の写しのエンジンの一覧には頼らない
     source = engines.Source(records=engine.records_dir(a.home, a.place))
     paths, subs = engine.transcripts(source), {h["path"]: h for h in engine.helpers(source)}
     want = head_of(run, os.path.join(a.opt, "arh-tool"))

@@ -1,4 +1,5 @@
 """tools/ops/session_gate.py の門は、配置を読むだけで、作り直さない（#394 段 2）。偽の一時の場所と偽の Writer だけを使う。"""
+import importlib.util
 import os
 import shutil
 import sys
@@ -18,6 +19,15 @@ class DeploymentTest(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name) / "deploy"
+        # 一式で流すと、ほかの試験が共有の roles の既定の体制を替えている事がある。ここは、読み直した roles でこの木の体制を読む
+        spec = importlib.util.spec_from_file_location("session_gate_roles", os.path.join(ROOT, "tools", "ops", "roles.py"))
+        fresh = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = fresh
+        self.addCleanup(sys.modules.pop, spec.name, None)
+        spec.loader.exec_module(fresh)
+        patched = unittest.mock.patch.object(gate.profile, "roles", fresh)
+        patched.start()
+        self.addCleanup(patched.stop)
         gate.profile.build(self.root)
         team = gate.profile.compile_team()
         row = team["roles"]["K"]
