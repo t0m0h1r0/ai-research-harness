@@ -80,6 +80,9 @@ class PlaceTests(Base):
         self.assertTrue(os.path.isfile(script))
         self.assertEqual(stop["timeout"], 25)
         self.assertIn(f"\nmodel: {OPUS}\n", open(os.path.join(self.place, ".claude", "agents", "opus.md")).read())
+        for m in ("sonnet", "opus", "fable"):                  # 副に接続の道具とスキルを渡さない（#402）
+            head = open(os.path.join(self.place, ".claude", "agents", f"{m}.md")).read().split("\n---\n")[0]
+            self.assertIn("\ndisallowedTools: mcp__*, Skill\n", head + "\n")
         self.assertEqual(sorted(n for n in os.listdir(self.place) if n.startswith("session-")), [f"session-{r}" for r in "knptv"])
         self.assertEqual(self.team("check", self.place)[0], 0)
         self.write(os.path.join(self.place, "CLAUDE.md"), "別の字\n")

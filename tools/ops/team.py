@@ -42,6 +42,7 @@ AGENT = """---
 name: {name}
 description: 票 1 つ・問い 1 つの仕事をする副（{model} に固定）。渡す物は、票の番号と、読ませるファイルの版だけ。
 model: {model}
+disallowedTools: mcp__*, Skill
 {effort}---
 あなたは副。渡された票と、票が名指す物だけを読む。問い 1 つに答えたら終わる。
 - 作業の親の場所の CLAUDE.md を守る。副を起こさない。Issue・PR に投稿しない。
