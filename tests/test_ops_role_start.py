@@ -14,6 +14,20 @@ ROOT = os.path.dirname(HERE)
 TOOL = os.path.join(ROOT, "tools", "ops", "role_start.py")
 
 # 偽の claude：agents --json は、置き場の list.json をそのまま出す。
+GH = """#!%s
+import sys, os, json, base64
+state=os.environ.get('FIXTURE_MARK','none')
+if state=='error':sys.exit(1)
+if '/contents/' in sys.argv[2]:
+    if state=='none':
+        print(json.dumps(dict(status='404')))
+        sys.exit(1)
+    mark=dict(env='env-11111111' if state=='other' else 'env-00000000',gen=1)
+    if state=='released':
+        mark['released']=dict(at='now',snapshot='20261207T120000Z')
+    print(json.dumps(dict(content=base64.b64encode(json.dumps(mark).encode()).decode(),sha='test')))
+else:print('[]')
+"""
 CLAUDE = """#!%s
 import os, sys
 d = os.path.dirname(os.path.abspath(__file__))
@@ -34,6 +48,10 @@ role = sys.argv[sys.argv.index('-s') + 1][-1]
 for _ in range(int(os.environ.get('ADD', '1'))):
     rows.append(dict(cwd=sys.argv[sys.argv.index('-c') + 1], name='【' + role + ' 偽】', pid=os.getppid()))
 json.dump(rows, open(p, 'w'))
+if os.environ.get('BREAK_SAVE'):
+    record=os.path.join(d,'state',role+'.json')
+    os.unlink(record)
+    os.mkdir(record)
 inner = shlex.split(sys.argv[-1])
 model = os.environ.get('MODEL', inner[inner.index('--model') + 1])
 if model:
@@ -48,6 +66,19 @@ def dead_pid():
     return p.pid
 
 
+def reader(parser_only=False):
+    """道具の table。parser_only は、入口の断りを外した中の読み（入口の後ろの守りを確かめる用）。"""
+    import re
+    import runpy
+    table = runpy.run_path(TOOL)["table"]
+    if parser_only:
+        table.__globals__["UNREADABLE"] = re.compile(r"(?!)")
+    return table
+
+
+GATE = "表に読めない字が在る"
+
+
 class RoleStartTests(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="arh-role-start-")
@@ -55,7 +86,7 @@ class RoleStartTests(unittest.TestCase):
         self.place, self.state = os.path.join(self.d, "team"), os.path.join(self.d, "state")
         os.makedirs(self.place)
         os.makedirs(os.path.join(self.d, "transcripts"))
-        for name, text in (("claude", CLAUDE), ("tmux", TMUX)):
+        for name, text in (("gh", GH), ("claude", CLAUDE), ("tmux", TMUX)):
             path = os.path.join(self.d, name)
             with open(path, "w") as f:
                 f.write(text % sys.executable)
@@ -80,12 +111,12 @@ class RoleStartTests(unittest.TestCase):
         with open(os.path.join(self.state, f"{role}.json"), "w") as f:
             json.dump(dict(pid=pid), f)
 
-    def call(self, verb, role="K", approval="100001", **env):
+    def call(self, verb, role="K", approval="100001", mark_work=None, **env):
         p = subprocess.run([sys.executable, "-I", TOOL, verb, role, "--approval", approval, "--state", self.state,
                             "--place", self.place, "--claude", os.path.join(self.d, "claude"),
                             "--tmux", os.path.join(self.d, "tmux"), "--transcripts", os.path.join(self.d, "transcripts"),
-                            "--decisions", self.decisions, "--wait", "1"],
-                           capture_output=True, text=True, timeout=60, env={"PATH": "/usr/bin:/bin", "HOME": self.d, **env})
+                            "--decisions", self.decisions, "--wait", "1", *(["--mark-work",mark_work] if mark_work else [])],
+                           capture_output=True, text=True, timeout=60, env={"PATH": self.d + ":/usr/bin:/bin", "HOME": self.d, **env})
         return p.returncode, p.stdout
 
     def launches(self):
@@ -100,6 +131,54 @@ class RoleStartTests(unittest.TestCase):
         code, out = self.call(verb, **kw)
         self.assertEqual((code, self.launches()), (2, before), out)
         return out
+
+    def test_mark_lock(self):
+        from pathlib import Path
+        self.record("K",dead_pid())
+        root=Path(self.d)/"authority"
+        root.mkdir()
+        with (root/".arh-writer.lock").open("a") as lock:
+            fcntl.flock(lock,fcntl.LOCK_EX)
+            self.refused(mark_work=str(root))
+        self.assertEqual(self.call("start",mark_work=str(root))[0],0)
+
+    def test_contradictory_place(self):
+        from pathlib import Path
+        self.record("K",dead_pid())
+        root=Path(self.d)/"authority"
+        root.mkdir()
+        (root/".arh-env").write_text("env-00000000")
+        self.assertIn("--mark-work",self.refused("check",FIXTURE_MARK="this"))
+        for name in (".arh-env",".arh-engine"):
+            path=Path(self.place)/name
+            path.write_text("env-11111111")
+            for action in ("check","start"):
+                self.assertIn("--mark-work",self.refused(action,mark_work=str(root),FIXTURE_MARK="this"))
+            path.unlink()
+
+    def test_remote_mark(self):
+        self.record("K",dead_pid())
+        from pathlib import Path
+        root = Path(self.d)/"authority"
+        root.mkdir()
+        (root/".arh-env").write_text("env-00000000")
+        self.refused(mark_work=str(root),FIXTURE_MARK="other")
+        self.assertEqual(self.call("start",mark_work=str(root),FIXTURE_MARK="this")[0],0)
+        self.assertEqual(self.launches(),1)
+
+    def test_check_read_only(self):
+        self.assertEqual(self.call("check")[0],0)
+        self.assertFalse(os.path.exists(self.state))
+        self.assertFalse(os.path.exists(os.path.join(self.place,".arh-writer.lock")))
+        self.refused("check",FIXTURE_MARK="other")
+        self.record("K",dead_pid())
+        self.refused(FIXTURE_MARK="other")
+        self.refused(FIXTURE_MARK="error")
+
+    def test_after_launch_error(self):
+        self.record("K",dead_pid())
+        self.assertEqual(self.call("start",BREAK_SAVE="1")[0],3)
+        self.assertEqual(self.launches(),1)
 
     def test_start_once(self):
         self.record("K", dead_pid())
@@ -165,34 +244,92 @@ class RoleStartTests(unittest.TestCase):
             self.hold()
         self.assertIn("わざと止めた", self.refused())
 
+    def numbers(self):
+        return {n for _, n in reader(parser_only=True)(self.decisions)}
+
     def test_rows_inside_fences_and_comments(self):
         self.record("K", dead_pid())
         with open(self.decisions, "a", encoding="utf-8") as f:
             f.write("```\n| 2027-01-01 | 役の起動：K | 400001 |\n```\n<!--\n| 2027-01-01 | 役の起動：K | 400002 |\n-->\n")
-        for n in ("400001", "400002"):
-            self.assertIn("承認の行が無い", self.refused(approval=n))
+        for n in ("400001", "400002", "100001"):                # 読めない字が在れば、外の行も承認にしない
+            self.assertIn(GATE, self.refused(approval=n))
+        self.assertFalse(self.numbers() & {"400001", "400002"})
 
     def test_rows_touched_by_comments_and_nested_fences(self):
-        self.record("K", dead_pid())
         row = "| 2027-01-01 | 役の起動：K | %s |"
         with open(self.decisions, "a", encoding="utf-8") as f:
             f.write("\n".join([row % "400003" + "<!-- 取り消し -->", "| 2027-01-01 | 役の起動：K<!-- 認めない --> | 400004 |",
                                "<!-- 前の", "行 --> " + row % "400005", "````", "```", row % "400006", "````",
                                "~~~", "```", row % "400007", "~~~", "```x``` は行内", row % "400008", "<!-- 閉じない",
                                row % "400009", ""]))
-        for n in ("400003", "400004", "400005", "400006", "400007", "400009"):
-            self.assertIn("承認の行が無い", self.refused(approval=n))
-        self.assertEqual(self.call("plan", approval="400008")[0], 0)        # 行内の字は囲みを開かない
+        self.assertIn("400008", self.numbers())                  # 中の読み：行内の字は囲みを開かない
+        self.assertFalse(self.numbers() & {"400003", "400004", "400005", "400006", "400007", "400009"})
+
+    def test_fence_delimiters_are_literal_inside_code(self):
+        row = "| 2027-01-01 | 役の起動：K | %s |"
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("\n".join(["```", "<!--", "```", "```", "-->", row % "600001", "```",
+                               "```", "``` <!-- 注 -->", row % "600002", "```",
+                               "    ```", "```", row % "600003", "```",
+                               "~~~", "    ~~~", row % "600004", "~~~", row % "600005", ""]))
+        self.assertFalse(self.numbers() & {"600001", "600002", "600003", "600004", "600005"})
+
+    def test_unreadable_characters_refuse_every_row(self):
+        from pathlib import Path
+        self.record("K", dead_pid())
+        clean = Path(self.decisions).read_text(encoding="utf-8")
+        self.assertEqual(self.call("plan")[0], 0)
+        table = reader()
+        for bad in ("a < b", "<pre>", "```", "x ~~~", " 字下げ", "\t字下げ", "\u3000字下げ", "a\rb", "a\r", "a\vb", "a\fb",
+                    "a\x1cb", "a\x85b", "a\u2028b", "a\u2029b"):
+            with self.subTest(bad=repr(bad)):
+                Path(self.decisions).write_bytes((clean + bad + "\n").encode())
+                self.assertIn(GATE, self.refused("plan"))
+                self.assertIn("5 行め", self.refused("plan"))
+                self.assertIn(("役の起動：K", "100001"), table(self.decisions, True))   # 「使った」の側は止めずに拾う
+        Path(self.decisions).write_text(clean + "普通の `字` と ~~ は読める\n", encoding="utf-8")
+        self.assertEqual(self.call("plan")[0], 0)
 
     def test_release_uses_up_hidden_rows_too(self):
+        from pathlib import Path
+        self.record("K", dead_pid())
+        word = self.hold()
+        self.rows((f"役を戻す：K（止め {word}）", "200003"))
+        clean = Path(self.decisions).read_text(encoding="utf-8")
+        Path(self.decisions).write_text(clean + "| 2027-01-01 | 役の起動：K | 400010 |<!-- 保留 -->\n", encoding="utf-8")
+        self.assertIn(GATE, self.refused("release", approval="200003"))
+        Path(self.decisions).write_text(clean, encoding="utf-8")         # 隠れた行を消して、戻し直す
+        self.assertIn("使った物", self.refused("release", approval="200003"))
+        self.rows((f"役を戻す：K（止め {word}）", "200006"))
+        self.assertEqual(self.call("release", approval="200006")[0], 0)
+        self.rows(("役の起動：K", "400010"))                              # 後で同じ行が素で戻っても通らない
+        self.assertIn("使った物", self.refused(approval="400010"))
+
+    def test_release_stays_held_when_numbers_cannot_be_retired(self):
         self.record("K", dead_pid())
         word = self.hold()
         with open(self.decisions, "a", encoding="utf-8") as f:
-            f.write("| 2027-01-01 | 役の起動：K | 400010 |<!-- 保留 -->\n")
-        self.rows((f"役を戻す：K（止め {word}）", "200003"))
-        self.assertEqual(self.call("release", approval="200003")[0], 0)
-        self.rows(("役の起動：K", "400010"))                               # 注を外した形で出直しても通らない
-        self.assertIn("使った物", self.refused(approval="400010"))
+            f.write("<\n")
+        with open(os.path.join(self.state, "used"), "w") as f:            # 置き場がファイルなので、番号を書けない
+            f.write("")
+        code, out = self.call("release", approval="200004")
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(os.path.lexists(os.path.join(self.state, "K.hold")))
+
+    def test_release_is_refused_while_the_table_is_unreadable(self):
+        self.record("K", dead_pid())
+        word = self.hold()
+        row = "| 2027-01-01 | 役の起動：K | %s |"
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("\n".join(["<!-- " + row % "610001" + " -->",
+                               "<!-- " + row % "610002", row % "610003" + " -->",
+                               "| 2027-01-01 | 役の起動：K<!--", "注 --> | 610004 |",
+                               "<!--", "注 --> " + row % "610005" + " <!-- 終 -->",
+                               "| 2027-01-01 | 役を戻す：K（止め " + word + "） | 610006 |", ""]))
+        self.assertIn(GATE, self.refused("release", approval="610006"))
+        self.assertIn("わざと止めた", self.refused())
+        seen = {n for _, n in reader()(self.decisions, True)}     # 「使った」の側の拾い方は前と同じ
+        self.assertLessEqual({f"61000{i}" for i in range(1, 7)}, seen)
 
     def test_launch_arguments_and_bad_listing(self):
         self.record("K", dead_pid())
@@ -261,6 +398,65 @@ class RoleStartTests(unittest.TestCase):
             text = f.read()
         for bad in ("kill-session", "kill-server", "terminate(", ".kill()", '"all"', "archive"):
             self.assertNotIn(bad, text)
+
+
+class ApprovalInvariants(unittest.TestCase):
+    def test_legacy_and_consumption_bounds(self):
+        import itertools
+        import re
+        import runpy
+        from pathlib import Path
+        api = runpy.run_path(TOOL)
+        api["table"] = reader(parser_only=True)
+        ROW = api["ROW"]
+        def baseline(text):
+            # 注の在った行には、消さずに印を残す
+            text = re.sub(r"<!--.*?(-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
+            rows, fence = [], ""
+            for line in text.splitlines():
+                mark = re.match(r"(\s*)(`{3,}|~{3,})(.*)", line)
+                if fence:                                         # 閉じは、同じ字で開き以上の長さ、後ろに字が無い行
+                    if mark and len(mark[1]) <= 3 and mark[2].startswith(fence) and not mark[3].strip("\0 \t"):
+                        fence = ""
+                    continue
+                if mark and not (mark[2][0] == "`" and "`" in mark[3]):
+                    fence = mark[2]
+                    continue
+                m = None if "\0" in line else ROW.fullmatch(line)
+                if m:
+                    rows.append((m[1], m[2]))
+            return set(rows)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"rows"
+            for i, (indent, fence, comment, sep) in enumerate(itertools.product(
+                    ("", "   ", "    ", "\t"), ("", "```", "~~~"), ("", "<!--", "<!-- -->"),
+                    ("\n","\v","\f","\x1c","\x1d","\x1e","\x85","\u2028","\u2029"))):
+                text = "\n".join([indent+fence, comment, fence, "", "| 2027-01-01 | action | %06d |" % i,
+                                 "-->", "| 2027-01-01 | other | 998877 |", ""])
+                text = text.replace("action |", "action |"+sep if sep!="\n" else "action |")
+                path.write_text(text)
+                active = set(api["table"](path))
+                with self.subTest(i=i):
+                    self.assertLessEqual(active, baseline(text))
+                    self.assertLessEqual(active, set(api["table"](path, True)))
+
+    def test_ambiguous_indented_fence_only_removes_approvals(self):
+        import runpy
+        from pathlib import Path
+        table = reader(parser_only=True)
+        row = "| 2027-01-01 | action | 111111 |"
+        before = "| 2027-01-01 | earlier | 222222 |"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "rows"
+            for opener in ("- item\n\n  ```", "- ```\n  x\n  ```", " ~~~\nx"):
+                tick = "~~~" if "~" in opener else "```"
+                path.write_text("\n".join([before, "", opener, tick, row, tick, ""]))
+                with self.subTest(opener=opener):
+                    self.assertEqual(table(path), [("earlier", "222222")])
+                    self.assertIn(("action", "111111"), table(path, True))
+            path.write_text("\n".join(["- item", "", "  ```", "  x", "", "  ```", "", row, ""]))
+            self.assertEqual(table(path), [("action", "111111")])          # そろった字下げの囲みの後は、前のとおり読む
 
 
 if __name__ == "__main__":

@@ -235,7 +235,7 @@ def off(a: argparse.Namespace, team: _roles.Team, run, out, proc: str = "/proc")
 def git_out(run: Callable[..., Any], tool: str, *args: str) -> str | None:
     """共有の写しの git の読み（index を書かない）。読めなければ None。"""
     try:
-        p = run(["git", "--no-optional-locks", "-C", tool, *args], capture_output=True, text=True, timeout=5)
+        p = run(["git", "--no-optional-locks", "--no-replace-objects", "-C", tool, *args], capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return None
     return p.stdout.strip() if p.returncode == 0 else None
