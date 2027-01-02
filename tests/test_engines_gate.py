@@ -4,6 +4,7 @@
 体制・置き場・書き手・観測は偽物だけで、門の道具は、場面ごとに読み直した写しを使う（ほかの試験と共有しない）。
 ④ の (ア)〜(オ) に当たる入力は、ここで扱わない。
 """
+import ast
 import contextlib
 import copy
 import dataclasses
@@ -21,6 +22,7 @@ OPS = Path(__file__).resolve().parents[1] / "tools" / "ops"
 sys.path.insert(0, str(OPS))
 import engines  # noqa: E402
 import roles  # noqa: E402,F401  写しを読む度に読み直さないよう、先に読む
+import writer_guard  # noqa: E402
 
 PAIR = ("claude", "codex")
 FILES = {"engine_profile": OPS / "engine_profile.py", "session_gate": OPS / "session_gate.py",
@@ -545,6 +547,134 @@ class MissingTest(unittest.TestCase):
         for name in ("hook_read", "hook_write"):
             with self.subTest(function=name):
                 self.assertIsNone(front_trouble(model_fails(self.missing(name))))
+
+
+# ---------------------------------------------------------------- 試験の抜け（a-E2）
+
+def leaves(holder, field, index, off):
+    """条件の式を、and・or・not でほどいた 1 つずつの (字, 外す関数)。off は、その条件が断りを起こさない値。
+    組どうしの比べは、要素を 1 つずつ外す。"""
+    node = getattr(holder, field) if index is None else getattr(holder, field)[index]
+    if isinstance(node, ast.BoolOp):
+        for i in range(len(node.values)):
+            yield from leaves(node, "values", i, off)
+    elif isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        yield from leaves(node, "operand", None, not off)
+    elif (isinstance(node, ast.Compare) and len(node.ops) == 1 and isinstance(node.ops[0], (ast.Eq, ast.NotEq))
+          and isinstance(node.left, ast.Tuple) and isinstance(node.comparators[0], ast.Tuple)
+          and len(node.left.elts) == len(node.comparators[0].elts)):
+        for i, part in enumerate(node.left.elts):
+            def cut(i=i):
+                del node.left.elts[i], node.comparators[0].elts[i]
+            yield f"{node.lineno} 行 組の中の {ast.unparse(part)}", cut
+    else:
+        def put_off():
+            new = ast.copy_location(ast.Constant(off), node)
+            if index is None:
+                setattr(holder, field, new)
+            else:
+                getattr(holder, field)[index] = new
+        yield f"{node.lineno} 行 {ast.unparse(node)}", put_off
+
+
+def cuts(tree):
+    """写しの中の、外せる条件の (字, 外す関数)。断りで終わる if の条件を 1 つずつと、素通しで終わる if と、例外の受け止めの全部。
+    compile_team は原本の読みで、ここでは偽物に替えるので、除く。"""
+    skip = {id(n) for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == "compile_team" for n in ast.walk(f)}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.If) or id(node) in skip:
+            continue
+        last = node.body[-1]
+        value = last.value if isinstance(last, ast.Return) else None
+        if (isinstance(last, ast.Raise) or isinstance(value, ast.JoinedStr)
+                or isinstance(value, ast.Call) and isinstance(value.func, ast.Name) and value.func.id == "deny"):
+            yield from leaves(node, "test", None, False)
+        elif isinstance(value, ast.Constant) and value.value == "":
+            def always(node=node):
+                node.test = ast.copy_location(ast.Constant(True), node.test)
+            yield f"{node.lineno} 行 素通しの条件 {ast.unparse(node.test)}", always
+    handlers = [n for n in ast.walk(tree) if isinstance(n, ast.ExceptHandler)]
+    if handlers:
+        def reraise():
+            for h in handlers:
+                h.body = [ast.copy_location(ast.Raise(), h)]
+        yield "例外の受け止めの全部", reraise
+
+
+def mutants(name):
+    """(外した条件の字, その写しを含む CODES)。1 つの写しで外すのは 1 つ。"""
+    text = FILES[name].read_text(encoding="utf-8")
+    for n in range(len(list(cuts(ast.parse(text))))):
+        tree = ast.parse(text)
+        label, apply = list(cuts(tree))[n]
+        apply()
+        yield label, {**CODES, name: compile(ast.fix_missing_locations(tree), str(FILES[name]), "exec")}
+
+
+class NoGapTest(unittest.TestCase):
+    """③ の 3：門の条件を 1 つずつ外した写しの上で、上の場面のどれかが必ず落ちる。今の道具で既に落ちる場面は、見つけた数に入れない。"""
+
+    def no_gap(self, name, checks, least):
+        """least は、今の道具で数えた条件の数。減ったら、条件が別の形か別の所へ移っている：見る所を直してから替える。"""
+        sound = [check for check in checks if check(CODES) is None]
+        seen = 0
+        for label, codes in mutants(name):
+            seen += 1
+            with self.subTest(file=name, cut=label):
+                self.assertTrue(any(check(codes) is not None for check in sound), "外しても、どの場面も落ちない")
+        self.assertGreaterEqual(seen, least)
+
+    def controller(self):
+        return [lambda codes, s=scene, e=engine: trouble(s, e, codes)
+                for engine in PAIR for part in SCENES.values() for scene in part.values()]
+
+    def test_session_gate(self):
+        self.no_gap("session_gate", self.controller(), 23)
+
+    def test_deployment(self):
+        self.no_gap("engine_profile", self.controller(), 4)
+
+    def test_front(self):
+        self.no_gap("team_gate", [lambda codes, s=scene: front_trouble(s, codes) for scene in {**FRONT, **FRONT_TYPES}.values()], 11)
+
+
+class NamesTest(unittest.TestCase):
+    """③ の 3：エンジンの名は 2 つ、操作の名は 6 つ。増やす時は、この試験を替える。"""
+    ACTIONS = {"start", "send", "answer", "ledger", "post", "push"}
+
+    def words(self):
+        """操作の名の候補：門の道具に出る字の全部と、ほかの操作の名。"""
+        out = self.ACTIONS | {"merge", "delete", "close", "tag", "release", "run", "edit", "deploy"}
+        for path in (*FILES.values(), OPS / "writer_guard.py", OPS / "engines" / "__init__.py"):
+            out |= {n.value for n in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                    if isinstance(n, ast.Constant) and isinstance(n.value, str)}
+        return sorted(out)
+
+    def test_engines(self):
+        self.assertEqual(engines.names(), PAIR)
+
+    def test_actions_of_gate(self):
+        with contextlib.ExitStack() as stack:
+            st = Stage(stack, PAIR[0])
+            everywhere(role="N")(st)
+            got = set()
+            for st.action in self.words():
+                if st.ask() == ("accepted", 1):
+                    got.add(st.action)
+        self.assertEqual(got, self.ACTIONS)
+
+    def test_actions_of_writer(self):
+        """門と書き手の二重の照らしが、同じ 6 つである事。印の読みは偽物。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            writer = object.__new__(writer_guard.Writer)
+            writer.work, writer.checked_mark = Path(tmp), lambda: {"gen": 1}
+            got = set()
+            for action in self.words():
+                with contextlib.suppress(writer_guard.Denied):
+                    writer.apply(action, lambda: got.add(action), actor="N")
+            self.assertEqual(got, self.ACTIONS)
+            with self.assertRaises(writer_guard.Denied):
+                writer.apply("ledger", lambda: self.fail("操作が呼ばれた"), actor="K")
 
 
 if __name__ == "__main__":
