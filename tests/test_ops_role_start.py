@@ -379,9 +379,6 @@ class RoleStartTests(unittest.TestCase):
             self.assertNotIn(bad, text)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 class ApprovalInvariants(unittest.TestCase):
     def test_legacy_and_consumption_bounds(self):
         import itertools
@@ -421,3 +418,24 @@ class ApprovalInvariants(unittest.TestCase):
                 with self.subTest(i=i):
                     self.assertLessEqual(active, baseline(text))
                     self.assertLessEqual(active, set(api["table"](path, True)))
+
+    def test_ambiguous_indented_fence_only_removes_approvals(self):
+        import runpy
+        from pathlib import Path
+        table = runpy.run_path(TOOL)["table"]
+        row = "| 2027-01-01 | action | 111111 |"
+        before = "| 2027-01-01 | earlier | 222222 |"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "rows"
+            for opener in ("- item\n\n  ```", "- ```\n  x\n  ```", " ~~~\nx"):
+                tick = "~~~" if "~" in opener else "```"
+                path.write_text("\n".join([before, "", opener, tick, row, tick, ""]))
+                with self.subTest(opener=opener):
+                    self.assertEqual(table(path), [("earlier", "222222")])
+                    self.assertIn(("action", "111111"), table(path, True))
+            path.write_text("\n".join(["- item", "", "  ```", "  x", "", "  ```", "", row, ""]))
+            self.assertEqual(table(path), [("action", "111111")])          # そろった字下げの囲みの後は、前のとおり読む
+
+
+if __name__ == "__main__":
+    unittest.main()
