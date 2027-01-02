@@ -100,6 +100,16 @@ class HookTests(_HookBase):
         self.assertIn("承認された場所の外", p.stderr)
         self.assertEqual(git("ls-remote", "--heads", self.bare, "g/d", cwd=self.tmp).stdout, "")
 
+    def test_replaced_commit_is_checked_as_sent(self):
+        self.branch_with("g/survey", "design/x.md")
+        bad = git("rev-parse", "HEAD", cwd=self.c).stdout.strip()
+        self.branch_with("g/clean", "docs/notes/999_external_survey.md")
+        clean = git("rev-parse", "HEAD", cwd=self.c).stdout.strip()
+        git("replace", bad, clean, cwd=self.c)
+        p = self.push("%s:refs/heads/g/survey" % bad)
+        self.assertNotEqual(p.returncode, 0, p.stderr)
+        self.assertIn("design/x.md", p.stderr)
+
     def test_main_is_refused(self):
         self.branch_with("g/m", "docs/notes/172_external_survey_part4.md")
         p = self.push("refs/heads/g/m:refs/heads/main")

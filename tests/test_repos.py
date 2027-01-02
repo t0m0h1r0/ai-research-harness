@@ -74,6 +74,8 @@ class FakeRole:
         a = argv
         if a[:2] == ["git", "--no-optional-locks"]:      # 読み取りの印を外して照らす（印の有無は別の試験で見る）
             a = ["git"] + a[2:]
+        if a[:2] == ["git", "--no-replace-objects"]:
+            a = ["git"] + a[2:]
         if a[:2] == ["git", "clone"]:
             dest = a[-1]
             os.makedirs(os.path.join(dest, ".git", "hooks"))

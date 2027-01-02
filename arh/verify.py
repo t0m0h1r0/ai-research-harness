@@ -383,7 +383,7 @@ def check_permissions(cfg: dict, config_dir: str, runner: "Runner", paths: Paths
 # --no-optional-locks（GIT_OPTIONAL_LOCKS=0 と同じ）：読み取りの git が、index の書き直し（stat の情報の更新）などの
 # 任意の書き込みをしない。確かめる側がクローンを変えない（M5 の 3 回目の T-10・T-11：役割 e のクローンの .git/index だけが
 # 展開の間で変わった。原因は仮説で未確定。#54 の F の判断）
-GIT_RO = ["--no-optional-locks"]
+GIT_RO = ["--no-optional-locks", "--no-replace-objects"]
 _GIT_C = GIT_RO + ["-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "-c", "status.showUntrackedFiles=all"]
 CLEAN_CMDS = (["status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"],
               ["ls-files", "--others", "--exclude-per-directory=.gitignore"],
