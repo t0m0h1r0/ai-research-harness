@@ -73,6 +73,7 @@ def reader(parser_only=False):
     table = runpy.run_path(TOOL)["table"]
     if parser_only:
         table.__globals__["UNREADABLE"] = re.compile(r"(?!)")
+        table.__globals__["misshapen"] = lambda text: 0
     return table
 
 
@@ -93,6 +94,8 @@ class RoleStartTests(unittest.TestCase):
             os.chmod(path, 0o755)
         self.listing([])
         self.decisions = os.path.join(self.d, "decisions.md")
+        with open(self.decisions, "w", encoding="utf-8") as f:
+            f.write("# 決め\n\n地の文。\n\n| 日付 | 決め | 元 |\n|---|---|---|\n")
         self.rows(("役の起動：K", "100001"), ("役の起動：K", "100002"), ("役の起動：V", "100003"), ("ほかの承認", "100004"))
 
     def rows(self, *rows):
@@ -285,9 +288,9 @@ class RoleStartTests(unittest.TestCase):
             with self.subTest(bad=repr(bad)):
                 Path(self.decisions).write_bytes((clean + bad + "\n").encode())
                 self.assertIn(GATE, self.refused("plan"))
-                self.assertIn("5 行め", self.refused("plan"))
+                self.assertIn("11 行め", self.refused("plan"))
                 self.assertIn(("役の起動：K", "100001"), table(self.decisions, True))   # 「使った」の側は止めずに拾う
-        Path(self.decisions).write_text(clean + "普通の `字` と ~~ は読める\n", encoding="utf-8")
+        Path(self.decisions).write_text(clean + "| 2027-01-01 | 普通の `字` と ~~ は読める | 口頭 |\n", encoding="utf-8")
         self.assertEqual(self.call("plan")[0], 0)
 
     def test_release_uses_up_hidden_rows_too(self):
@@ -315,6 +318,23 @@ class RoleStartTests(unittest.TestCase):
         code, out = self.call("release", approval="200004")
         self.assertNotEqual(code, 0, out)
         self.assertTrue(os.path.lexists(os.path.join(self.state, "K.hold")))
+
+    def test_only_the_expected_file_shape_is_read(self):
+        from pathlib import Path
+        self.record("K", dead_pid())
+        clean = Path(self.decisions).read_text(encoding="utf-8")
+        head, rows = clean.split("\n| 日付", 1)
+        rows = "\n| 日付" + rows
+        self.assertEqual(self.call("plan")[0], 0)
+        cases = [clean + "地の文\n", clean + "\n後ろの地の文\n", clean + "| a | b |\n", clean + "| a | b | c | \n", clean + rows,
+                 rows, clean.replace("|---|---|---|", "|---|---|"), head.rstrip("\n") + rows]
+        cases += [head + mark + "\n" + rows for mark in ("---", "$$", "[a]: b", "- 箇条", "1. 箇条", "=== ", "## 二つめ$")]
+        for i, body in enumerate(cases):
+            with self.subTest(i):
+                Path(self.decisions).write_text(body, encoding="utf-8")
+                self.assertIn("表の形が違う", self.refused("plan"))
+        Path(self.decisions).write_text(clean + "| 2027-01-01 | `字` と $x$ の決め | 口頭 |\n\n", encoding="utf-8")
+        self.assertEqual(self.call("plan")[0], 0)
 
     def test_release_is_refused_while_the_table_is_unreadable(self):
         self.record("K", dead_pid())
