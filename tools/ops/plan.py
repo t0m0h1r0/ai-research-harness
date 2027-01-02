@@ -428,7 +428,8 @@ def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
     """会話の始めに出す行（#306）：役に関わる「問題」を 3 行まで、始める票を 3 行まで。role が "" なら全役の分。
     関わる＝票の担当か、止める範囲が、その役の書いてよい場所（project.toml の write）に掛かる。
     題と範囲は、書き手が OWNER・MEMBER・COLLABORATOR の票の分だけ出す（公開のリポジトリで、誰の字でも会話に入るため）。"""
-    found, hidden, unseen, trusted = [], set(), set(), set()
+    found, hidden, unseen, unseen_stop, trusted = [], set(), set(), False, set()
+    owners = {f"{repo}#{x['number']}": ticket(repo, x, team)["owner"] for repo, items in state["items"].items() for x in items}
     write = [w.rstrip("/") for w in (team.rows[role].get("write") or [])] if role else []
     for repo, items in state["items"].items():
         for x in items:
@@ -438,25 +439,34 @@ def brief(state: dict, res: dict, team: _roles.Team, role: str) -> list[str]:
             names = {y["name"] if isinstance(y, dict) else y for y in x.get("labels") or []}
             if not names & {problems.LABEL, problems.LABEL + "：追跡"} or "pull_request" in x:
                 continue
+            holds = problems.LABEL in names                  # 「問題：追跡」はどの PR も止めない
+            refs: list[str] = []                             # 範囲が番号の行が指す物
             try:
-                rows = [v if isinstance(v, str) else f"#{v}" for _, v in problems.scope(x.get("body") or "", repo)]
+                got = problems.scope(x.get("body") or "", repo)
+                rows = [v if isinstance(v, str) else f"#{v}" for _, v in got]
+                refs = [f"{r}#{v}" for r, v in got if not isinstance(v, str)]
                 area = "・".join(rows[:2]) + (" ほか" if len(rows) > 2 else "") if rows else "無し"
             except problems.Unreadable:
-                rows, area = ["読めない"], "読めない（どの PR も止まる）"
-            near = not role or rows == ["読めない"] or ticket(repo, x, team)["owner"] == role or any(problems.covers(w, v) or problems.covers(v, w) for w in write for v in rows)
+                rows, area = ["読めない"], "読めない（どの PR も止まる）" if holds else "読めない"
+            stops = holds and bool(rows)
+            own = bool(role) and ticket(repo, x, team)["owner"] == role
+            # 番号の範囲は、指す票の担当に関わる（担当が分からなければ、全役）
+            near = (not role or own or (stops and rows == ["読めない"]) or (stops and any(owners.get(i, "") in (role, "") for i in refs))
+                    or any(problems.covers(w, v) or problems.covers(v, w) for w in write for v in rows if rows != ["読めない"]))
             if not near:
                 continue
             if not ok:
                 unseen.add(f"{repo}#{x['number']}")
+                unseen_stop = unseen_stop or stops
                 continue
-            stops = problems.LABEL in names and bool(rows)
-            kind = "追跡中" if problems.LABEL not in names else "止めている" if stops else "開いている"
-            found.append((not stops, f"- 問題（{kind}）：{repo}#{x['number']} {plain(x.get('title'))}｜範囲 {plain(area, 120)}"))
-    out = [line for _, line in sorted(found, key=lambda f: f[0])[:3]]          # 止めている票が先
+            kind = "追跡中" if not holds else "止めている" if stops else "開いている"
+            found.append(((not stops, not own), f"- 問題（{kind}）：{repo}#{x['number']} {plain(x.get('title'))}｜範囲 {plain(area, 120)}"))
+    out = [line for _, line in sorted(found, key=lambda f: f[0])[:3]]          # 止めている票が先。その中は自分の担当が先
     if len(found) > 3:
         out.append(f"- 問題はほかに {len(found) - 3} 件")
-    if not found:                                    # 隠した物が在る時は「無い」と言わない（門は PR を止め得る）
-        out.append(f"- 関わる「問題」の票は、書き手が確かめられない物が {len(unseen)} 件（題は出さない。門は PR を止め得る）" if unseen
+    if not found:                                    # 隠した物が在る時は「無い」と言わない
+        gate = "。門は PR を止め得る" if unseen_stop else ""
+        out.append(f"- 関わる「問題」の票は、書き手が確かめられない物が {len(unseen)} 件（題は出さない{gate}）" if unseen
                    else "- 関わる「問題」の票は無い")
     start = [x for x in res["start"] if not role or x[0]["owner"] == role]
     hidden |= unseen | {t["id"] for t, _ in start if t["id"] not in trusted}

@@ -95,6 +95,26 @@ class PlaceTests(Base):
         os.remove(os.path.join(self.place, ".claude", "settings.local.json"))
         self.assertEqual(self.team("check", self.place)[0], 0)
 
+    def test_fix_keeps_the_old_helper_outside_agents(self):
+        """控えが在っても、fix の後の check は版と同じ（#330）。前の控えは上書きしない。"""
+        self.build()
+        dot = os.path.join(self.place, ".claude")
+        agent = os.path.join(dot, "agents", "opus.md")
+        for n, text in ((1, "手の字 1\n"), (2, "手の字 2\n")):
+            self.write(agent, text)
+            code, out = self.team("fix", self.place)
+            self.assertEqual(code, 0, out)
+            with open(os.path.join(dot, f"opus.md.before-{n}"), encoding="utf-8") as f:
+                self.assertEqual(f.read(), text)
+        self.assertEqual(sorted(os.listdir(os.path.join(dot, "agents"))), ["fable.md", "opus.md", "sonnet.md"])
+        self.assertEqual(self.team("check", self.place)[0], 0)
+        self.write(agent, "手の字 3\n")                                          # 前の回の書きかけが外に在れば、上書きせずに止まる
+        left = self.write(os.path.join(dot, "opus.md.arh-new"), "書きかけ\n")
+        self.assertEqual(self.team("fix", self.place)[0], 1)
+        for path, text in ((left, "書きかけ\n"), (agent, "手の字 3\n")):       # 定義も、退けて無くしたままにしない
+            with open(path, encoding="utf-8") as f:
+                self.assertEqual(f.read(), text)
+
     def test_a_failed_clone_is_not_a_place(self):
         """E（#296）：クローンの途中で落ちた物を、もう 1 度貼った時に「できた」と読まない。"""
         bin_ = os.path.join(self.d, "bin")
@@ -286,6 +306,16 @@ class GateTests(Base):
         self.assertIn("版が決まらず", self.hook(tool_name="Agent", tool_input=dict(ok, model="opus")))
         self.assertIn("深さの引数", self.hook(tool_name="Agent", tool_input=dict(ok, effort="low")))
 
+    def test_models_finds_a_place_whose_name_has_a_dot(self):
+        """会話の記録の置き場の名は、点も - になる（#312）。"""
+        self.place = os.path.join(self.home, "te.am_x")
+        self.build()
+        self.sid = os.path.join(self.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", self.home) + "-te-am-x", "s1")
+        self.talk(OPUS)
+        code, out = self.team("models", self.place)
+        self.assertEqual(code, 0, out)
+        self.assertIn("会話と副 1、", out)
+
     def test_table_of_models(self):
         self.assertEqual(self.team("models", self.place)[0], 1)                          # 記録が無ければ「同じ」と読まない
         self.talk(OPUS)
@@ -373,6 +403,57 @@ class VersionTests(Base):
         self.assertIn("読み直しが要る会話 1", out)
 
 
+class SwapTextTests(Base):
+    """shared-tool-swap.md の、5 役の場所を読む行と控えを移す行を、字のまま偽の場所に流す（#331）。"""
+
+    def setUp(self):
+        super().setUp()
+        self.build()
+        with open(os.path.join(HERE, "..", "docs", "shared-tool-swap.md"), encoding="utf-8") as f:
+            self.pre, self.back = re.findall(r"^```bash\n(.*?)^```$", f.read(), re.M | re.S)
+        self.agents = os.path.join(self.place, ".claude", "agents")
+
+    def sh(self, block):
+        text = 'set -u\nstop(){ echo "=== 止めた：$1"; exit 1; }\n' + block.replace("python3", sys.executable) + "echo 通った\n"
+        p = subprocess.run(["bash", "-c", text], capture_output=True, text=True,
+                           env={"PATH": "/usr/bin:/bin", "HOME": self.home, "ARH_PROFILE": old_team.OLD,
+                                "N": self.place, "T": os.path.join(self.tool, "tools", "ops", "team.py")})
+        self.assertEqual(p.stderr, "")
+        return p.returncode, p.stdout
+
+    def test_anything_extra_stops_before_a_change(self):
+        self.assertEqual(self.sh(self.pre)[0], 0)
+        makers = {"sonnet.md.before-1.bak": lambda p: self.write(p, "x"), "foo.before-2.md": lambda p: self.write(p, "x"),
+                  "x.before-1": os.mkdir, "y.before-1": lambda p: os.symlink("無い先", p), "z.before-1": lambda p: self.write(p, "x")}
+        for name, make in makers.items():
+            with self.subTest(name):
+                p = os.path.join(self.agents, name)
+                make(p)
+                code, out = self.sh(self.pre)
+                self.assertEqual(code, 1, out)
+                self.assertIn(name, out)
+                self.assertIn("何も替えていない", out)
+                self.assertTrue(os.path.lexists(p))
+                os.rename(p, os.path.join(self.d, "aside-" + name))
+
+    def test_only_the_tools_own_backups_are_moved_and_named(self):
+        own = self.write(os.path.join(self.agents, "opus.md.before-12"), "x")
+        code, out = self.sh(self.back)
+        self.assertEqual(code, 0, out)
+        moved = [n for n in os.listdir(os.path.dirname(self.agents)) if n.startswith("opus.md.before-12.")]
+        self.assertEqual(len(moved), 1)
+        self.assertIn(f"控えを移した：{own} → {os.path.join(os.path.dirname(self.agents), moved[0])}", out)
+        others = [os.path.join(self.agents, n) for n in ("sonnet.md.before-1.bak", "foo.before-2.md", "x.before-1", "y.before-1")]
+        self.write(others[0], "x")
+        self.write(others[1], "x")
+        os.mkdir(others[2])
+        os.symlink("無い先", others[3])
+        code, out = self.sh(self.back)
+        self.assertEqual(code, 1, out)
+        self.assertNotIn("控えを移した", out)
+        self.assertTrue(all(os.path.lexists(p) for p in others))
+
+
 class StartTextTests(Base):
     def setUp(self):
         super().setUp()
@@ -404,6 +485,13 @@ class StartTextTests(Base):
             self.assertIn(want, self.text(cwd, session_title=title), title)
         for title in ("CREST の仕事", "", None):
             self.assertNotIn("--role", self.text(self.place, session_title=title))
+
+    def test_each_board_line_is_cut(self):
+        """始めの表示の行にも _cut が掛かる（#312）。"""
+        self.fake("print('長' * 500); print('短い行')")
+        got = self.text(self.place)
+        self.assertIn("長" * 120 + "…（切った）\n短い行", got)
+        self.assertNotIn("長" * 121, got)
 
     def test_an_unreadable_board_says_so(self):
         for body in ("sys.exit(2)", "", "import time; time.sleep(9)"):
