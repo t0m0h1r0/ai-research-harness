@@ -1,0 +1,35 @@
+#!/bin/bash -p
+exec /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C /bin/bash -p -c 'set -euo pipefail
+umask 077
+exec 2>/dev/null
+trap '"'"'echo "replay failed" >&1'"'"' ERR
+[[ $# == 3 && "$1" == /* && -f "$1" && ! -L "$1" && -s "$1" && "$2" =~ ^[a-f0-9]{64}$ ]]
+[[ "$(sha256sum < "$1")" == "$2  -" ]]
+box=$3
+[[ "$box" == /* && -x "$box" && -f "$box" ]]
+here=$(dirname "$(realpath "$0")")
+tmp=$(mktemp -d)
+trap '"'"'rm -rf -- "$tmp"'"'"' EXIT
+cp "$here/roundtrip.py" "$tmp/roundtrip.py"
+[[ "$(sha256sum < "$tmp/roundtrip.py")" == "1530263862ab93b025d8f3e8a4251de8ebfafbee127f035aa69bf25439401561  -" ]]
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+export HOME="$tmp"
+base=614b76a51e946002abfb60f55e82b68ba76bee57
+tree=32fd37c5e55e0ee572965aaf14d1f63c3037fb7d
+mkdir "$tmp/repo"
+cd "$tmp/repo"
+git init -q -b rehearsal
+git remote add origin https://github.com/t0m0h1r0/ai-research-harness.git
+timeout 180 git fetch -q --no-tags --depth=1 origin "$base"
+git checkout -q --detach "$base"
+test "$(git rev-parse HEAD)" = "$base"
+test "$(git rev-parse HEAD^{tree})" = "$tree"
+git diff --exit-code --quiet HEAD
+git rev-parse HEAD HEAD^{tree}
+env -i PATH=/usr/bin:/bin "$box" --new-session --unshare-user --uid 65534 --gid 65534 --unshare-net --unshare-pid \
+  --die-with-parent --cap-drop ALL --ro-bind /usr /usr --symlink usr/lib /lib \
+  --symlink usr/lib64 /lib64 --symlink usr/bin /bin --proc /proc --dev /dev \
+  --tmpfs /tmp --ro-bind "$tmp/repo" /repo --ro-bind "$tmp/roundtrip.py" /trial.py \
+  --chdir /repo --clearenv --setenv HOME /tmp --setenv PATH /usr/bin:/bin \
+  --setenv LANG C.UTF-8 -- python3 -IB /trial.py
+' "$0" "$@"
