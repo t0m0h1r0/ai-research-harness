@@ -132,6 +132,20 @@ class Handover(unittest.TestCase):
             (repo/"draft").touch()
             self.assertTrue(h.branches(repo,real)["dirty"])
 
+    def test_loss_requires_enabled_mark_and_reason(self):
+        f=self.f
+        old=f.name()
+        f.work=str(self.b)
+        saved=dict(f.mark)
+        before=len(f.puts())
+        with patch.object(fixture.EM,"lost_confirmation",return_value=True):
+            for flag,note in ((False,"lost"),(True,"  ")):
+                f.mark=dict(saved,reconcile=flag)
+                code,msg=f.main("claim","--from",old,"--old-stopped","--lost-host","--note",note)
+                self.assertEqual(code,1)
+                self.assertIn("明示確認",msg)
+        self.assertEqual(len(f.puts()),before)
+
     def test_lost_host(self):
         import writer_guard as guard
         from unittest.mock import Mock
@@ -150,7 +164,19 @@ class Handover(unittest.TestCase):
                 self.assertEqual(f.main(*command,"--lost-host","--note","lost")[0],0)
         self.assertEqual(f.mark["lost_host"],dict(env=old,generation=1,inventory_skipped=True))
         self.assertIn("compute_hold",f.mark)
-        self.assertEqual(self.release(),1)
+        before=len(f.puts())
+        self.state["generation"]=2
+        self.write(self.b)
+        code,msg=f.main("release","--snapshot","20261207T120000Z")
+        self.assertEqual(code,1)
+        self.assertIn("照合が済むまで手放せない",msg)
+        current=f.name()
+        f.work=str(self.a)
+        code,msg=f.main("claim","--from",current,"--old-stopped")
+        self.assertEqual(code,1)
+        self.assertIn("計算台帳の照合が済んでいない",msg)
+        self.assertEqual(len(f.puts()),before)
+        f.work=str(self.b)
         (self.b/".arh-engine").write_text(json.dumps(dict(env=f.name(),engine="codex",generation=2)))
         ledger=Mock()
         writer=guard.Writer(self.b,"codex",f.run_)
