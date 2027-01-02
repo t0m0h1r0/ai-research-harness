@@ -84,7 +84,8 @@ elif name == "gh" and a[:2] == ["api", "-i"]:
     method, path = a[a.index("-X") + 1], a[-1]
     code = jload("gh-codes", {}).get(method + " " + path, 200 if method == "GET" else 403)
     head = read(ST + "/gh-head") if method == "GET" else ""
-    print("HTTP/2.0 %s x\n%s\n{}" % (code, head))
+    body = read(ST + "/gh-403") or '{"message":"Resource not accessible by personal access token"}'
+    print("HTTP/2.0 %s x\n%s\n%s" % (code, head, body if code == 403 else "{}"))
     sys.exit(0 if code < 300 else 1)
 elif name == "gh" and a[0] == "api" and "contents/active/writer.json" in a[1]:
     mark = read(ST + "/mark")
@@ -1060,8 +1061,11 @@ class Rebuild(unittest.TestCase):
         return self.up("--until", "p", "--trial", *args, **kw)
 
     def journal(self):
-        with open(os.path.join(self.root, "var/lib/arh-rebuild/journal.json"), encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(os.path.join(self.root, "var/lib/arh-rebuild/journal.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:                       # 段 0 の前で断った
+            return {}
 
     def refused(self, word):
         code, out = self.trial()
@@ -1133,13 +1137,16 @@ class Rebuild(unittest.TestCase):
         self.write("proc/self/status", "Name:\tx\nCapBnd:\t000001ffffffffff\n")
         self.refused("落としていない権限")
         self.isolated()
-        journal = self.journal()
+        a = rebuild.parse(["up", "--engine", "claude", "--until", "p", "--trial", "--root", self.root,
+                           "--profile", os.path.join(self.root, "profile")])
+        made = rebuild.Ctx(a, Person()).journal["made"]
+        self.assertTrue(rebuild.trial_mark(rebuild.Ctx(a, Person())))
         for missing in (os.path.join(self.root, "root", "team"), os.path.join(self.root, "opt", "arh-tool-local")):
             with self.subTest(os.path.basename(missing)):
-                self.write("var/lib/arh-rebuild/journal.json", json.dumps({**journal, "made": [m for m in journal["made"] if m != missing]}))
-                code, out = self.trial()
-                self.assertNotEqual(code, 0, out)
-                self.assertEqual(self.calls("tmux"), [])
+                c = rebuild.Ctx(a, Person())
+                c.journal["made"] = [m for m in made if m != missing]
+                with self.assertRaisesRegex(rebuild.Stop, "この台本の作った物でない"):
+                    rebuild.trial_mark(c)
 
     def test_trial_starts_p_without_remote_control(self):
         self.isolated()
@@ -1155,7 +1162,8 @@ class Rebuild(unittest.TestCase):
         self.assertNotIn("old_server_stopped", self.journal())
         self.assertNotIn("続きは人が貼る", out)
         posts = self.calls("gh", "POST")
-        self.assertEqual(len(posts), 6)
+        self.assertEqual(len({r[-1] for r in posts}), 9)                   # 研究・基盤・担当の印の置き先の 3 つずつ
+        self.assertTrue([r for r in posts if self.DEST in r[-1]])
         self.assertEqual({tuple(r[1:-1]) for r in posts}, {("api", "-i", "--hostname", "github.com", "-X", "POST")})
         self.assertEqual(self.calls("gh", "PUT") + self.calls("gh", "-f") + self.calls("gh", "-F") + self.calls("gh", "--input"), [])
         with open(os.path.join(self.root, self.SETTINGS), encoding="utf-8") as f:
@@ -1234,6 +1242,46 @@ class Rebuild(unittest.TestCase):
         self.write("state/gh-head", "X-Oauth-Scopes: repo")
         self.refused("X-OAuth-Scopes")
         self.assertFalse(os.path.exists(os.path.join(self.root, self.SETTINGS)))
+
+    DEST = "t0m0h1r0/ai-research-preserve"
+
+    def test_trial_changes_nothing_when_not_isolated_or_credentials(self):
+        """試しの守りは、段 0 より前：apt もクローンも起きない。"""
+        def nothing():
+            code, out = self.trial()
+            self.assertEqual(code, 3, out)
+            self.assertEqual(self.calls("apt-get") + self.calls("git", "clone") + self.calls("tmux"), [])
+            self.assertEqual(self.journal(), {})
+        self.isolated()
+        self.write("proc/self/status", "Name:\tx\nCapBnd:\t000001ffffffffff\n")
+        nothing()
+        self.isolated()
+        with mock.patch.dict(os.environ, {"GH_TOKEN": "x"}):
+            nothing()
+        os.makedirs(os.path.join(self.root, "etc", "pve"))
+        nothing()
+
+    def test_trial_goes_no_further_than_login_when_writes_are_possible(self):
+        self.isolated()
+        self.write("state/gh-codes", json.dumps({f"POST repos/{self.DEST}/git/refs": 422}))
+        code, out = self.trial()
+        self.assertEqual(code, 3, out)
+        self.assertIn("段 3", out)
+        self.assertIn("担当の印の置き先", out)
+        self.assertEqual(self.calls("git", "clone", "--no-checkout"), [])
+        self.assertNotIn("trial_confirmed", self.journal())
+        self.assertFalse(os.path.exists(os.path.join(self.root, "opt", "arh-tool")))
+        self.assertEqual(self.calls("tmux"), [])
+
+    def test_trial_mark_place_must_refuse_writes_for_the_right_reason(self):
+        self.isolated()
+        self.write("state/gh-codes", json.dumps({f"GET repos/{self.DEST}": 404, **{f"POST repos/{self.DEST}/{t}": 404
+                                                                                   for t in rebuild.TRIAL_POSTS}}))
+        self.assertEqual(self.trial(person=Person(second="no"))[0], 3)      # 届かない認証は通る（起動の手前まで）
+        self.assertIn("trial_confirmed", self.journal())
+        self.write("state/gh-403", '{"message":"API rate limit exceeded"}')
+        self.write("state/gh-codes", "{}")
+        self.refused("認証の届かない訳でない")
 
     def test_trial_not_started_with_token_or_ssh(self):
         self.isolated()

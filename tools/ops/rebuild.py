@@ -512,6 +512,7 @@ def do3(c: Ctx):
             if subprocess.run([c.tool(program(c, name)), *login], env=c.env()).returncode or not logged(c, name, status):
                 raise Stop(f"{name} のログインが済んでいない", 3)
     if c.a.trial:
+        trial_read_only(c)
         if not c.journal.get("trial_confirmed"):
             if c.human.ask("読むだけの試しです。今の体制は動いたままです（進むなら trial と打つ）") != "trial":
                 raise Stop("読むだけの試しの確認が無い", 3)
@@ -1080,8 +1081,8 @@ def trial_no_tmux(c: Ctx) -> None:
         raise refuse("tmux の server が先に在る（socket が在る）")
 
 
-def trial_read_only(c: Ctx) -> None:
-    """GitHub に書けない形か。中身の無い POST だけを出す（書ける認証なら 422 などが返り、何も出来ない）。"""
+def trial_no_credentials(c: Ctx) -> None:
+    """GitHub の字の認証が、環境の変数と ssh に無い事。"""
     if any(k in os.environ for k in ("GH_TOKEN", "GITHUB_TOKEN")):
         raise refuse("環境に GitHub のトークンの変数が在る")
     ssh = os.path.join(c.home, ".ssh")
@@ -1092,21 +1093,42 @@ def trial_read_only(c: Ctx) -> None:
     if has_ssh and names_in(ssh):
         raise refuse("利用者の .ssh に物が在る")
 
+
+def trial_entry(c: Ctx) -> None:
+    """何かを変える段より前に見る物（gh の要らない分）。"""
+    trial_isolated(c)
+    trial_no_tmux(c)
+    trial_no_credentials(c)
+    if os.path.lexists(c.at("/etc/pve")):
+        raise refuse("物理のホストの跡が在る")
+
+
+def trial_read_only(c: Ctx) -> None:
+    """GitHub に書けない形か。中身の無い POST だけを出す（書ける認証なら 422 などが返り、何も出来ない）。
+    403 は「この認証では届かない」の時だけ拒まれたと数える（回数の制限などの 403 は数えない）。"""
+    import writer_guard
+    trial_no_credentials(c)
+
     def ask(method: str, path: str) -> str:
         out = c.run("gh", "api", "-i", "--hostname", "github.com", "-X", method, path, timeout=60)[1]
         if re.search(r"^x-oauth-scopes:", out, re.M | re.I):
             raise refuse("広いトークン（X-OAuth-Scopes が在る）")
         m = re.match(r"HTTP/[0-9.]+ ([0-9]{3})\b", out)
-        return m[1] if m else "読めない"
+        got = m[1] if m else "読めない"
+        if got == "403" and method == "POST" and "Resource not accessible by " not in out:
+            return "403（認証の届かない訳でない）"
+        return got
 
-    for name in ("research", "harness"):
-        repo = c.repo(name)[0].removeprefix("https://github.com/").removesuffix(".git")
-        got = ask("GET", f"repos/{repo}")
-        if got != "200":
-            raise refuse(f"{name} の読みの応答が {got}")
+    # 担当の印の置き先は、読めない認証（404）でもよい。研究と基盤は読めなければならない。
+    repos = [(name, c.repo(name)[0].removeprefix("https://github.com/").removesuffix(".git"), ("200",)) for name in ("research", "harness")]
+    repos.append(("担当の印の置き先", writer_guard.role.MARK_DEST, ("200", "404")))
+    for name, repo, readable in repos:
+        seen = ask("GET", f"repos/{repo}")
+        if seen not in readable:
+            raise refuse(f"{name} の読みの応答が {seen}")
         for tail in TRIAL_POSTS:
             got = ask("POST", f"repos/{repo}/{tail}")
-            if got != "403":
+            if got != "403" and not (got == "404" and seen == "404"):
                 raise refuse(f"{name} の {tail} への書き込みが拒まれない（応答 {got}）")
 
 
@@ -1309,12 +1331,18 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
                 raise Stop("試しの記録が在る。--trial 無しでは続けない")
             if a.trial and not c.journal.get("trial") and (c.journal.get("old_server_stopped") or c.journal.get("sessions")):
                 raise Stop("試しでない、前の記録が在る。--trial では続けない")
+            if a.trial:
+                trial_entry(c)                             # 段 0 より前：何かを変える前に断る
+            probed = False
             for i, (name, check, do, _, hint) in enumerate(STEPS):
                 if a.until and i == 10:
                     break
                 row = {"step": i, "name": name}
                 result.append(row)
                 try:
+                    if a.trial and i > 3 and not probed:   # ログインの先の段へは、書けない事を毎回見てから
+                        trial_read_only(c)
+                        probed = True
                     state, note = status(c, check)
                     if state == DIFF and i != 10:
                         raise Stop(note)
