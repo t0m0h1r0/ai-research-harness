@@ -164,6 +164,16 @@ def spent(source: Source, session: str, since: Any = None, until: Any = None, *,
     _missing("spent", "消費の知らせ（thread/tokenUsage/updated）の中の欄の記載を見なかった")
 
 
+# ---------------------------------------------------------------- 道具の前の hook（docs/engine-gate.md の ②。Claude の側は、まだ hooks/team_gate.py の中）
+
+def hook_read(text: str) -> dict[str, Any]:
+    _missing("hook_read", "hook の入力の欄・道具の名・副の見分けを、実物で確かめていない")
+
+
+def hook_write(why: str) -> str:
+    _missing("hook_write", "断りの出力の形を、実物で確かめていない")
+
+
 # ---------------------------------------------------------------- 利用枠
 
 def usage(source: Source, cwd: str, *, probe: bool = False, timeout: float = 120, env: dict | None = None) -> dict:
