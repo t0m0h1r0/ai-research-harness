@@ -1,7 +1,9 @@
 """tools/ops/rebuild.py の単体の試験（#375）。全部の道は一時の場所の下（--root）、外の命令は偽物だけ。網・root・本物の認証に触れない。"""
 from __future__ import annotations
 
+import base64
 import contextlib
+import fcntl
 import hashlib
 import io
 import json
@@ -27,7 +29,7 @@ SECRETS = {"real_name": "Taro Himitsu", "private_email": "himitsu-private-mail",
            "author_email": "1+t@users.noreply.github.com", "usage": "shiken"}
 
 FAKE = r'''
-import json, os, shlex, sys
+import base64, json, os, shlex, sys
 ROOT = @ROOT@
 ST = ROOT + "/state"
 name, a = os.path.basename(sys.argv[0]), sys.argv[1:]
@@ -78,6 +80,14 @@ elif name in ("gh", "claude") and a[:1] == ["auth"]:
     if a[1] == "status":
         sys.exit(0 if os.path.exists(ST + "/login-" + name) else 1)
     write(ST + "/login-" + name, "x")
+elif name == "gh" and a[0] == "api" and "contents/active/writer.json" in a[1]:
+    mark = read(ST + "/mark")
+    if not mark:
+        print('{"message":"Not Found","status":"404"}')
+        sys.exit(1)
+    print(json.dumps({"content": base64.b64encode(mark.encode()).decode(), "sha": "x"}))
+elif name == "gh" and a[0] == "api" and "commits?path=active/writer.json" in a[1]:
+    print("[]")
 elif name == "gh" and a[0] == "api":
     print("2027-01-01T00:00:00Z")
 elif name == "gh" and a[0] == "release":
@@ -398,7 +408,7 @@ class Rebuild(unittest.TestCase):
     def test_p_is_always_asked_with_what_was_seen(self):
         empty, used = (os.path.join(self.root, "root", n) for n in ("empty", "used-state"))
         os.makedirs(empty)
-        self.write("root/used-state/lock", "")
+        self.write("root/used-state/T.json", "{}")
         cases = ((("--role-state", used), "指定の場所を見た：止めた印は無い"),
                  (("--role-state", empty), "指定の場所が空か、印の置き場と分からない"),
                  (("--role-state", os.path.join(self.root, "root", "nowhere")), "指定の場所が空か、印の置き場と分からない"),
@@ -901,6 +911,79 @@ class Rebuild(unittest.TestCase):
                     self.assertRaises(rebuild.role_start.Refuse, rebuild.role_start.guard, start)
         # 確かめが本物の出力の在る体制で行われた事
         self.assertEqual(os.path.isfile(os.path.join(place, ".arh-engine-view", "profile.json")), engine != "claude")
+
+    def refused_p(self, word):
+        code, out = self.up("--until", "p")
+        self.assertEqual(code, 3, out)
+        self.assertIn(word, out)
+        self.assertEqual(self.calls("tmux"), [])
+
+    def test_p_start_needs_the_writer_mark_of_this_environment(self):
+        self.write("state/mark", json.dumps({"env": "env-0000000a", "gen": 1}))
+        self.refused_p("担当の確かめが通らない")
+        self.assertTrue(self.calls("gh", "repos/t0m0h1r0/ai-research-preserve/contents/active/writer.json"))
+        self.write("root/team/.arh-env", "env-0000000a\n")             # 同じ環境の印なら起こす
+        code, out = self.up("--until", "p")
+        self.assertEqual((code, len(self.calls("tmux"))), (0, 1), out)
+
+    def test_p_start_stops_when_the_mark_is_unreadable(self):
+        self.write("state/mark", "not json")
+        self.refused_p("担当の確かめが通らない")
+
+    def built_without_p(self):
+        """別の環境の印で 1 回流す（体制は出来て、P は起きない）。その後で印を消す。"""
+        self.write("state/mark", json.dumps({"env": "env-0000000a", "gen": 1}))
+        self.refused_p("担当の確かめが通らない")
+        os.remove(os.path.join(self.root, "state", "mark"))
+        return os.path.join(self.root, "var", "lib", "arh-rebuild", "roles")
+
+    def test_p_start_stops_while_another_writer_or_starter_holds_the_lock(self):
+        state = self.built_without_p()
+        for path, word in ((os.path.join(self.root, "root", "team", ".arh-writer.lock"), "担当の確かめが通らない"),
+                           (os.path.join(state, "lock"), "ほかの起こしが動いている")):
+            with self.subTest(os.path.basename(path)), open(path, "a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.refused_p(word)
+        code, out = self.up("--until", "p")                             # 錠が空けば起こす
+        self.assertEqual((code, len(self.calls("tmux"))), (0, 1), out)
+
+    def test_p_start_stops_when_the_previous_p_may_be_alive(self):
+        state = self.built_without_p()
+        record = os.path.join(state, "P.json")
+        for body, word in ((json.dumps({"pid": os.getpid()}), "処理が残っている"), (json.dumps({"pid": 0}), "処理が残っている"),
+                           ("{", "記録が読めない")):
+            with self.subTest(body):
+                with open(record, "w") as f:
+                    f.write(body)
+                self.refused_p(word)
+
+    def test_unknown_role_state_stays_unknown_after_the_lock_is_made(self):
+        self.built_without_p()
+        wrong = os.path.join(self.root, "root", "wrong-state")
+        for _ in range(2):
+            person = Person(may="no")
+            self.assertEqual(self.up("--until", "p", "--role-state", wrong, person=person)[0], 3)
+            self.assertTrue([q for q in person.asked if "印の置き場と分からない" in q], person.asked)
+        os.makedirs(wrong, exist_ok=True)
+        open(os.path.join(wrong, "lock"), "w").close()
+        person = Person(may="no")
+        self.up("--until", "p", "--role-state", wrong, person=person)
+        self.assertTrue([q for q in person.asked if "印の置き場と分からない" in q], person.asked)
+
+    def test_p_hold_set_while_the_person_is_asked(self):
+        state = self.built_without_p()
+
+        class Holds(Person):
+            def ask(self, question):
+                if "P を止めた印" in question:
+                    os.makedirs(state, exist_ok=True)
+                    open(os.path.join(state, "P.hold"), "w").close()
+                return super().ask(question)
+
+        code, out = self.up("--until", "p", person=Holds())
+        self.assertEqual(code, 3, out)
+        self.assertIn("わざと止めた役", out)
+        self.assertEqual(self.calls("tmux"), [])
 
     def test_writer_check_with_claude_team(self):
         self.real_views_then_writer_check("claude")

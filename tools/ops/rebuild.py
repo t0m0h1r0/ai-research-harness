@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -909,13 +910,56 @@ def show(c: Ctx, rows: list[tuple[str, str]]) -> None:
 ROLE_FILES = re.compile(r"lock|used|[PTNVK]\.json(\.new)?|[PTNVK]\.hold(\.\d+\.new|\.released-\d+)?")
 
 
-def p_may_start(c: Ctx) -> None:
-    """止めた印（<記録の置き場>/P.hold）が在れば止まる。無くても、毎回人に聞く（置き場は正本に決まりが無い）。"""
-    state = c.inside(c.a.role_state or os.path.join(c.statedir, "roles"))
+def role_state(c: Ctx) -> str:
+    return c.inside(c.a.role_state or os.path.join(c.statedir, "roles"))
+
+
+def held_p(c: Ctx, state: str) -> bool:
     try:
-        held = there(os.path.join(state, "P.hold"))
+        return there(os.path.join(state, "P.hold"))
     except OSError as e:                             # 見られない印は、無いと数えない
         raise Stop(f"P の止めた印を見られない（{type(e).__name__}）。起こさない", 3) from None
+
+
+@contextlib.contextmanager
+def same_checks_as_roles(c: Ctx):
+    """P の起動も、ほかの役（role_start.py）と同じ確かめを通す：起こしの錠・止めた印・前の処理・担当の記録と書き込みの錠。
+    起こし終わるまで錠を持つ。通らなければ Stop（起こさない）。"""
+    state = role_state(c)
+    if not os.path.isdir(state):
+        c.mkdir(state, 0o700)
+    with contextlib.ExitStack() as stack:
+        try:
+            fcntl.flock(stack.enter_context(open(os.path.join(state, "lock"), "a")), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stop("ほかの起こしが動いている。起こさない", 3) from None
+        if held_p(c, state):
+            raise Stop("P は、わざと止めた役（止めた印が在る）。起こさない", 3)
+        record = os.path.join(state, "P.json")
+        if os.path.lexists(record):
+            try:
+                with open(record, encoding="utf-8") as f:
+                    pid = int(json.load(f)["pid"])
+            except (OSError, KeyError, TypeError, ValueError, OverflowError):
+                raise Stop("P の前の会話の記録が読めない。起こさない", 3) from None
+            if role_start.alive(pid):
+                raise Stop("P の前の会話の処理が残っている。起こさない", 3)
+
+        def run(cmd, **kw):                          # 印の読み（gh）も、この台本の道と環境で流す
+            return subprocess.run([c.tool(cmd[0]), *cmd[1:]], env=c.env(), **kw)
+
+        try:
+            role_start.guard(types.SimpleNamespace(place=c.place, mark_work=None), stack, run, c.proc)
+        except role_start.Refuse:
+            raise Stop("P の担当の確かめが通らないので、起こさない。理由は role_start.py check P --place <体制の場所> で見る"
+                       "（別の環境の印なら、出来た体制の場所で envmark.py claim が先。check が起動可と言うなら、書き込みの錠が使用中）", 3) from None
+        yield
+
+
+def p_may_start(c: Ctx) -> None:
+    """止めた印（<記録の置き場>/P.hold）が在れば止まる。無くても、毎回人に聞く（置き場は正本に決まりが無い）。"""
+    state = role_state(c)
+    held = held_p(c, state)
     try:
         names = os.listdir(state)                    # 一覧が読めなくても、上で見た印は効く
     except OSError:
@@ -924,7 +968,7 @@ def p_may_start(c: Ctx) -> None:
         raise Stop("P は、わざと止めた役（止めた印が在る）。起こさない", 3)
     if not c.a.role_state:
         why = "--role-state の指定が無い"
-    elif any(ROLE_FILES.fullmatch(n) for n in names):
+    elif any(ROLE_FILES.fullmatch(n) for n in names if n != "lock"):   # lock は、この台本も作る：置き場の証拠に数えない
         why = "指定の場所を見た：止めた印は無い"
     else:
         why = "指定の場所が空か、印の置き場と分からない"
@@ -964,9 +1008,10 @@ def do9(c: Ctx):
         if not c.human.present():
             raise Stop(f"P の起動は人が流す。端末に貼る 1 行：{again(c, c.a.until)}", 3)
         p_may_start(c)
-        if "p" in listed(c):
-            raise Stop("P の会話が既に動いている。起こさない", 3)
-        start_p(c)
+        with same_checks_as_roles(c):
+            if "p" in listed(c):
+                raise Stop("P の会話が既に動いている。起こさない", 3)
+            start_p(c)
     rest = [r.upper() for r in c.roles() if r != "p" and r not in listed(c)]
     if rest:
         raise Stop(f"残りの {len(rest)} 役（{' '.join(rest)}）は role_start.py の用意が入ってから。この版は起こさない", 3)
