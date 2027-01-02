@@ -7,9 +7,9 @@
 読んだ版：`dad6303602eb77a75069b56fbe2532dd037b5159`（main）。公式の文書は 2027-01-02 に開いた。この紙は案で、コード・試験・設定は替えていない。
 
 ## 結論
-- **片側の形に依る所を 128 行に分けた：接ぎ手へ 68、原本へ 37、消せる（候補）6、共通にできない 17。** 中身を読んで判じたのは 64 行、残り 64 行は、当たった行と関数の名だけで判じた。
+- **片側の形に依る所を 128 行に分けた：接ぎ手へ 68、原本へ 37、消せる（候補）6、共通にできない 17。** 中身を読んで判じたのは 58 行、残り 70 行は、当たった行と関数の名だけで判じた。
 - **形の中心は 4 つ**：処理の見分け（`role.py` の `procs`）、起動の命令（`role_start.py` の `command`）、会話の記録の読み（5 枚以上が、それぞれ自分で読む）、hook の入出力（`tools/ops/hooks/`）。`arh/` の字の当たりは Claude だけで、Codex の語は 0 行。
-- **Codex にも hook は在る**（公式の文書）。ただし、失敗・時間切れの時に道具を通し得る、人が信頼するまで飛ばされる、深さの欄の記載が無い、の 3 つが Claude と違う。hook を写すだけでは、#354【共通化 3】の「同じ強さ」にならない。
+- **Codex にも hook は在る**（公式の文書）。ただし、失敗・時間切れの時に道具を止める設定の記載が無い、人が信頼するまで飛ばされる、深さの欄の記載が無い、の 3 つが Claude と違う。hook を写すだけでは、#354【共通化 3】の「同じ強さ」にならない。
 - **移すと「前は止まり、後は通る」になり得る所に ★ を付けた**。★ の行は、移す票で、壊した入力が止まる試験を先に置く。
 - **版の固定と上限の数が、複数の所に写されている**（Claude Code は `2.1.332`・`2.1.358`・`unpinned` の 3 通り）。どれが正かは、この紙では決めない。
 
@@ -117,26 +117,26 @@
 | C16 | `arh/verify.py` 67 `Paths`・525 `check_auth` | 認証の候補の場所と、確かめ | 共通不可 | 認証は製品ごと。`login_state` | 5 | 行 | ★ |
 | C17 | `arh/verify.py` 253 `check_models` | 短い起動で、答えたモデルを照らす | 接ぎ手へ | `once_argv`・`read_stream` | 2 | 行 | ★ |
 | C18 | `arh/verify.py` 308 `PERM_PROMPT`・312 `judge_permissions`・345 `check_permissions` | 許可の拒みが効く事の試し | 共通不可 | 許可の仕組みは製品ごと。試す場面の並びは共通にできる | 4 | 行 | ★ |
-| C19 | `arh/config.py` 20 `MODEL_ID`・21 `MODEL_ALIASES`・247〜253 | モデルの名の形と、系の鍵 | 原本へ | `engines.toml` の一覧。一覧に無い名は止める | 2 | 本 | ★ |
-| C20 | `arh/config.py` 216 の `claude_code`・543 `unpinned` | 版の固定の欄の名 | 原本へ | `rebuild-pins.toml` | 5 | 本 | ★ |
+| C19 | `arh/config.py` 20 `MODEL_ID`・21 `MODEL_ALIASES`・247〜253 | モデルの名の形と、系の鍵 | 原本へ | `engines.toml` の一覧。一覧に無い名は止める | 2 | 行 | ★ |
+| C20 | `arh/config.py` 216 の `claude_code`・543 `unpinned` | 版の固定の欄の名 | 原本へ | `rebuild-pins.toml` | 5 | 行 | ★ |
 | C21 | `arh/config.py` 224 の認証の種類・34 の鍵の形 | 認証の種類の名 | 共通不可 | 認証と鍵は製品ごと。鍵の形は A35 と同じく両側の和 | 5 | 行 | ★ |
 | C22 | `arh/__main__.py` 54 `cmd_sessions`・112 `cmd_doctor`・155 `cmd_usage`・283 `cmd_dispatch`・319 `cmd_role_run`・391 `main` | `--claude-home` など | 接ぎ手へ | `--engine` と `state_paths`（前の引数は残す） | 2 | 行 | |
 | C23 | `arh/units/arh-role@.service` 15・19 | 標準の誤りのファイルの名 | 原本へ | エンジンに依らない名（動いている役の版の入れ替えと一緒に） | 5 | 行 | |
-| C24 | `arh/leak_rules.toml` 15・33〜35 | 鍵の形と、作者の noreply | 共通不可 | 鍵の形は製品ごと。OpenAI の鍵の形が在るかは、この紙では見ていない | 5 | 行 | ★ |
+| C24 | `arh/leak_rules.toml` 15・33〜35 | 鍵の形と、作者の noreply | 共通不可 | 鍵の形は製品ごと。A35 と同じく両側の和 | 5 | 行 | ★ |
 
 ### 1-4. 設定と役の札（profiles）
 
 | 番号 | 所 | 依る形 | 分け方 | 移る先・訳 | 段 | 読み | 印 |
 |---|---|---|---|---|---|---|---|
 | D01 | `P/engines.toml` 全体 | 区分と、両側の名・深さ・文 | 原本へ | ここが原本。Claude の側の名は `project.toml` に在り、片側だけがここに在る | 1 | 本 | |
-| D02 | `P/project.toml` 44 | 版の固定 `unpinned` | 原本へ | `rebuild-pins.toml` と 1 つにする | 5 | 本 | |
+| D02 | `P/project.toml` 44 | 版の固定 `unpinned` | 原本へ | `rebuild-pins.toml` と 1 つにする | 5 | 行 | |
 | D03 | `P/project.toml` 67〜69、`profiles/resume-test/project.toml` 58〜60 | 認証の種類と置き場の名 | 共通不可 | 認証は製品ごと | 5 | 行 | |
-| D04 | `P/project.toml` 86・107・128・150・171（主のモデル） | Claude のモデルの名 | 原本へ | 役には区分を書き、名は `engines.toml`（**字を替える時はユーザーの承認**） | 2 | 本 | |
-| D05 | `P/project.toml` 95・116・137・159・180・191〜198（副の数・モデル・深さ） | 系の名を鍵にした上限 | 原本へ | 区分を鍵に（#353【共通化 2】。**上限の行はユーザーの承認**） | 2 | 本 | ★ |
+| D04 | `P/project.toml` 86・107・128・150・171（主のモデル） | Claude のモデルの名 | 原本へ | 役には区分を書き、名は `engines.toml`（**字を替える時はユーザーの承認**） | 2 | 行 | |
+| D05 | `P/project.toml` 95・116・137・159・180・191〜198（副の数・モデル・深さ） | 系の名を鍵にした上限 | 原本へ | 区分を鍵に（#353【共通化 2】。**上限の行はユーザーの承認**） | 2 | 行 | ★ |
 | D06 | `P/project.toml` 207・209・217 | `reset_opus`・`fable_low`・最終の確かめ | 原本へ | 区分の名（同じく承認） | 2 | 行 | |
 | D07 | `P/project.toml` 222〜225 `[external_writer]` | 外の書き手の名 | 原本へ | そのまま。両側が書き手になる時の意味は #354 で決める | 4 | 行 | ★ |
 | D08 | `P/rebuild-pins.toml`、`P/k4-1.toml` 15 | 版と、入れる物の在りか | 原本へ | 1 枚に | 5 | 行 | |
-| D09 | `P/roles/K.md` 10・`N.md` 7・`P.md` 8・14〜21・`T.md` 7・25・`V.md` 5・16〜27 | 系の名と上限の字 | 原本へ | 区分の語で書き、片側の名は作り出す（今は `codex_view` が語を置き換える。**権限・上限の行は承認**） | 2 | 本 | |
+| D09 | `P/roles/K.md` 10・`N.md` 7・`P.md` 8・14〜21・`T.md` 7・25・`V.md` 5・16〜27 | 系の名と上限の字 | 原本へ | 区分の語で書き、片側の名は作り出す（今は `codex_view` が語を置き換える。**権限・上限の行は承認**） | 2 | 行 | |
 | D10 | `P/rules.md` 23・46、`P/problem.md` 5 | 系の名と、`CLAUDE.md` の名 | 原本へ | 同じ | 6 | 行 | |
 | D11 | `P/CLAUDE.md` の `@HOST.md` | 取り込みの書き方 | 接ぎ手へ | `instructions`（Codex の側は `codex_view` が文に替える） | 4 | 本 | |
 | D12 | `profiles/resume-test/project.toml` 48・73・94・109 | 版とモデルの名 | 原本へ | 同じ（試験用の設定） | 6 | 行 | |
@@ -163,7 +163,7 @@
 | E16 | `R/test_*.py` 6 枚 | Codex の側の試験 | 接ぎ手へ | 接ぎ手の試験（同じ場面を両側に） | 3 | 行 | |
 | E17 | `R/crest-mode`・`cycle.py`・`drill.py`・`exercise.py` | 切り替えの演習（両側の名を直に書く） | 消せる | 候補。切り替えが共通の命令に移った後。今は互いと `control.py`・`daily.py`・`recovery.py` が使う | 6 | 本 | |
 | E18 | `L/authority.py`・`independent.py`・`live.py`・`transfer.py`・`vault.swift` | その時の移しと判じの台本 | 消せる | 候補。`transfer.py`・`vault.swift` は保存に使うので、#357 の答えの後 | 6 | 本 | |
-| E19 | `L/README.md`・`LIMITS.md`・`SESSION.md`・`WRITER.md` ほかの手引き 6 枚 | Codex の側だけの手引き | 原本へ | 1 枚の手引きへ（#394 の段 6） | 6 | 本 | |
+| E19 | `L/README.md`・`LIMITS.md`・`SESSION.md`・`WRITER.md`・`HANDOVER.md`・`OUTGOING.md` の手引き 6 枚 | Codex の側だけの手引き | 原本へ | 1 枚の手引きへ（#394 の段 6） | 6 | 本 | |
 
 ### 1-6. 文書（docs・README）と .github
 
@@ -180,7 +180,7 @@
 | F09 | `docs/verification/*`、`docs/usage/*` | その時の確かめと測りの記録 | 共通不可 | 記録は後で書き換えない | - | 行 | |
 | F10 | `docs/m3-ssh-route.md`、`docs/m5-test-plan.md`、`docs/exp201-runbook.md`、`docs/exp201-stage3-runbook.md` | Claude の機能の試験の計画 | 共通不可 | B01〜B03 の記録の対 | - | 行 | |
 
-`.github/` の 2 枚（`tests.yml`・`verdict.yml`）には、片側の形に依る所は無かった（2 枚を見た。`tests.yml` は全文、`verdict.yml` は当たりの数えと始めの 50 行まで）。
+`.github/` の 2 枚（`tests.yml`・`verdict.yml`）には、片側の形に依る所は無かった（2 枚とも全文を見た）。
 
 ### 1-7. 件数
 
@@ -210,7 +210,7 @@
 | `docs`・`README.md` | 0 | 7 | 1 | 2 | 10 |
 | **計** | **68** | **37** | **6** | **17** | **128** |
 
-中身を読んで判じた行は 64、当たった行と関数の名だけで判じた行は 64。★ は 61 行。
+中身を読んで判じた行は 58、当たった行と関数の名だけで判じた行は 70。★ は 61 行。
 
 **探し方**（読んだ版の木で）
 ```
@@ -222,6 +222,8 @@ git grep -IicE "$X" HEAD -- （同じ場所）
 形の語の並び（3 つめの数え）：`hookSpecificOutput|permissionDecision|tool_name|tool_input|tool_response|transcript_path|stop_hook_active|hook_event_name|SessionStart|PreToolUse|PostToolUse|SubagentStop|SubagentStart|UserPromptSubmit|PreCompact|rate_limits|five_hour|seven_day|used_percentage|isSidechain|sessionId|session_id|cache_read_input_tokens|cache_creation|bypassPermissions|permission-mode|permission_mode|settings\.json|settings\.local|\.credentials|stream-json|output-format|--resume|--continue|--agents|--effort|--model|additionalContext|systemMessage|subagent_type|run_in_background|app-server|thread/|turn/|config\.toml|approval_policy|sandbox_mode|model_reasoning_effort|CODEX_HOME|rollout|\.jsonl|tmux`（`tmux`・`.jsonl`・`session_id` は、片側に依らない行も拾う）。
 
 関数の行は、`grep -nE '^\s*(def|class) |^[A-Z_0-9]+ *='` で引いた。
+
+**名の語が当たった 146 枚は、どれも上の表のどこかの行に入っている**（名で、または `docs/verification/*` のようなまとめの形で。台本で照らした）。
 
 **見ていない所**
 - `bin/` と `tests/`。この票の置き場に無い。**`tests/` は、段 1 で増えない仕掛けを置く先なので、先に同じ数えが要る**。
