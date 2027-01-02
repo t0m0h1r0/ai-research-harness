@@ -10,6 +10,7 @@ import copy
 import dataclasses
 import hashlib
 import inspect
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -321,6 +322,8 @@ SCENES = {
         "道が無い": lambda st: setattr(st, "root", None),
         "ファイルが在る": file_as_root,
         "余分": lambda st: (st.root / "extra.txt").write_text("x", encoding="utf-8"),
+        "余分な空の場所（a-E5）": lambda st: (st.root / "extra").mkdir(),
+        "余分な FIFO（a-E5）": lambda st: os.mkfifo(st.root / "extra"),
         "1 つ欠ける": lambda st: st.file.unlink(),
         "中身違い": lambda st: st.file.write_text("別の文\n", encoding="utf-8"),
         "中身違い（控えの値も替わる）": changed_with_sums,
@@ -632,7 +635,7 @@ class NoGapTest(unittest.TestCase):
         self.no_gap("session_gate", self.controller(), 23)
 
     def test_deployment(self):
-        self.no_gap("engine_profile", self.controller(), 4)
+        self.no_gap("engine_profile", self.controller(), 5)
 
     def test_front(self):
         self.no_gap("team_gate", [lambda codes, s=scene: front_trouble(s, codes) for scene in {**FRONT, **FRONT_TYPES}.values()], 11)

@@ -90,6 +90,10 @@ def build(dest, create=True, out=None):
         actual = {str(p.relative_to(dest)):p.read_bytes() for p in dest.rglob("*") if p.is_file()}
         if actual != {n:s.encode() for n,s in out.items()}:
             raise ValueError("profile drift; refusing overwrite")
+        # 生成の結果と、その親の場所のほかは置かせない（空の場所や、ファイルでない物も止める）
+        wanted = {p.as_posix() for n in out for p in (Path(n), *list(Path(n).parents)[:-1])}
+        if {p.relative_to(dest).as_posix() for p in dest.rglob("*")} != wanted:
+            raise ValueError("unexpected entry; refusing overwrite")
         return "unchanged"
     if not create:
         raise ValueError("missing deployment")
