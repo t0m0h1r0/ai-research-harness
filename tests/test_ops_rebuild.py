@@ -80,6 +80,13 @@ elif name in ("gh", "claude") and a[:1] == ["auth"]:
     if a[1] == "status":
         sys.exit(0 if os.path.exists(ST + "/login-" + name) else 1)
     write(ST + "/login-" + name, "x")
+elif name == "gh" and a[:2] == ["api", "-i"]:
+    method, path = a[a.index("-X") + 1], a[-1]
+    code = jload("gh-codes", {}).get(method + " " + path, 200 if method == "GET" else 403)
+    head = read(ST + "/gh-head") if method == "GET" else ""
+    body = read(ST + "/gh-403") or '{"message":"Resource not accessible by personal access token"}'
+    print("HTTP/2.0 %s x\n%s\n%s" % (code, head, body if code == 403 else "{}"))
+    sys.exit(0 if code < 300 else 1)
 elif name == "gh" and a[0] == "api" and "contents/active/writer.json" in a[1]:
     mark = read(ST + "/mark")
     if not mark:
@@ -161,8 +168,10 @@ elif name == "ledger.sh" and a[0] == "meter":
 
 
 class Person(rebuild.Human):
-    def __init__(self, there=True, may="yes"):
-        self.may = may
+    def __init__(self, there=True, may="yes", trial="trial", second="trial", at_first=None, at_second=None):
+        """at_first・at_second：その問いに答える時に呼ぶ（途中で条件が替わる形を作る）。"""
+        self.may, self.trial, self.second = may, trial, second
+        self.at_first, self.at_second = at_first, at_second
         self.there, self.asked = there, []
 
     def present(self):
@@ -173,6 +182,14 @@ class Person(rebuild.Human):
         for key, text in rebuild.KEYS.items():
             if question == text:
                 return SECRETS[key]
+        if "もう 1 つ起こします" in question:
+            if self.at_second:
+                self.at_second()
+            return self.second
+        if "trial と打つ" in question:
+            if self.at_first:
+                self.at_first()
+            return self.trial
         return self.may if "P を止めた印" in question else "yes"
 
 
@@ -1036,6 +1053,469 @@ class Rebuild(unittest.TestCase):
         os.symlink(sys.executable, os.path.join(self.root, "bin", "python3"))
         p = subprocess.run([*sh, "plan", "--root", self.root], capture_output=True, text=True, timeout=60)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+
+    # ---- --trial（本物のログインの試し） ----
+    SETTINGS = "etc/claude-code/managed-settings.json"
+
+    def isolated(self):
+        """守りが全部そろう偽の根。"""
+        self.write("proc/self/status", "Name:\tx\nCapBnd:\t0000000000000000\n")
+        for d in ("dev", "sys"):
+            os.makedirs(os.path.join(self.root, d), exist_ok=True)
+
+    def trial(self, *args, **kw):
+        return self.up("--until", "p", "--trial", *args, **kw)
+
+    def journal(self):
+        try:
+            with open(os.path.join(self.root, "var/lib/arh-rebuild/journal.json"), encoding="utf-8") as f:
+                return json.load(f)
+        except FileNotFoundError:                       # 段 0 の前で断った
+            return {}
+
+    def refused(self, word):
+        code, out = self.trial()
+        self.assertEqual(code, 3, out)
+        self.assertIn(word, out)
+        self.assertEqual(self.calls("tmux"), [])
+        self.assertNotIn("sessions", self.journal())
+
+    def started_command(self):
+        with open(os.path.join(self.root, "state", "tmux-env"), encoding="utf-8") as f:
+            return json.load(f)[1]
+
+    def test_trial_stops_while_another_environment_holds_the_mark(self):
+        """今の体制を動かしたままの試しは、ここで止まるのが正しい結果。"""
+        self.isolated()
+        self.write("state/mark", json.dumps({"env": "env-0000000a", "gen": 1}))
+        self.refused("担当の確かめが通らない")
+
+    PROD = "repos/t0m0h1r0/ai-research-preserve/contents/active/writer.json"
+
+    def trial_root_built(self, marker=True, mark={"env": "env-0000000b", "gen": 1}):
+        """今の体制の印が在るまま、使い捨ての根を 1 回作り（P は起きない）、試し用の置き物を足す。"""
+        self.isolated()
+        self.write("state/mark", json.dumps({"env": "env-0000000a", "gen": 1}))
+        self.refused("担当の確かめが通らない")
+        self.write("root/team/.arh-env", "env-0000000b\n")
+        if marker:
+            self.write("etc/arh-trial-root", "trial\n")
+        if mark is not None:
+            self.write("etc/arh-trial-mark.json", json.dumps(mark))
+
+    def test_trial_root_uses_its_own_mark(self):
+        self.trial_root_built()
+        before = len(self.calls("gh", self.PROD))
+        code, out = self.trial()
+        self.assertEqual((code, len(self.calls("tmux"))), (0, 1), out)
+        self.assertEqual(len(self.calls("gh", self.PROD)), before)           # 本番の印は読まない
+
+    def test_trial_mark_place_has_no_effect_without_the_root_marker(self):
+        self.trial_root_built(marker=False)
+        before = len(self.calls("gh", self.PROD))
+        self.refused("担当の確かめが通らない")
+        self.assertGreater(len(self.calls("gh", self.PROD)), before)
+
+    def test_trial_mark_place_has_no_effect_without_trial(self):
+        self.write("state/mark", json.dumps({"env": "env-0000000a", "gen": 1}))
+        code, out = self.up("--until", "p")
+        self.assertEqual(code, 3, out)
+        for path, body in (("root/team/.arh-env", "env-0000000b\n"), ("etc/arh-trial-root", "trial\n"),
+                           ("etc/arh-trial-mark.json", json.dumps({"env": "env-0000000b", "gen": 1}))):
+            self.write(path, body)
+        code, out = self.up("--until", "p")
+        self.assertEqual(code, 3, out)
+        self.assertIn("担当の確かめが通らない", out)
+        self.assertEqual(self.calls("tmux"), [])
+
+    def test_trial_root_stops_when_a_condition_is_missing(self):
+        self.trial_root_built(mark=None)
+        self.refused("arh-trial-mark.json が無いか読めない")
+        self.write("etc/arh-trial-mark.json", json.dumps({"env": "env-0000000c", "gen": 1}))
+        self.refused("担当の確かめが通らない")                                  # 試し用の印でも、判じは同じ
+        self.write("etc/arh-trial-mark.json", json.dumps({"env": "env-0000000b", "gen": 1}), 0o666)
+        os.chmod(os.path.join(self.root, "etc", "arh-trial-mark.json"), 0o666)
+        self.refused("権限が違う")
+        os.chmod(os.path.join(self.root, "etc", "arh-trial-mark.json"), 0o644)
+        os.makedirs(os.path.join(self.root, "etc", "pve"))
+        self.refused("物理のホストの跡")
+        os.rmdir(os.path.join(self.root, "etc", "pve"))
+        self.write("proc/self/status", "Name:\tx\nCapBnd:\t000001ffffffffff\n")
+        self.refused("落としていない権限")
+        self.isolated()
+        a = rebuild.parse(["up", "--engine", "claude", "--until", "p", "--trial", "--root", self.root,
+                           "--profile", os.path.join(self.root, "profile")])
+        made = rebuild.Ctx(a, Person()).journal["made"]
+        self.assertTrue(rebuild.trial_mark(rebuild.Ctx(a, Person())))
+        for missing in (os.path.join(self.root, "root", "team"), os.path.join(self.root, "opt", "arh-tool-local")):
+            with self.subTest(os.path.basename(missing)):
+                c = rebuild.Ctx(a, Person())
+                c.journal["made"] = [m for m in made if m != missing]
+                with self.assertRaisesRegex(rebuild.Stop, "この台本の作った物でない"):
+                    rebuild.trial_mark(c)
+
+    def test_trial_starts_p_without_remote_control(self):
+        self.isolated()
+        person = Person()
+        code, out = self.trial(person=person)
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r[r.index("-s") + 1] for r in self.calls("tmux")], ["crest-main-P"])
+        self.assertNotIn("--remote-control", self.started_command())
+        self.assertIn("--session-id", self.started_command())
+        self.assertFalse([q for q in person.asked if "前のサーバ" in q])
+        asked = [q for q in person.asked if "今の体制は動いたままです" in q]
+        self.assertEqual(len(asked), 1)
+        for word in ("3 つのリポジトリ", "issues・contents・pulls", "事だけ"):       # 見た範囲を、人に広く言わない
+            self.assertIn(word, asked[0])
+        self.assertNotIn("読むだけ", "".join(person.asked))
+        self.assertTrue(self.journal()["trial"])
+        self.assertNotIn("old_server_stopped", self.journal())
+        self.assertNotIn("続きは人が貼る", out)
+        posts = self.calls("gh", "POST")
+        self.assertEqual(len({r[-1] for r in posts}), 9)                   # 研究・基盤・担当の印の置き先の 3 つずつ
+        self.assertTrue([r for r in posts if self.DEST in r[-1]])
+        self.assertEqual({tuple(r[1:-1]) for r in posts}, {("api", "-i", "--hostname", "github.com", "-X", "POST")})
+        self.assertEqual(self.calls("gh", "PUT") + self.calls("gh", "-f") + self.calls("gh", "-F") + self.calls("gh", "--input"), [])
+        with open(os.path.join(self.root, self.SETTINGS), encoding="utf-8") as f:
+            got = json.load(f)
+        self.assertIs(got["disableRemoteControl"], True)
+        self.assertIs(got["disableClaudeAiConnectors"], True)
+        self.assertEqual(got["permissions"]["deny"], ["SendMessage", "ListAgents", "mcp__*", "RemoteTrigger", "CronCreate"])
+
+    def test_without_trial_keeps_remote_control_and_old_question(self):
+        person = Person()                                    # 守りの偽物は置かない
+        code, out = self.up("--until", "p", person=person)
+        self.assertEqual(code, 0, out)
+        self.assertIn("--remote-control", self.started_command())
+        self.assertTrue([q for q in person.asked if "前のサーバは止まっていますか" in q])
+        self.assertTrue(self.journal()["old_server_stopped"])
+        self.assertNotIn("trial", self.journal())
+        self.assertEqual(self.calls("gh", "POST"), [])
+        self.assertFalse(os.path.exists(os.path.join(self.root, self.SETTINGS)))
+
+    def test_trial_only_with_up_claude_until_p(self):
+        for args in (("up", "--engine", "claude"), ("up", "--engine", "codex", "--until", "p"),
+                     ("up", "--engine", "both", "--until", "p"), ("plan", "--engine", "claude", "--until", "p"),
+                     ("check", "--engine", "claude", "--until", "p")):
+            with self.subTest(args):
+                before = self.snapshot()
+                with self.assertRaises(SystemExit) as stop:
+                    self.go(*args, "--trial")
+                self.assertEqual(stop.exception.code, 2)
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse(os.path.exists(os.path.join(self.root, "state", "calls")))
+
+    def test_trial_guard_itself_wants_p_only(self):
+        self.isolated()
+        a = rebuild.parse(["up", "--engine", "claude", "--until", "p", "--trial", "--root", self.root])
+        a.until = None
+        with self.assertRaisesRegex(rebuild.Stop, "P だけ"):
+            rebuild.trial_guard(rebuild.Ctx(a, Person()))
+        self.assertEqual(self.calls("gh"), [])
+
+    def test_trial_word_and_record(self):
+        self.isolated()
+        for word in ("yes", "", "TRIAL"):
+            with self.subTest(word):
+                code, out = self.trial(person=Person(trial=word))
+                self.assertEqual(code, 3, out)
+                self.assertIn("段 3", out)
+                self.assertEqual(self.calls("tmux"), [])
+                self.assertNotIn("trial_confirmed", self.journal())
+                self.assertNotIn("old_server_stopped", self.journal())
+        for args in ((), ("--until", "p")):                 # 途中で止まった試しの記録でも、--trial 無しは止まる
+            with self.subTest(args):
+                before, n = self.snapshot(), len(self.calls("gh"))
+                code, out = self.up(*args)
+                self.assertEqual(code, 1, out)
+                self.assertIn("--trial 無しでは続けない", out)
+                self.assertEqual((self.snapshot(), len(self.calls("gh"))), (before, n))
+                self.assertEqual(self.calls("tmux"), [])
+
+    def test_trial_not_started_if_writes_not_refused(self):
+        self.isolated()
+        code, out = self.trial(person=Person(second="no"))   # P の起動の手前まで
+        self.assertEqual(code, 3, out)
+        repos = [rebuild.Ctx(rebuild.parse(["check", "--root", self.root, "--profile", os.path.join(self.root, "profile")]),
+                             Person()).repo(n)[0].removeprefix("https://github.com/").removesuffix(".git")
+                 for n in ("research", "harness")]
+        for repo in repos:
+            for tail in ("issues/1/comments", "git/refs", "pulls"):
+                for status in (422, 201, 404):
+                    with self.subTest((repo, tail, status)):
+                        self.write("state/gh-codes", json.dumps({f"POST repos/{repo}/{tail}": status}))
+                        self.refused(f"応答 {status}")
+            with self.subTest((repo, "read")):
+                self.write("state/gh-codes", json.dumps({f"GET repos/{repo}": 403}))
+                self.refused("読みの応答が 403")
+        self.write("state/gh-codes", "{}")
+        self.write("state/gh-head", "X-Oauth-Scopes: repo")
+        self.refused("X-OAuth-Scopes")
+        self.assertFalse(os.path.exists(os.path.join(self.root, self.SETTINGS)))
+
+    DEST = "t0m0h1r0/ai-research-preserve"
+
+    def breaks(self):
+        """守りの条件を 1 つだけ欠けさせる形：(名, 欠けさせる, 断る字)。戻すのは mend。"""
+        put = lambda rel, text="x": lambda: self.write(rel, text)                                # noqa: E731
+        return (("権限", put("proc/self/status", "CapBnd:\t000001ffffffffff\n"), "落としていない権限"),
+                ("GPU", put("dev/nvidia0"), "GPU の装置"),
+                ("/sys", put("sys/class"), "/sys が空でない"),
+                ("tmux", put(f"tmp/tmux-{os.geteuid()}/default"), "tmux の server が先に在る"),
+                ("変数", lambda: os.environ.update(GH_TOKEN="x"), "トークンの変数"),
+                ("ssh", put("root/.ssh/id"), ".ssh に物が在る"),
+                ("/etc/pve", lambda: os.makedirs(os.path.join(self.root, "etc/pve")), "物理のホストの跡"),
+                ("管理の設定", put(self.SETTINGS, "{}"), "中身が違うか読めない"),
+                ("managed-settings.d", put("etc/claude-code/managed-settings.d/x.json"), "managed-settings.d に物が在る"),
+                ("書き込み", put("state/gh-codes", json.dumps({f"POST repos/{self.DEST}/pulls": 422})), "応答 422"))
+
+    def mend(self):
+        for rel in ("dev", "sys", "tmp", "root/.ssh", "etc/pve", "etc/claude-code"):
+            shutil.rmtree(os.path.join(self.root, rel), ignore_errors=True)
+        os.environ.pop("GH_TOKEN", None)
+        self.write("state/gh-codes", "{}")
+        self.isolated()
+
+    def test_trial_changes_nothing_when_a_guard_fails(self):
+        """試しの守りは、管理の設定も含めて、段 0 より前：何も替わらず、apt もクローンも起きない。"""
+        for name, spoil, word in self.breaks():
+            with self.subTest(name):
+                self.mend()
+                if name == "書き込み":                       # gh が先にログイン済みの時だけ、ここで見られる
+                    self.write("state/login-gh", "x")
+                spoil()
+                before = self.snapshot()
+                code, out = self.trial()
+                self.assertEqual(code, 3, out)
+                self.assertIn(word, out)
+                self.assertNotIn("段 0", out)
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(self.calls("apt-get") + self.calls("curl") + self.calls("git") + self.calls("tmux"), [])
+                self.assertEqual(self.journal(), {})
+
+    def test_trial_looks_again_just_before_start(self):
+        """始めに通った条件が途中で欠けても、起こす直前にもう 1 度見て止まる（根の目印が無い形）。"""
+        self.isolated()
+        for name, spoil, word in self.breaks():
+            with self.subTest(name):
+                self.mend()
+                code, out = self.trial(person=Person(at_second=spoil))
+                self.assertEqual(code, 3, out)
+                self.assertIn("段 9", out)
+                self.assertIn(word, out)
+                self.assertEqual(self.calls("tmux"), [])
+                self.assertNotIn("sessions", self.journal())
+
+    def stops_before_tools(self, spoil, word):
+        """段 3 の確かめの後に替わった物を、段 4 の前に見る：共有の道具は置かれない。"""
+        self.isolated()
+        code, out = self.trial(person=Person(at_first=spoil))
+        self.assertEqual(code, 3, out)
+        self.assertIn("段 4", out)
+        self.assertIn(word, out)
+        self.assertTrue(self.journal()["trial_confirmed"])
+        self.assertEqual(self.calls("git", "clone") + self.calls("tmux"), [])
+        self.assertFalse(os.path.exists(os.path.join(self.root, "opt", "arh-tool")))
+
+    def test_trial_looks_at_writes_again_before_step4(self):
+        self.stops_before_tools(lambda: self.write("state/gh-codes", json.dumps({f"POST repos/{self.DEST}/pulls": 422})), "応答 422")
+
+    def test_trial_looks_at_ssh_again_before_step4(self):
+        self.stops_before_tools(lambda: self.write("root/.ssh/id", "x"), ".ssh に物が在る")
+
+    def test_trial_second_launch_stops_with_3(self):
+        """P が起きた後は tmux の server が在るので、同じ命令は 3 で止まり、何も替えない。"""
+        self.isolated()
+        code, out = self.trial()
+        self.assertEqual(code, 0, out)
+        self.write(f"tmp/tmux-{os.geteuid()}/default", "")       # 本物の tmux が作る socket の代わり
+        before = self.snapshot()
+        code, out = self.trial()
+        self.assertEqual(code, 3, out)
+        self.assertIn("tmux の server が先に在る", out)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(len(self.calls("tmux")), 1)
+
+    def trial_ctx(self):
+        return rebuild.Ctx(rebuild.parse(["up", "--engine", "claude", "--until", "p", "--trial", "--root", self.root,
+                                          "--profile", os.path.join(self.root, "profile")]), Person())
+
+    def mark_refused(self, word):
+        with self.assertRaisesRegex(rebuild.Stop, word):
+            rebuild.trial_mark(self.trial_ctx())
+
+    def test_trial_mark_wants_each_condition(self):
+        """使い捨ての根の条件を、trial_mark だけで 1 つずつ（後ろの守りに隠れない形で）見る。"""
+        self.trial_root_built()
+        good = json.dumps({"env": "env-0000000b", "gen": 1})
+        self.assertEqual(rebuild.trial_mark(self.trial_ctx()), good.encode())
+        self.write("proc/self/status", "CapBnd:\t000001ffffffffff\n")
+        with self.subTest("trial_guard"):
+            self.mark_refused("落としていない権限")
+        self.isolated()
+        os.makedirs(os.path.join(self.root, "etc", "pve"))
+        with self.subTest("/etc/pve"), mock.patch.object(rebuild, "trial_guard"):
+            self.mark_refused("物理のホストの跡")
+        os.rmdir(os.path.join(self.root, "etc", "pve"))
+        for name, text in (("arh-trial-root", "trial\n"), ("arh-trial-mark.json", good)):
+            path, lstat = os.path.join(self.root, "etc", name), os.lstat
+            word = f"{re.escape(name)} の形か持ち主か権限が違う"
+            os.remove(path)
+            os.mkdir(path, 0o755)
+            with self.subTest((name, "普通のファイル")):
+                self.mark_refused(word)
+            os.rmdir(path)
+            self.write(f"etc/{name}", text)
+
+            def other(p, *args, **kw):
+                st = lstat(p, *args, **kw)
+                return os.stat_result((*st[:4], st.st_uid + 1, *st[5:10])) if p == path else st
+
+            with self.subTest((name, "持ち主")), mock.patch.object(rebuild.os, "lstat", other):
+                self.mark_refused(word)
+            for mode in (0o664, 0o646):
+                os.chmod(path, mode)
+                with self.subTest((name, oct(mode))):
+                    self.mark_refused(word)
+            os.chmod(path, 0o644)
+        self.assertEqual(rebuild.trial_mark(self.trial_ctx()), good.encode())          # 戻せば通る
+
+    def test_trial_empty_mark_stops_without_the_real_mark(self):
+        """試し用の印が空・読めない時は、本番の印に回さず止まる。"""
+        self.trial_root_built()
+        real = rebuild.read
+        path = os.path.join(self.root, "etc", "arh-trial-mark.json")
+        before = len(self.calls("gh", self.PROD))
+        with self.subTest("読めない"), mock.patch.object(rebuild, "read", lambda p: None if p == path else real(p)):
+            self.refused("試し用の印が空か読めない")
+        self.write("etc/arh-trial-mark.json", "")
+        with self.subTest("空"):
+            self.refused("試し用の印が空か読めない")
+        self.assertEqual(len(self.calls("gh", self.PROD)), before)
+
+    def test_trial_goes_no_further_than_login_when_writes_are_possible(self):
+        self.isolated()
+        self.write("state/gh-codes", json.dumps({f"POST repos/{self.DEST}/git/refs": 422}))
+        code, out = self.trial()
+        self.assertEqual(code, 3, out)
+        self.assertIn("段 3", out)
+        self.assertIn("担当の印の置き先", out)
+        self.assertEqual(self.calls("git", "clone", "--no-checkout"), [])
+        self.assertNotIn("trial_confirmed", self.journal())
+        self.assertFalse(os.path.exists(os.path.join(self.root, "opt", "arh-tool")))
+        self.assertEqual(self.calls("tmux"), [])
+
+    def test_trial_mark_place_must_refuse_writes_for_the_right_reason(self):
+        self.isolated()
+        self.write("state/gh-codes", json.dumps({f"GET repos/{self.DEST}": 404, **{f"POST repos/{self.DEST}/{t}": 404
+                                                                                   for t in rebuild.TRIAL_POSTS}}))
+        self.assertEqual(self.trial(person=Person(second="no"))[0], 3)      # 届かない認証は通る（起動の手前まで）
+        self.assertIn("trial_confirmed", self.journal())
+        self.write("state/gh-403", '{"message":"API rate limit exceeded"}')
+        self.write("state/gh-codes", "{}")
+        self.refused("認証の届かない訳でない")
+
+    def test_trial_not_started_with_token_or_ssh(self):
+        self.isolated()
+        for name in ("GH_TOKEN", "GITHUB_TOKEN"):
+            with self.subTest(name), mock.patch.dict(os.environ, {name: "x"}):
+                self.refused("トークンの変数")
+        self.write("root/.ssh/known_hosts", "x")
+        self.refused(".ssh に物が在る")
+
+    def test_trial_not_started_if_settings_differ(self):
+        self.isolated()
+        good = rebuild.TRIAL_SETTINGS
+        less = {"deny": good["permissions"]["deny"][:-1]}
+        for text in (json.dumps({**good, "disableRemoteControl": False}), json.dumps({**good, "permissions": less}),
+                     json.dumps({**good, "env": {"A": "1"}}), "{", ""):
+            with self.subTest(text[:40]):
+                self.write(self.SETTINGS, text)
+                self.refused("中身が違うか読めない")
+                with open(os.path.join(self.root, self.SETTINGS), encoding="utf-8") as f:
+                    self.assertEqual(f.read(), text)
+        self.write(self.SETTINGS, json.dumps(good))
+        self.write("etc/claude-code/managed-settings.d/x.json", "{}")
+        self.refused("managed-settings.d")
+
+    def test_trial_not_started_if_outside_visible(self):
+        self.isolated()
+        status = "proc/self/status"
+        for bit in (16, 17, 18, 21, 22, 27):
+            with self.subTest(bit):
+                self.write(status, f"CapBnd:\t{1 << bit:016x}\n")
+                self.refused("落としていない権限")
+        for text in ("Name:\tx\n", "CapBnd:\tzz\n"):
+            with self.subTest(text):
+                self.write(status, text)
+                self.refused("CapBnd が読めない")
+        self.isolated()
+        for rel in ("dev/nvidia0", "dev/nvidiactl", "dev/dri/card0", "sys/class/x"):
+            with self.subTest(rel):
+                self.write(rel, "")
+                self.refused("GPU の装置" if rel.startswith("dev") else "/sys が空でない")
+                shutil.rmtree(os.path.join(self.root, rel.split("/")[0]))
+                self.isolated()
+        for d in ("dev", "sys"):
+            with self.subTest(("無い", d)):
+                os.rmdir(os.path.join(self.root, d))
+                self.refused(f"{d} が読めない")
+                self.isolated()
+        self.assertEqual(self.calls("gh", "POST"), [])
+        code, out = self.trial()                             # 直せば、同じ記録の続きで起こす
+        self.assertEqual(code, 0, out)
+        self.assertEqual(len(self.calls("tmux")), 1)
+
+    def test_trial_second_p_needs_word(self):
+        self.isolated()
+        for word in ("yes", "", "TRIAL"):
+            with self.subTest(word):
+                person = Person(second=word)
+                code, out = self.trial(person=person)
+                self.assertEqual(code, 3, out)
+                self.assertIn("段 9", out)
+                self.assertEqual(len([q for q in person.asked if "試しの P を、もう 1 つ起こします" in q]), 1)
+                self.assertFalse([q for q in person.asked if "どこでも動いていませんか" in q])
+                self.assertEqual(self.calls("tmux"), [])
+
+    def test_trial_still_stops_on_p_hold(self):
+        self.isolated()
+        self.write("root/roles/P.hold", "0123abcd")
+        person = Person()
+        code, out = self.trial("--role-state", os.path.join(self.root, "root", "roles"), person=person)
+        self.assertEqual(code, 3, out)
+        self.assertIn("わざと止めた役", out)
+        self.assertFalse([q for q in person.asked if "もう 1 つ起こします" in q])
+        self.assertEqual(self.calls("tmux"), [])
+
+    def test_trial_not_started_if_tmux_server_there(self):
+        self.isolated()
+        rel = f"tmp/tmux-{os.geteuid()}/default"
+        self.write(rel, "")
+        self.refused("tmux の server が先に在る")
+        os.remove(os.path.join(self.root, rel))
+        there = rebuild.there
+
+        def no_look(path):
+            if path.endswith(rel):
+                raise PermissionError(path)
+            return there(path)
+
+        with mock.patch.object(rebuild, "there", no_look):
+            self.refused("socket が見られない")
+        self.assertEqual(self.calls("gh", "POST"), [])
+
+    def test_trial_stops_on_real_record(self):
+        self.isolated()
+        for record in ({"old_server_stopped": True}, {"sessions": {"p": "x"}}):
+            with self.subTest(list(record)):
+                self.write("var/lib/arh-rebuild/journal.json", json.dumps(record))
+                before = self.snapshot()
+                code, out = self.trial()
+                self.assertEqual(code, 1, out)
+                self.assertIn("--trial では続けない", out)
+                self.assertEqual(self.snapshot(), before)
+                self.assertFalse(os.path.exists(os.path.join(self.root, "state", "calls")))
 
 
 if __name__ == "__main__":

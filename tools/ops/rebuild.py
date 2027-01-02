@@ -3,6 +3,8 @@
 
     rebuild.sh up --engine claude|codex|both [--until p] [--answers <ファイル>] [--with gpu,lean] [--json]
     rebuild.sh plan | check [--json]
+    rebuild.sh up --engine claude --until p --trial   # 本物のログインの試し。trial_guard の見る条件が全部通る時だけ P を起こす
+                                                     # 「書けない」を見るのは、TRIAL_POSTS の 3 つの口と 3 つのリポジトリだけ
 
 終了の値：0 済み／1 違う・失敗／2 まだ無い・使い方の誤り／3 未（人の手が要る・残りが在る）。
 在る物は消さず、上書きしない。認証の中身は読まない。画面には道・氏名・宛先を出さない（命令の出力は状態の置き場の log）。
@@ -13,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import fcntl
 import hashlib
@@ -22,6 +25,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -335,7 +339,7 @@ def do0(c: Ctx):
         raise Stop("メモリ（MemTotal）が 7 GiB 未満")
     if lean and avail < 10 << 20:  # team-rebuild.md の 7 節の check.py setup は 10 GB 以上
         raise Stop("--with lean は、使えるメモリ（MemAvailable）が 10 GiB 以上")
-    c.note(started=here(c))
+    c.note(started=here(c), **({"trial": True} if c.a.trial else {}))
 
 
 # ---- 段 1 包み ----
@@ -496,6 +500,8 @@ def check3(c: Ctx):
         return TODO, "・".join((["ログインが未：" + "・".join(lack)] if lack else []) + ["段 2 が違うので流していない：" + "・".join(skip)])
     if lack:
         return TODO, "ログインが未：" + "・".join(lack)
+    if c.a.trial:                                    # 試し：old_server_stopped は見ないし、立てない
+        return (DONE, "") if c.journal.get("trial_confirmed") else (TODO, "試しの確認が未")
     return (DONE, "") if c.journal.get("old_server_stopped") else (TODO, "前のサーバが止まったかの確認が未")
 
 
@@ -506,6 +512,13 @@ def do3(c: Ctx):
         if not logged(c, name, status):
             if subprocess.run([c.tool(program(c, name)), *login], env=c.env()).returncode or not logged(c, name, status):
                 raise Stop(f"{name} のログインが済んでいない", 3)
+    if c.a.trial:
+        trial_read_only(c)
+        if not c.journal.get("trial_confirmed"):
+            if c.human.ask(f"試しです。{TRIAL_SEEN}。今の体制は動いたままです（進むなら trial と打つ）") != "trial":
+                raise Stop("試しの確認が無い", 3)
+            c.note(trial=True, trial_confirmed=True)
+        return
     if not c.journal.get("old_server_stopped"):
         repo = c.repo("research")[0].removeprefix("https://github.com/").removesuffix(".git")
         rc, out = c.run("gh", "api", f"repos/{repo}/issues/comments?sort=updated&direction=desc&per_page=1", "--jq", ".[0].updated_at")
@@ -897,7 +910,7 @@ def check9(c: Ctx):
 def again(c: Ctx, until: str | None = None) -> str:
     extra = f" --with {','.join(sorted(c.a.extras))}" if c.a.extras else ""
     extra += "".join(f" --{k.replace('_', '-')} <同じ場所>" for k in ("place", "common", "role_state") if getattr(c.a, k))
-    return f"tools/ops/rebuild.sh up --engine {c.engine}" + (f" --until {until}" if until else "") + extra
+    return f"tools/ops/rebuild.sh up --engine {c.engine}" + (f" --until {until}" if until else "") + (" --trial" if c.a.trial else "") + extra
 
 
 def show(c: Ctx, rows: list[tuple[str, str]]) -> None:
@@ -919,6 +932,50 @@ def held_p(c: Ctx, state: str) -> bool:
         return there(os.path.join(state, "P.hold"))
     except OSError as e:                             # 見られない印は、無いと数えない
         raise Stop(f"P の止めた印を見られない（{type(e).__name__}）。起こさない", 3) from None
+
+
+# ---- 試し用の印（使い捨ての根だけ。本番の印とは別の置き場） ----
+TRIAL_ROOT, TRIAL_MARK = "/etc/arh-trial-root", "/etc/arh-trial-mark.json"   # 使い捨ての根を作る台本が置く
+
+
+def trial_mark(c: Ctx) -> bytes | None:
+    """試し用の印を使ってよい時だけ、その中身。--trial で目印の在る根の他は None（本番の印を読む）。
+    目印が在るのに条件が欠ければ、本番の印にも回さず止める。"""
+    if not c.a.trial or not os.path.lexists(c.at(TRIAL_ROOT)):
+        return None
+    trial_guard(c)
+    if os.path.lexists(c.at("/etc/pve")):
+        raise refuse("物理のホストの跡が在る")
+    made = c.journal.get("made", [])
+    if c.place not in made or c.local not in made:
+        raise refuse("体制と非公開の設定が、この台本の作った物でない")
+    for p in (TRIAL_ROOT, TRIAL_MARK):
+        try:
+            st = os.lstat(c.at(p))
+        except OSError:
+            raise refuse(f"{os.path.basename(p)} が無いか読めない") from None
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            raise refuse(f"{os.path.basename(p)} の形か持ち主か権限が違う")
+    body = read(c.inside(c.at(TRIAL_MARK)))
+    if not body:
+        raise refuse("試し用の印が空か読めない")
+    return body
+
+
+def mark_from(body: bytes):
+    """印の読み（role.read_mark）が出す gh の呼び出しに、試し用の印で答える。判じは本番と同じ物を通る。"""
+    import writer_guard
+    dest, path = writer_guard.role.MARK_DEST, writer_guard.role.MARK
+
+    def run(cmd, **kw):
+        asked = cmd[2] if cmd[:2] == ["gh", "api"] else ""
+        if asked == f"repos/{dest}":
+            return subprocess.CompletedProcess(cmd, 0, dest, "")
+        if asked == f"repos/{dest}/contents/{path}":
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"content": base64.b64encode(body).decode(), "sha": "trial"}), "")
+        return subprocess.CompletedProcess(cmd, 1, "", "")
+
+    return run
 
 
 @contextlib.contextmanager
@@ -948,8 +1005,9 @@ def same_checks_as_roles(c: Ctx):
         def run(cmd, **kw):                          # 印の読み（gh）も、この台本の道と環境で流す
             return subprocess.run([c.tool(cmd[0]), *cmd[1:]], env=c.env(), **kw)
 
+        body = trial_mark(c)
         try:
-            role_start.guard(types.SimpleNamespace(place=c.place, mark_work=None), stack, run, c.proc)
+            role_start.guard(types.SimpleNamespace(place=c.place, mark_work=None), stack, run if body is None else mark_from(body), c.proc)
         except role_start.Refuse:
             raise Stop("P の担当の確かめが通らないので、起こさない。理由は role_start.py check P --place <体制の場所> で見る"
                        "（別の環境の印なら、出来た体制の場所で envmark.py claim が先。check が起動可と言うなら、書き込みの錠が使用中）", 3) from None
@@ -974,16 +1032,153 @@ def p_may_start(c: Ctx) -> None:
         why = "指定の場所が空か、印の置き場と分からない"
     if "p" in c.journal.get("sessions", {}):
         why += "。この台本が前に P を起こした記録が在る"
+    if c.a.trial:                                    # 今の P は動いているので、「動いていない」とは聞かない
+        if c.human.ask(f"見た結果：{why}。試しの P を、もう 1 つ起こします。今の P は動いたままです（起こすなら trial と打つ）") != "trial":
+            raise Stop("試しの P を起こす確認が無いので、起こさない", 3)
+        return
     if c.human.ask(f"見た結果：{why}。P を止めた印は無く、P の会話はどこでも動いていませんか（起こすなら yes。ほかは起こさない）") != "yes":
         raise Stop("P が止まっている事を確かめられないので、起こさない", 3)
 
 
+# ---- 試し（--trial）の守り ----
+TRIAL_SETTINGS = {"disableRemoteControl": True, "disableClaudeAiConnectors": True,
+                  "permissions": {"deny": ["SendMessage", "ListAgents", "mcp__*", "RemoteTrigger", "CronCreate"]}}
+TRIAL_CAPS = {"sys_module": 16, "sys_rawio": 17, "sys_chroot": 18, "sys_admin": 21, "sys_boot": 22, "mknod": 27}
+TRIAL_POSTS = ("issues/1/comments", "git/refs", "pulls")   # 権限の種類では issues・contents・pulls。ほかの種類は見ない
+TRIAL_SEEN = "見たのは、研究・基盤・担当の印の置き先の 3 つのリポジトリで、issues・contents・pulls の書き込みの口が 1 つずつ、拒まれるか届かない事だけ"
+
+
+def refuse(why: str) -> Stop:
+    return Stop(f"試しの守り：{why}。起こさない", 3)
+
+
+def names_in(path: str) -> list[str]:
+    try:
+        return os.listdir(path)
+    except OSError as e:
+        raise refuse(f"{os.path.basename(path)} が読めない（{type(e).__name__}）") from None
+
+
+def trial_isolated(c: Ctx) -> None:
+    """見るのは、TRIAL_CAPS の 6 つの権限が落ちている事、/dev に GPU の名が無い事、/sys が空な事だけ（ほかの隔離は見ない）。"""
+    m = re.search(rb"^CapBnd:\s*([0-9a-fA-F]+)\s*$", read(os.path.join(c.proc, "self", "status")) or b"", re.M)
+    if not m:
+        raise refuse("CapBnd が読めない")
+    left = [n for n, bit in TRIAL_CAPS.items() if int(m[1], 16) >> bit & 1]
+    if left:
+        raise refuse("落としていない権限が在る：" + " ".join(left))
+    if any(n.startswith("nvidia") or n == "dri" for n in names_in(c.at("/dev"))):
+        raise refuse("/dev に GPU の装置が在る")
+    if names_in(c.at("/sys")):
+        raise refuse("/sys が空でない")
+
+
+def trial_no_tmux(c: Ctx) -> None:
+    """tmux の server が先に在ると、会話はその server の権限で起きる。起こす命令が使う既定の socket が在れば止まる。"""
+    try:
+        found = there(c.at(f"/tmp/tmux-{os.geteuid()}/default"))
+    except OSError as e:
+        raise refuse(f"tmux の socket が見られない（{type(e).__name__}）") from None
+    if found:
+        raise refuse("tmux の server が先に在る（socket が在る）")
+
+
+def trial_no_credentials(c: Ctx) -> None:
+    """見るのは、環境の変数 GH_TOKEN・GITHUB_TOKEN が無い事と、利用者の .ssh が無いか空な事だけ。"""
+    if any(k in os.environ for k in ("GH_TOKEN", "GITHUB_TOKEN")):
+        raise refuse("環境に GitHub のトークンの変数が在る")
+    ssh = os.path.join(c.home, ".ssh")
+    try:
+        has_ssh = there(ssh)
+    except OSError as e:
+        raise refuse(f".ssh が見られない（{type(e).__name__}）") from None
+    if has_ssh and names_in(ssh):
+        raise refuse("利用者の .ssh に物が在る")
+
+
+def trial_read_only(c: Ctx) -> None:
+    """3 つのリポジトリ（研究・基盤・担当の印の置き先）で、TRIAL_POSTS の 3 つの口への POST が拒まれるか。
+    ほかのリポジトリ、ほかの種類の権限（actions・workflows・administration など）、同じ種類のほかの口は見ない：
+    通っても「GitHub に書けない」とは言えない。中身の無い POST だけを出す（書ける認証なら 422 などが返り、何も出来ない）。
+    403 は「この認証では届かない」の時だけ拒まれたと数える（回数の制限などの 403 は数えない）。"""
+    import writer_guard
+    trial_no_credentials(c)
+
+    def ask(method: str, path: str) -> str:
+        out = c.run("gh", "api", "-i", "--hostname", "github.com", "-X", method, path, timeout=60)[1]
+        if re.search(r"^x-oauth-scopes:", out, re.M | re.I):
+            raise refuse("広いトークン（X-OAuth-Scopes が在る）")
+        m = re.match(r"HTTP/[0-9.]+ ([0-9]{3})\b", out)
+        got = m[1] if m else "読めない"
+        if got == "403" and method == "POST" and "Resource not accessible by " not in out:
+            return "403（認証の届かない訳でない）"
+        return got
+
+    # 担当の印の置き先は、読めない認証（404）でもよい。研究と基盤は読めなければならない。
+    repos = [(name, c.repo(name)[0].removeprefix("https://github.com/").removesuffix(".git"), ("200",)) for name in ("research", "harness")]
+    repos.append(("担当の印の置き先", writer_guard.role.MARK_DEST, ("200", "404")))
+    for name, repo, readable in repos:
+        seen = ask("GET", f"repos/{repo}")
+        if seen not in readable:
+            raise refuse(f"{name} の読みの応答が {seen}")
+        for tail in TRIAL_POSTS:
+            got = ask("POST", f"repos/{repo}/{tail}")
+            if got != "403" and not (got == "404" and seen == "404"):
+                raise refuse(f"{name} の {tail} への書き込みが拒まれない（応答 {got}）")
+
+
+def trial_settings(c: Ctx, write: bool) -> None:
+    """管理の設定。在って違えば止まる（上書きしない）。無ければ、write の時だけ書く。"""
+    folder = os.path.join(c.etc, "claude-code")
+    path, more = os.path.join(folder, "managed-settings.json"), os.path.join(folder, "managed-settings.d")
+    try:
+        has_more, has_path = there(more), there(path)
+    except OSError as e:
+        raise refuse(f"管理の設定が見られない（{type(e).__name__}）") from None
+    if has_more and names_in(more):
+        raise refuse("managed-settings.d に物が在る")
+    if not has_path:
+        if not write:
+            return
+        c.put(path, (json.dumps(TRIAL_SETTINGS, indent=2) + "\n").encode(), 0o644)
+    try:
+        got = json.loads(read(c.inside(path)) or b"")
+    except ValueError:
+        got = None
+    if os.path.islink(path) or got != TRIAL_SETTINGS:
+        raise refuse("管理の設定が在り、中身が違うか読めない（上書きしない）")
+
+
+def trial_guard(c: Ctx, start: bool = True) -> None:
+    """試しの守りは、この 1 か所。2 度見る：どの段よりも前（start=False：何も書かない）と、P を起こす直前。
+    書き込みが拒まれるかは、gh のログインの前には見られない。その時は、ログインの直後（段 3）と段 4 の前に見る。"""
+    if c.a.until != "p" or c.engines != ("claude",):
+        raise refuse("P だけ（--engine claude --until p）でない")
+    trial_isolated(c)
+    trial_no_tmux(c)
+    trial_no_credentials(c)
+    if os.path.lexists(c.at("/etc/pve")):
+        raise refuse("物理のホストの跡が在る")
+    trial_settings(c, write=False)
+    if start or logged(c, "gh", LOGINS["gh"][0]):
+        trial_read_only(c)
+    if start:
+        trial_settings(c, write=True)                # 書くのは、ほかが通った後
+
+
 def start_p(c: Ctx) -> None:
+    if c.a.trial:
+        trial_guard(c)
     role_start.PROJECT = os.path.join(c.profile(), "project.toml")
     session = str(uuid.uuid4())
     a = types.SimpleNamespace(claude=c.tool(program(c, "claude")), tmux=c.tool("tmux"), place=c.place)
     cmd = role_start.command(a, "P", session)
     model = role_start.wanted("P")[1]
+    if c.a.trial:                                    # 試し：遠隔の操作を付けずに起こす
+        inner = shlex.split(cmd[-1])
+        i = inner.index("--remote-control")
+        del inner[i:i + 2]
+        cmd[-1] = shlex.join(inner)
     env = {k: v for k, v in c.env().items() if k in SESSION_ENV}
     # tmux の server が先に在ると client の env は効かないので、会話の命令の頭でも空にする
     cmd[-1] = shlex.join([c.at("/usr/bin/env"), "-i", *(f"{k}={v}" for k, v in env.items())]) + " " + cmd[-1]
@@ -1100,6 +1295,7 @@ def parse(argv):
     ap.add_argument("verb", choices=("up", "plan", "check"))
     ap.add_argument("--engine", choices=("claude", "codex", "both"))
     ap.add_argument("--until", choices=("p",))
+    ap.add_argument("--trial", action="store_true", help="本物のログインの試し（up --engine claude --until p だけ）")
     ap.add_argument("--answers")
     ap.add_argument("--with", dest="extras", default="", help="gpu,lean")
     ap.add_argument("--place", help="体制の場所（既定 ~/team）")
@@ -1113,6 +1309,8 @@ def parse(argv):
     a.extras = {x for x in a.extras.split(",") if x}
     if a.extras - {"gpu", "lean"} or (a.verb == "up" and not a.engine):
         ap.error("--with は gpu,lean。up には --engine が要る")
+    if a.trial and (a.verb, a.engine, a.until) != ("up", "claude", "p"):
+        ap.error("--trial は、up --engine claude --until p の時だけ")
     return a
 
 
@@ -1134,12 +1332,22 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
             states = {r["state"] for r in result}
             code = 1 if DIFF in states else 3 if TODO in states else 0
         else:
+            if c.journal.get("trial") and not a.trial:
+                raise Stop("試しの記録が在る。--trial 無しでは続けない")
+            if a.trial and not c.journal.get("trial") and (c.journal.get("old_server_stopped") or c.journal.get("sessions")):
+                raise Stop("試しでない、前の記録が在る。--trial では続けない")
+            if a.trial:
+                trial_guard(c, start=False)                # 段 0 より前：何かを変える前に断る
+            probed = False
             for i, (name, check, do, _, hint) in enumerate(STEPS):
                 if a.until and i == 10:
                     break
                 row = {"step": i, "name": name}
                 result.append(row)
                 try:
+                    if a.trial and i > 3 and not probed:   # ログインの先の段へは、書き込みが拒まれるかを毎回見てから
+                        trial_read_only(c)
+                        probed = True
                     state, note = status(c, check)
                     if state == DIFF and i != 10:
                         raise Stop(note)
@@ -1172,7 +1380,7 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
             print(f"段 {r.get('step', '-')} {r.get('name', '')}：{r.get('state') or r.get('do')}" + (f"（{r['note']}）" if r.get("note") else ""))
             if r.get("next"):
                 print(f"  次の 1 手：{r['next']}")
-        if a.verb == "up" and a.until and not code:
+        if a.verb == "up" and a.until and not a.trial and not code:
             print(f"P 統括まで起きた。続きは人が貼る 1 行：{again(c)}")
         if a.verb != "check":
             print(LOST)
