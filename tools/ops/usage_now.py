@@ -11,42 +11,28 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import time
 
-CMD = ["claude", "-p", "--model", "haiku", "--output-format", "stream-json", "--verbose", "--max-turns", "1", "ok とだけ答える"]
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import engines  # noqa: E402
 
-
-def windows(lines: list[str]) -> dict:
-    out: dict = {}
-    for ln in lines:
-        try:
-            d = json.loads(ln)
-        except ValueError:
-            continue
-        if not isinstance(d, dict) or d.get("type") != "rate_limit_event":
-            continue
-        i = d.get("rate_limit_info") or {}
-        got = dict(i.get("unifiedWindows") or {})
-        if i.get("rateLimitType") and i["rateLimitType"] not in got:
-            got[i["rateLimitType"]] = i
-        for k, w in got.items():
-            if k in ("five_hour", "seven_day") and isinstance(w, dict) and isinstance(w.get("resetsAt"), (int, float)):
-                used = 100.0 if w.get("status") == "rejected" else w.get("utilization") * 100 if isinstance(w.get("utilization"), (int, float)) else None
-                out[k] = dict(used=used, resets_at=w["resetsAt"])
-    return out
+CMD, windows = engines.first().USAGE_ARGV, engines.first().windows
 
 
 def main(run=subprocess.run, out=sys.stdout, now=time.time) -> int:
+    got: dict = {}
     try:
         with tempfile.TemporaryDirectory(prefix="arh-usage-") as d:       # 作業の場所の決まりの文・hook を読ませない
-            p = run(CMD, capture_output=True, text=True, timeout=120, cwd=d, stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        print(f"利用枠が読めない（{type(e).__name__}）", file=sys.stderr)
-        return 1
-    got = windows((p.stdout or "").splitlines())
+            got = engines.first().usage(engines.Source(run=run), d)
+    except (OSError, engines.Trouble) as e:
+        why = e if isinstance(e, OSError) else e.__cause__
+        if why is not None or not isinstance(e, engines.Unknown):      # 流せたが枠の行が無い時は、下で時刻だけを出す（終了 1）
+            print(f"利用枠が読めない（{type(why or e).__name__}）", file=sys.stderr)
+            return 1
     print(json.dumps({"at": now(), **got}), file=out)
     return 0 if got else 1
 

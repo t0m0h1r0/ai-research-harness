@@ -37,6 +37,9 @@ import time
 import tomllib
 import uuid
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import engines  # noqa: E402
+
 ROLES = ("P", "T", "N", "V", "K")
 MARK = re.compile(r"^\s*[【(（\[]?([PTNVK])(?![a-zA-Z])")
 ROW = re.compile(r"\|\s*\d{4}-\d{2}-\d{2}\s*\|\s*([^|]*?)\s*\|\s*([0-9]{6,20})\s*\|\s*")
@@ -53,25 +56,22 @@ class Unreadable(Refuse):
 
 def listing(claude: str, place: str) -> list[tuple[str, int]]:
     """(役, pid) の一覧。場所の中の、役の分からない会話が 1 つでも在れば止まる。場所の外でも、役の頭の名は数える。"""
+    broken = False
     try:
-        p = subprocess.run([claude, "agents", "--json"], capture_output=True, text=True, timeout=35, cwd=place)
-        rows = json.loads(p.stdout) if p.returncode == 0 else None
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        rows = None
-    if not isinstance(rows, list):
-        raise Refuse("会話の一覧が読めない")
+        rows = engines.first().sessions(engines.Source(binary=claude, run=subprocess.run), place)
+    except engines.Trouble as e:
+        rows, broken = getattr(e, "seen", None), True
+        if rows is None:
+            raise Refuse("会話の一覧が読めない") from None
     out, root = [], os.path.realpath(place)
     for r in rows:
-        try:
-            cwd, name, pid = os.path.realpath(r["cwd"]), r.get("name") or "", int(r["pid"])
-            m = MARK.match(name)
-        except (KeyError, TypeError, ValueError, OverflowError, AttributeError):
-            raise Refuse("会話の一覧に、形の分からない行が在る") from None
-        inside = cwd == root or cwd.startswith(root + os.sep)
+        m = MARK.match(r["name"])
         if m:
-            out.append((m[1], pid))
-        elif inside:
+            out.append((m[1], r["pid"]))
+        elif r["cwd"] == root or r["cwd"].startswith(root + os.sep):
             raise Refuse("5 役の場所に、役の分からない会話が在る")
+    if broken:
+        raise Refuse("会話の一覧に、形の分からない行が在る")
     return out
 
 
@@ -245,21 +245,12 @@ def command(a, role: str, session: str) -> list[str]:
 
 def answered(path: str) -> set[str]:
     """会話の記録の、主の応答の版。読めない行は飛ばす。"""
-    seen: set[str] = set()
+    source = engines.Source(records=os.path.dirname(path) or ".")
     try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    o = json.loads(line)
-                    if o["type"] == "assistant" and not o.get("isSidechain"):
-                        model = o["message"]["model"]
-                        if isinstance(model, str) and model != "<synthetic>":
-                            seen.add(model)
-                except (ValueError, KeyError, TypeError, AttributeError):
-                    continue
-    except OSError:
-        pass
-    return seen
+        got = engines.first().observed(source, os.path.basename(path).removesuffix(".jsonl"))
+    except engines.Unknown as e:
+        got = e.seen or []
+    return {x["model"] for x in got}
 
 
 def check_start(a, role: str) -> None:

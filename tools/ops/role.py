@@ -62,6 +62,7 @@ from typing import Any, Callable
 
 SESSION = "arh-roles"
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import engines  # noqa: E402
 import roles as _roles  # noqa: E402
 
 TEAM = _roles.load()
@@ -84,35 +85,26 @@ def start_time(pid: int) -> str | None:
 
 
 def procs(proc: str = "/proc", *, include_codex: bool = False) -> list[dict[str, Any]]:
-    """claude の処理（argv[0] の名が claude か、claude の版の場所の物）：番号・引数・作業の場所。"""
-    out = []
-    for n in os.listdir(proc):
-        if not n.isdigit():
-            continue
-        try:
-            with open(os.path.join(proc, n, "cmdline"), "rb") as f:
-                argv = [a.decode("utf-8", "replace") for a in f.read().split(b"\0") if a]
-            try:
-                cwd = os.readlink(os.path.join(proc, n, "cwd"))
-            except OSError:
-                if not include_codex:
-                    continue
-                cwd = ""
-        except OSError:
-            continue
-        if not argv:
-            continue
-        name = os.path.basename(argv[0])
-        if include_codex and (name == "codex" or name.startswith("codex-") or
-                               (name == "node" and any(os.path.basename(a) in ("codex","codex.js") for a in argv[1:3]))):
-            out.append({"pid": int(n), "argv": argv, "cwd": cwd, "engine": "codex"})
-        elif name == "claude" or "/claude/versions/" in argv[0]:
-            out.append({"pid": int(n), "argv": argv, "cwd": cwd})
-    return out
+    """既定の側の処理：番号・引数・作業の場所（読めない物は除く）。include_codex なら、一覧の全部の側の処理（ほかの側の物には engine を
+    付け、作業の場所が読めない物も入れる）。どれか 1 つの側でも読めなければ止まる。"""
+    try:
+        own, *others = engines.names()
+        found = {p["pid"]: {"pid": p["pid"], "argv": p["argv"], "cwd": p["cwd"] or ""} for p in engines.get(own).procs(proc)
+                 if include_codex or p["cwd"] is not None}
+        if not include_codex:
+            return list(found.values())
+        for name in others:
+            found.update({p["pid"]: {"pid": p["pid"], "argv": p["argv"], "cwd": p["cwd"] or "", "engine": name}
+                          for p in engines.get(name).procs(proc)})
+        return [found[n] for n in sorted(found)]
+    except engines.Trouble as e:
+        if isinstance(e.__cause__, OSError):
+            raise e.__cause__
+        raise Stop(str(e)) from e
 
 
 def bridge(ps: list[dict[str, Any]]) -> list[int]:
-    return [p["pid"] for p in ps if len(p["argv"]) > 1 and p["argv"][1] in ("rc", "remote-control")]
+    return [p["pid"] for p in ps if engines.get(p.get("engine") or engines.names()[0]).kind(p["argv"]) == "bridge"]
 
 
 class Tmux:
@@ -420,8 +412,9 @@ def fill_lock(work: str, role: str, data: dict[str, Any]) -> None:
 def busy(work: str, tm: Tmux, ps: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
     """このホストで役割が動いている形（橋・印の生きた役割・窓・作業の場所が合う claude の処理・そのほかの全ての claude の処理）と、
     読めない印の役割。そのほかの claude の処理は作業の場所に依らず数える（橋の子は作業の場所が <作業> そのもの：E の #211）。"""
-    codex = [p["pid"] for p in ps if p.get("engine") == "codex"]
-    ps = [p for p in ps if p.get("engine") != "codex"]
+    own = (None, engines.names()[0])
+    others = [p["engine"] for p in ps if p.get("engine") not in own]
+    ps = [p for p in ps if p.get("engine") in own]
     br = bridge(ps)
     wins = tm.windows()
     alive_, broken = [], []
@@ -439,8 +432,7 @@ def busy(work: str, tm: Tmux, ps: list[dict[str, Any]]) -> tuple[list[str], list
     found = [f"橋（番号 {'・'.join(map(str, br))}）"] * bool(br) + [f"印の生きた役割 {'・'.join(alive_)}"] * bool(alive_) + \
         [f"窓 {'・'.join(sorted(wins))}"] * bool(wins) + [f"作業の場所が合う claude {'・'.join(here)}"] * bool(here) + \
         [f"そのほかの claude の処理（番号 {'・'.join(map(str, rest))}。橋の子を含む。作業の場所に依らない）"] * bool(rest)
-    if codex:
-        found.append("Codex の処理が動作中：" + str(len(codex)))
+    found += [f"{engines.get(n).TITLE} の処理が動作中：{others.count(n)}" for n in dict.fromkeys(others)]
     return found, broken
 
 

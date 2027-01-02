@@ -22,17 +22,16 @@
 from __future__ import annotations
 
 import argparse
-import collections
 import datetime as _dt
-import glob
-import json
 import os
 import re
 import sys
 from typing import Any, Callable
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import engines  # noqa: E402
 import roles as _roles  # noqa: E402
+from engines import moment as _t  # noqa: E402
 from waits import ROLES, TEAM, history  # noqa: E402
 
 GAP = 300                      # 「動いていた時間」：記録の間隔が 5 分未満の区間の和（5 分以上の間は動いていないと数える）
@@ -40,67 +39,26 @@ WATCH = 3                      # 「見張り」：同じ Bash の命令（同�
 
 
 def transcript(home: str, sid: str | None) -> str | None:
-    if not sid or "/" in sid or sid.startswith("."):
-        return None
-    hits = sorted(glob.glob(os.path.join(glob.escape(home), ".claude", "projects", "*", glob.escape(sid) + ".jsonl")))   # C の #202
-    return hits[0] if len(hits) == 1 and not os.path.islink(hits[0]) else None
-
-
-def _t(x: Any) -> _dt.datetime | None:
     try:
-        t = _dt.datetime.fromisoformat(str(x).replace("Z", "+00:00"))
-    except ValueError:
+        return engines.first().transcript(engines.Source(home=home), sid or "")
+    except engines.Unknown:
         return None
-    return t if t.tzinfo else t.replace(tzinfo=_dt.timezone.utc)
+
+
+def own_transcript(env: Any, home: str) -> str | None:
+    """この道具を呼んだ会話の記録。識別が無いか、1 つに決まらなければ None。"""
+    try:
+        return transcript(home, engines.first().own_session(env))
+    except engines.Unknown:
+        return None
 
 
 def read_transcript(path: str, since: _dt.datetime | None = None, until: _dt.datetime | None = None) -> dict[str, Any]:
-    usage: dict[str, dict[str, int]] = {}
-    last_ctx = None
-    times: list[_dt.datetime] = []
-    tools: collections.Counter = collections.Counter()
-    cmds: collections.Counter = collections.Counter()
-    compactions = 0
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
-        for ln in f:
-            try:
-                d = json.loads(ln)
-            except ValueError:
-                continue
-            if not isinstance(d, dict):
-                continue
-            t = _t(d.get("timestamp"))
-            if since or until:                                    # 窓：時刻の無い行・窓の外の行は数えない
-                if t is None or (since and t < since) or (until and t > until):
-                    continue
-            if t:
-                times.append(t)
-            if d.get("isCompactSummary"):
-                compactions += 1
-            m = d.get("message")
-            if d.get("type") != "assistant" or not isinstance(m, dict) or d.get("isSidechain"):
-                continue
-            u = m.get("usage")
-            mid = m.get("id") or d.get("requestId")
-            if isinstance(u, dict) and mid and mid not in usage:
-                usage[mid] = {k: u.get(k) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
-                                                    "cache_creation_input_tokens") if isinstance(u.get(k), int)}
-                last_ctx = sum(usage[mid].get(k, 0) for k in ("input_tokens", "cache_read_input_tokens",
-                                                              "cache_creation_input_tokens"))
-            for c in m.get("content") or []:
-                if isinstance(c, dict) and c.get("type") == "tool_use":
-                    tools[c.get("name") or "?"] += 1
-                    if c.get("name") == "Bash" and isinstance((c.get("input") or {}).get("command"), str):
-                        cmds[c["input"]["command"]] += 1
-    times.sort()
-    active = sum((b - a).total_seconds() for a, b in zip(times, times[1:]) if (b - a).total_seconds() < GAP)
-    tot = {k: sum(u.get(k, 0) for u in usage.values()) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
-                                                                   "cache_creation_input_tokens")}
-    return {"responses": len(usage), "last_ctx": last_ctx, "tot": tot, "first": times[0] if times else None,
-            "last": times[-1] if times else None, "active_h": active / 3600, "tools": tools,
-            "watch": sum(1 for n in cmds.values() if n >= WATCH), "watch_runs": sum(n for n in cmds.values() if n >= WATCH),
-            "compactions": compactions}
+    source = engines.Source(records=os.path.dirname(path) or ".")
+    try:
+        return engines.first().spent(source, os.path.basename(path).removesuffix(".jsonl"), since, until, gap=GAP, watch=WATCH)
+    except engines.Unknown as e:
+        raise e.__cause__ or e
 
 
 def main(argv: list[str] | None = None, out=sys.stdout, env: dict | None = None, home: str | None = None,
@@ -131,7 +89,7 @@ def main(argv: list[str] | None = None, out=sys.stdout, env: dict | None = None,
         return 1
     rows: list[tuple[str, str, str]] = []
     other = a.role is not None and not a.self
-    path = None if other else transcript(home, env.get("CLAUDE_CODE_SESSION_ID"))
+    path = None if other else own_transcript(env, home)
     if other:
         rows.append(("この会話の記録", "未計測", f"会話の記録は呼んだ会話の物だけを読み、役割 {a.role} の会話と見分けられない"
                      f"（自分の役割なら --self を付ける）"))

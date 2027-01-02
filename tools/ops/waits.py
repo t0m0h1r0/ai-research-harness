@@ -366,7 +366,7 @@ def self_meter(env: dict, home: str) -> dict[str, Any] | None:
     会話の識別・場所・中身は持たない。読めない時は None（記録に「self」を書かない＝未計測。0 で埋めない）。"""
     try:
         import meter                                             # 同じ場所の道具（meter が waits を読むので、ここで読む）
-        path = meter.transcript(home, env.get("CLAUDE_CODE_SESSION_ID"))
+        path = meter.own_transcript(env, home)
         if not path:
             return None
         m = meter.read_transcript(path)

@@ -33,7 +33,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.dirname(HERE))
 from session_start import in_team, role_of  # noqa: E402
-import usage_now  # noqa: E402
+import engines  # noqa: E402
 
 TIMEOUT, PROBE_TIMEOUT = 8, 12       # 秒。設定の hook の上限は 25 秒
 RECORD_LOCK, RECORD_WAIT = "nudge-record.lock", 2          # 回数を数えて書く間の鍵と、待つ上限（秒）
@@ -47,9 +47,7 @@ PLAN = os.path.join(os.path.dirname(HERE), "plan.py")     # 行に書く道。5 
 ID = re.compile(r"(?:ccd-two-phase|ai-research-harness)#[1-9][0-9]*")
 ROLE = re.compile(r"[a-z]")
 JST = _dt.timezone(_dt.timedelta(hours=9))
-# 利用枠を読む問いは、場所の設定・hook・道具を読ませない
-# 問いの文は `-p` の直後に置く（`--tools` の後ろに置くと、道具の名と読まれて流れない）
-PROBE = [*usage_now.CMD[:2], usage_now.CMD[-1], *usage_now.CMD[2:-1], "--setting-sources", "project", "--strict-mcp-config", "--no-session-persistence", "--tools", ""]
+PROBE = engines.first().PROBE_ARGV   # 利用枠を読む問い（場所の設定・hook・道具を読ませない形）
 
 
 def mode(place: str) -> str:
@@ -114,10 +112,8 @@ def probe(run) -> dict:
     """小さい問いを 1 回流す。時間切れは、起こした子 1 つを run が止める。読めなければ空。"""
     try:
         with tempfile.TemporaryDirectory(prefix="arh-nudge-") as tmp:
-            p = run(PROBE, capture_output=True, text=True, timeout=PROBE_TIMEOUT, cwd=tmp, stdin=subprocess.DEVNULL,
-                    env={**os.environ, MARK: "1"})
-        return usage_now.windows((p.stdout or "").splitlines())
-    except (OSError, ValueError, TypeError, subprocess.TimeoutExpired):
+            return engines.first().usage(engines.Source(run=run), tmp, probe=True, timeout=PROBE_TIMEOUT, env={**os.environ, MARK: "1"})
+    except (engines.Trouble, OSError, ValueError, TypeError):
         return {}
 
 

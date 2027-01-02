@@ -41,6 +41,7 @@ from typing import Any, Callable
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import engines  # noqa: E402
 import roles as _roles  # noqa: E402
 
 TEAM = _roles.load()
@@ -348,8 +349,11 @@ def doctor(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
     c3, _ = call(run, ["gh", "auth", "status"])
     rows.append(("gh のログイン", c3 == 0, "済み" if c3 == 0 else "無い・読めない（値は出さない）",
                  "gh auth login --hostname github.com --git-protocol https --web（端末で。人の操作）"))
-    c4, ver = call(run, ["claude", "--version"])
-    rows.append(("Claude Code", c4 == 0, (ver.strip().splitlines() or ["読めない"])[0][:40] if c4 == 0 else "読めない",
+    try:
+        has, ver = True, engines.first().version(engines.Source(run=run))
+    except engines.Trouble as e:
+        has, ver = getattr(e, "seen", None) == "", "読めない"          # 命令は通ったが出力が空の時は、今までどおり外れに数えない
+    rows.append(("Claude Code", has, ver[:40],
                  "bootstrap.sh の段 2（版を固定した入れ方）"))
     c5, mark = call(run, tool("envmark.py", "--work", a.work, "status"))
     rows.append(("環境の印", c5 == 0, {0: "この環境が書いてよい", 2: "別の環境を指す", 3: "印が無い", 4: "この環境が手放した"}.get(

@@ -34,6 +34,7 @@ from typing import Any, Callable
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "hooks"))
+import engines  # noqa: E402
 import roles as _roles  # noqa: E402
 import team_gate  # noqa: E402
 
@@ -297,34 +298,23 @@ def seen_version(d: dict) -> str | None:
 
 def models(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
     """会話の記録の応答のモデルを数える。会話の識別は出さない。"""
-    base = os.path.join(a.home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", a.place))
-    paths = sorted(glob.glob(os.path.join(glob.escape(base), "*.jsonl")) + glob.glob(os.path.join(glob.escape(base), "*", "subagents", "*.jsonl")))
+    engine = engines.first()
+    source = engines.Source(records=engine.records_dir(a.home, a.place))
+    paths, subs = engine.transcripts(source), {h["path"]: h for h in engine.helpers(source)}
     want = head_of(run, os.path.join(a.opt, "arh-tool"))
     print("| 始まり | 種類 | 応答のモデル（回） | 深さ（回） | 版は固定と | 最後に読んだ版 |\n| --- | --- | --- | --- | --- | --- |", file=out)
     bad = old = 0
-    for p in paths:
+    for p, _, helper in paths:
         n, deep, first, seen = collections.Counter(), collections.Counter(), "", None
-        with open(p, encoding="utf-8", errors="replace") as f:
-            for ln in f:
-                try:
-                    d = json.loads(ln)
-                except ValueError:
-                    continue
-                if not isinstance(d, dict):
-                    continue
-                v = seen_version(d)
-                seen = seen if v is None else v
-                first = first or str(d.get("timestamp") or "")[:19]
-                m = (d.get("message") or {}).get("model") if d.get("type") == "assistant" and isinstance(d.get("message"), dict) else None
-                if str(m or "").startswith("claude-"):
-                    n[m] += 1
-                    deep[str(d.get("effort") or "記録なし")] += 1
-        kind = "主"
-        if os.sep + "subagents" + os.sep in p:
-            try:
-                kind = "副 " + str(json.loads(_roles.read(p[:-len(".jsonl")] + ".meta.json") or b"{}").get("agentType") or "不明")
-            except ValueError:
-                kind = "副 不明"
+        for d in engine.records(p):
+            v = seen_version(d)
+            seen = seen if v is None else v
+            first = first or str(d.get("timestamp") or "")[:19]
+            x = engine.answer(d)
+            if x and x["known"]:
+                n[x["model"]] += 1
+                deep[str(x["effort"] or "記録なし")] += 1
+        kind = "主" if helper is None else "副 " + str((subs.get(p) or {}).get("kind") or "不明")
         why = [w for w in (team_gate.why_model(m, team, "") for m in n) if w]
         bad += bool(why)
         if kind != "主":
@@ -362,8 +352,8 @@ def main(argv: list[str] | None = None, run: Callable[..., Any] = subprocess.run
         a.place = os.path.abspath(a.place)
     try:
         return {"build": build, "check": check, "fix": fix, "models": models, "hook": hook, "off": off, "line": line}[a.cmd](a, _roles.load(env=False), run, out)
-    except (Stop, OSError, ValueError) as e:
-        print(f"=== TEAM STOP：{e if isinstance(e, Stop) else type(e).__name__ + '：' + str(e)} ===", file=out)
+    except (Stop, engines.Trouble, OSError, ValueError) as e:
+        print(f"=== TEAM STOP：{e if isinstance(e, (Stop, engines.Trouble)) else type(e).__name__ + '：' + str(e)} ===", file=out)
         return 1
 
 

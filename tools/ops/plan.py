@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
-import glob
 import json
 import os
 import re
@@ -36,6 +35,7 @@ import unicodedata
 from typing import Any
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import engines  # noqa: E402
 import problems  # noqa: E402
 import roles as _roles  # noqa: E402
 
@@ -353,16 +353,9 @@ def idle(state: dict, use: dict, free: dict, core, gb, start) -> list[str]:
 def helpers(home: str, now: float) -> list[dict]:
     """動いている副：終わりの印が無く、記録が 30 分以内に動いた物。名は出さず、系だけ。"""
     out = []
-    for p in glob.glob(os.path.join(glob.escape(home), ".claude", "projects", "*", "*", "subagents", "*.meta.json")):
-        try:
-            if now - os.path.getmtime(p[:-len(".meta.json")] + ".jsonl") > 1800:
-                continue
-            with open(p, encoding="utf-8") as f:
-                d = json.load(f)
-        except (OSError, ValueError):
-            continue
-        fam = next((k for k in FAMILIES if k in str(d.get("model") or "")), None)
-        if fam and not d.get("finished"):
+    for d in engines.first().helpers(engines.Source(home=home), since=now - 1800):
+        fam = next((k for k in FAMILIES if k in str(d["model"] or "")), None)
+        if fam and not d["unread"] and not d["finished"]:
             out.append({"model": fam})
     return out
 
@@ -517,7 +510,7 @@ def main(argv: list[str] | None = None, out=sys.stdout) -> int:
             return 0
         if not a.ready:
             res["mismatch"] = mismatch(state, team)
-    except (OSError, ValueError, KeyError, problems.Unreadable) as e:
+    except (OSError, ValueError, KeyError, problems.Unreadable, engines.Trouble) as e:
         print(f"=== PLAN STOP：読めない（{type(e).__name__}：{e}）。始める票が無い、とは読まない ===", file=out)
         return 2
     if a.ready:

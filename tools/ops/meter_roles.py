@@ -21,7 +21,6 @@ from __future__ import annotations
 import argparse
 import collections
 import datetime as _dt
-import glob
 import json
 import os
 import re
@@ -29,6 +28,7 @@ import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import engines  # noqa: E402
 from meter import _t  # noqa: E402
 
 KINDS = ("人", "ほかの役", "定期・予約", "背景の仕事", "副エージェント・ほかの相手", "ほか")
@@ -37,15 +37,7 @@ UNKNOWN = "分からない"
 
 
 def lines(path: str):
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, encoding="utf-8", errors="replace") as f:
-        for ln in f:
-            try:
-                d = json.loads(ln)
-            except ValueError:
-                continue
-            if isinstance(d, dict):
-                yield d
+    return engines.first().records(path, follow=False)
 
 
 def text_of(content) -> str:
@@ -80,13 +72,10 @@ def wake(d: dict) -> str | None:
 
 
 def add_answers(d: dict, seen: dict, now: str) -> None:
-    m = d.get("message")
-    if d.get("type") != "assistant" or not isinstance(m, dict) or not isinstance(m.get("usage"), dict):
+    got = engines.first().tokens(d)
+    if not got or got[0] in seen:
         return
-    ident = m.get("id") or d.get("requestId")
-    if not ident or ident in seen:
-        return
-    n = {k: v for k, v in m["usage"].items() if type(v) is int}
+    ident, n = got[0], {k: v for k, v in got[1].items() if type(v) is int}
     context = sum(n.get(k, 0) for k in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"))
     if context or n.get("output_tokens"):                                       # 道具が作った 0 の応答は数えない
         seen[ident] = (context, n.get("output_tokens", 0), now)
@@ -126,11 +115,16 @@ def read_side(path: str, since: _dt.datetime, until: _dt.datetime) -> list:
 
 def collect(base: str, since: _dt.datetime, until: _dt.datetime) -> dict:
     out: dict = {}
-    for path in sorted(glob.glob(os.path.join(glob.escape(base), "*.jsonl"))):
-        if os.path.islink(path) or os.path.getmtime(path) < since.timestamp():
+    files = engines.first().transcripts(engines.Source(records=base))
+    subs: dict = {}
+    for p, talk, helper in files:
+        if helper is not None:
+            subs.setdefault(talk, []).append(p)
+    for path, talk, helper in files:
+        if helper is not None or os.path.islink(path) or os.path.getmtime(path) < since.timestamp():
             continue
         r = read(path, since, until)
-        sides = [read_side(p, since, until) for p in sorted(glob.glob(os.path.join(glob.escape(path[:-6]), "subagents", "*.jsonl")))
+        sides = [read_side(p, since, until) for p in subs.get(talk, [])
                  if not os.path.islink(p) and os.path.getmtime(p) >= since.timestamp()]
         sides = [s for s in sides if s]
         if not (r["answers"] or r["wakes"] or sides):
@@ -181,7 +175,7 @@ def main(argv=None, out=None, now=lambda: _dt.datetime.now(_dt.timezone.utc)) ->
         print("=== METER STOP：--since・--until は UTC の ISO の時刻（例 2026-12-25T00:00:00Z）で、始め < 終わり ===", file=out)
         return 2
     home = os.path.expanduser("~")
-    base = a.dir or os.path.join(home, ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", os.path.join(home, "work")))
+    base = a.dir or engines.first().records_dir(home, os.path.join(home, "work"))
     try:
         got = collect(base, since, until)
     except OSError as e:
