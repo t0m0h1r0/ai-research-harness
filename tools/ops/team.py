@@ -95,9 +95,17 @@ def state(place: str, team: _roles.Team) -> list[tuple[str, str]]:
     return out
 
 
+def outside_agents(path: str) -> str:
+    """控え（.before-番号）と書きかけ（.arh-new）の名の元。副の定義の分は .claude に置く（agents の中に残ると、版に無い物に数える。#330）。"""
+    d = os.path.dirname(path)
+    if os.path.basename(d) == "agents" and os.path.basename(os.path.dirname(d)) == ".claude":
+        return os.path.join(os.path.dirname(d), os.path.basename(path))
+    return path
+
+
 def put(path: str, data: bytes) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".arh-new"
+    tmp = outside_agents(path) + ".arh-new"
     with open(tmp, "xb") as f:
         f.write(data)
     os.replace(tmp, path)
@@ -160,12 +168,14 @@ def fix(a: argparse.Namespace, team: _roles.Team, run, out) -> int:
     for rel, s in state(a.place, team):
         if rel in want and s != "同じ":
             p = os.path.join(a.place, rel)
+            if os.path.lexists(outside_agents(p) + ".arh-new"):        # 控えへ退ける前に止める（退けてから書けないと、写しが無くなる）
+                raise Stop(f"前の回の書きかけが在る（人が見る）：{outside_agents(p)}.arh-new")
             if os.path.lexists(p):
-                n = 1
-                while os.path.lexists(f"{p}.before-{n}"):
+                n, old = 1, outside_agents(p)
+                while os.path.lexists(f"{old}.before-{n}"):
                     n += 1
-                os.rename(p, f"{p}.before-{n}")
-                print(f"== 前の物を残した：{p}.before-{n}", file=out)
+                os.rename(p, f"{old}.before-{n}")
+                print(f"== 前の物を残した：{old}.before-{n}", file=out)
             put(p, want[rel])
             print(f"== 版に戻した：{p}", file=out)
         elif rel not in want and s != "在る":
