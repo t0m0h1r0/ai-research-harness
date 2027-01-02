@@ -1,4 +1,7 @@
 # project.toml の役割・枠・Claude の定義は複製しない。
+# エンジンの一覧（tools/ops/engines/ の接ぎ手の名と同じ）。先頭が、今の道具が既定で使う側。
+engines = ["claude", "codex"]
+
 [classes]
 standard = "sonnet"
 advanced = "opus"
