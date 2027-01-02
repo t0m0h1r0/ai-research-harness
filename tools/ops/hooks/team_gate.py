@@ -116,7 +116,10 @@ def decide(p: object, place: str) -> dict | None:
     if p.get("tool_name") in ("Agent", "Task"):
         if p.get("agent_id"):
             return deny("副は副を起こさない。要る仕事を、主に返す。")
-        if {"model", "effort"} & {k for k, v in (p.get("tool_input") or {}).items() if v}:
+        given = p.get("tool_input") or {}
+        if not isinstance(given, dict):
+            return deny("副を起こす引数の形が読めない。引数を直して起こす。")
+        if {"model", "effort"} & {k for k, v in given.items() if v}:
             return deny("モデルの名の引数では版が決まらず、深さの引数は固定を外す。引数を外し、副の定義（subagent_type に opus・sonnet・fable）で起こす。")
     return None
 
