@@ -106,7 +106,9 @@ def _names(folder: str, *, optional: bool = False) -> list[str]:
     except OSError as e:
         if optional and isinstance(e, (FileNotFoundError, NotADirectoryError)):
             return []
-        raise Unknown(f"会話の記録の置き場（{type(e).__name__}）") from e
+        if isinstance(e, FileNotFoundError):
+            raise Unknown("会話の記録の置き場が無い：この利用者で会話を 1 つ始めてから、流し直す") from e
+        raise Unknown(f"会話の記録の置き場が壊れているか読めない（{type(e).__name__}）：置き場の形と権限を直す") from e
     return [n for n in got if not n.startswith(".")]
 
 
@@ -258,7 +260,7 @@ def helpers(source: Source, session: str | None = None, since: float | None = No
         except (OSError, ValueError):
             unread = True
         if not isinstance(meta, dict):
-            raise Unknown("副の控えの形", seen=out)
+            raise Unknown("副の控えが壊れている：記録の横の .meta.json を直すか、よけて流し直す", seen=out)
         out.append(dict(path=p, session=os.path.basename(os.path.dirname(os.path.dirname(p))),
                         name=os.path.basename(p)[:-len(".jsonl")], model=meta.get("model"), kind=meta.get("agentType"),
                         finished=bool(meta.get("finished")), unread=unread))

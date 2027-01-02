@@ -286,6 +286,25 @@ class ConversationTest(Base):
 
 # ---------------------------------------------------------------- 片側だけに在る読み（他方は上の Missing の試験）
 
+class FreshHomeTest(Base):
+    """新しいホーム：置き場が無い間は次の 1 手を言って止まり、会話の記録ができれば進む。壊れた置き場は別の字。"""
+
+    def test_stops_until_the_first_session_then_goes_on(self):
+        source = engines.Source(home=self.tmp)
+        e = engines.get("claude")
+        with self.assertRaises(engines.Unknown) as caught:
+            e.helpers(source)
+        self.assertIn("置き場が無い", str(caught.exception))
+        self.put(f".claude/projects/-work/{SESSION}.jsonl", "")
+        self.assertEqual(e.helpers(source), [])
+
+    def test_a_broken_place_says_so(self):
+        self.put(".claude/projects", "置き場でなくファイル")
+        with self.assertRaises(engines.Unknown) as caught:
+            engines.get("claude").helpers(engines.Source(home=self.tmp))
+        self.assertIn("壊れているか読めない", str(caught.exception))
+
+
 class OneSideReadableTest(Base):
     """MISSING に無い側は、読めない時に Missing でも空でもなく Unknown。"""
 
