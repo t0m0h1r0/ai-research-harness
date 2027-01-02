@@ -137,7 +137,7 @@ class Journal:
                 or observer.evidence(ticket)!=self.freeze(ticket)):
             raise Hold("independent evidence required")
         with self.db() as db:
-            result=db.execute("UPDATE operations SET status='verified' WHERE number=? AND frozen=?",
+            result=db.execute("UPDATE operations SET status='verified' WHERE number=? AND frozen=? AND status IN ('pending','verified')",
                               (ticket.number,self.freeze(ticket)))
             if result.rowcount!=1:
                 raise Hold("no matching operation")

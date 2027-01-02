@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -54,12 +55,25 @@ elif name == "apt-get" and a[0] == "install":
 elif name == "curl" and "-o" in a:
     if "curl-o" in read(ST + "/fail").split():
         sys.exit(22)
-    src = ST + "/elan.tar.gz" if a[-1].endswith(".tar.gz") else os.path.abspath(sys.argv[0])
+    src = ST + "/elan.tar.gz" if a[-1].endswith(".tar.gz") else ST + "/codex.tgz" if a[-1].endswith(".tgz") else os.path.abspath(sys.argv[0])
     open(a[a.index("-o") + 1], "wb").write(open(src, "rb").read())
 elif name == "elan-init":
     write(os.environ["ELAN_HOME"] + "/bin/elan", "x")
 elif name == "hostname":
     print("192.0.2.7" if a else "himitsu-host")
+elif name == "codex" and a[:1] == ["login"]:
+    write(os.path.join(ROOT, "root", ".codex", "x"), "x")
+    if a[1:] == ["status"]:
+        sys.exit(0 if os.path.exists(ST + "/login-codex") else 1)
+    write(ST + "/login-codex", "x")
+elif name == "python3.13" and a[-1].endswith("/.arh-engine-view"):
+    for r in "PTNVK":
+        p, text = a[-1] + "/codex/" + r + "/AGENTS.md", "agents " + r + read(ST + "/canon")
+        if os.path.exists(p):
+            if read(p) != text:
+                sys.exit(1)
+        else:
+            write(p, text)
 elif name in ("gh", "claude") and a[:1] == ["auth"]:
     if a[1] == "status":
         sys.exit(0 if os.path.exists(ST + "/login-" + name) else 1)
@@ -189,9 +203,16 @@ class Rebuild(unittest.TestCase):
             info = tarfile.TarInfo(member)
             info.size = len(data)
             tar.addfile(info, io.BytesIO(data))
+        package = os.path.join(self.root, "state", "codex.tgz")
+        with tarfile.open(package, "w:gz") as tar:
+            for path in rebuild.CODEX_FILES.values():
+                info = tarfile.TarInfo(path)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
         text = ""
         for name, digest, url in (("claude_code", claude or hashlib.sha256(data).hexdigest(), "https://example.invalid/claude"),
-                                  ("elan", elan or rebuild.sha(archive), "https://example.invalid/elan.tar.gz")):
+                                  ("elan", elan or rebuild.sha(archive), "https://example.invalid/elan.tar.gz"),
+                                  ("codex", rebuild.sha(package), "https://example.invalid/codex.tgz")):
             text += f'[{name}]\nversion = "9.9.9"\nsha256 = "{digest}"\nurl = "{url}"\nsource = "test"\ncopied = "2027-01-01"\n'
         self.write("profile/rebuild-pins.toml", text)
 
@@ -245,6 +266,7 @@ class Rebuild(unittest.TestCase):
         for n in TOOLS:
             self.assertEqual(shutil.which(n), os.path.join(self.root, "bin", n))
         self.assertIsNone(shutil.which("claude"))
+        self.assertIsNone(shutil.which("codex"))
         a = rebuild.parse(["check", "--root", self.root])
         c = rebuild.Ctx(a, Person())
         self.assertTrue(all(c.which(n).startswith(self.root + os.sep) for n in TOOLS))
@@ -287,7 +309,7 @@ class Rebuild(unittest.TestCase):
 
     EXISTING = ("opt/arh-tool/x", "opt/arh-hooks/x", "opt/arh-tool-local/x", "opt/crest-lean/x", "srv/arh/x", "var/lib/arh/x",
                 "root/team/x", "root/work/x", "root/.claude/x", "root/.codex/x", "home/other/team/x", "home/other/.claude/x",
-                "root/.local/bin/claude", "root/.local/bin/codex", "usr/local/bin/codex", "bin/claude", "bin/codex")
+                "root/.local/bin/claude", "root/.local/bin/codex", "usr/local/bin/codex", "usr/local/bin/bwrap", "bin/claude", "bin/codex")
 
     def remove_top(self, rel):
         top = os.path.join(self.root, *rel.split("/")[:2])
@@ -413,6 +435,32 @@ class Rebuild(unittest.TestCase):
         self.assertEqual(code, 3, out)
         self.assertIn("確かめられない", out)
         self.assertEqual(self.calls("tmux"), [])
+
+    def test_p_hold_seen_even_if_state_list_unreadable(self):
+        state = os.path.join(self.root, "root", "roles")
+        hold = os.path.join(state, "P.hold")
+        self.write("root/roles/P.hold", "0123abcd")
+        listdir, there = os.listdir, rebuild.there
+
+        def no_list(path="."):
+            if path == state:
+                raise PermissionError(path)
+            return listdir(path)
+
+        def no_look(path):
+            if path == hold:
+                raise PermissionError(path)
+            return there(path)
+
+        for name, target, fake, want in (("一覧が読めない", rebuild.os, no_list, "わざと止めた役"),
+                                         ("印が見られない", rebuild, no_look, "止めた印を見られない")):
+            with self.subTest(name), mock.patch.object(target, "listdir" if fake is no_list else "there", fake):
+                person = Person()                            # 聞かれたら yes と答える人でも、起こさない
+                code, out = self.up("--role-state", state, person=person)
+                self.assertEqual(code, 3, out)
+                self.assertIn(want, out)
+                self.assertFalse([q for q in person.asked if "P を止めた印" in q])
+                self.assertEqual(self.calls("tmux"), [])
 
     def test_p_not_started_when_running_or_list_unreadable(self):
         place = os.path.join(self.root, "root", "team")
@@ -600,12 +648,275 @@ class Rebuild(unittest.TestCase):
         with open(os.path.join(self.root, "root/.claude/settings.json"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "{}\n")
 
-    def test_codex_not_yet(self):
-        for engine in ("codex", "both"):
+    def codex(self, engine="codex", *args, **kw):
+        return self.go("up", "--engine", engine, *args, **kw)
+
+    def agents(self):
+        return [os.path.join(self.root, "root", "team", f"session-{r}", "AGENTS.md") for r in "ptnvk"]
+
+    def test_codex_only_stops_before_start(self):
+        code, out = self.codex()
+        self.assertEqual(code, 3, out)
+        self.assertIn("段 9", out)
+        self.assertIn("#356", out)
+        for row in ("無い\tCodex の門の対応（#354）", "無い\tCodex の起動と復帰（#356）", "済み\t役の AGENTS.md が正本と同じ"):
+            self.assertIn(row, out)
+        self.assertNotIn("claude の SHA-256", out)
+        self.assertEqual(self.calls("tmux") + self.calls("claude"), [])
+        self.assertEqual([r[-1] for r in self.calls("curl", "-o")], ["https://example.invalid/codex.tgz"])
+        self.assertEqual(self.calls("codex", "login", "--device-auth"), [["codex", "login", "--device-auth"]])
+        self.assertTrue(all(os.path.isfile(p) for p in self.agents()))
+        with open(os.path.join(self.root, "var/lib/arh-rebuild/journal.json"), encoding="utf-8") as f:
+            made = json.load(f)["made"]                       # 作る前に控えた（claim）
+        for rel in ("root/.codex", "usr/local/bin/codex", "usr/local/bin/bwrap", "root/team"):
+            self.assertIn(os.path.join(self.root, rel), made)
+        with open(os.path.join(self.root, "opt/arh-tool-local/leak-local.toml"), encoding="utf-8") as f:
+            self.assertIn("/.codex", f.read())
+        before, n = self.snapshot(), len(self.calls("apt-get"))
+        code, out = self.codex()
+        self.assertEqual(code, 3, out)
+        self.assertEqual((len(self.calls("apt-get")), len(self.calls("curl", "-o"))), (n, 1))
+        self.assertFalse({k for k, v in self.snapshot().items() if before.get(k) != v and not k.endswith("/log")})
+        code, out = self.go("check", "--json")                  # --engine なしは、始めた時の指定
+        self.assertEqual(code, 3, out)
+        steps = json.loads(out)["steps"]
+        self.assertEqual([s["state"] for s in steps[:9]], ["済み"] * 9, out)
+        self.assertIn("無い", steps[9]["note"])
+        self.assertIn("#354", steps[10]["note"])
+
+    def test_both_starts_claude_only(self):
+        code, out = self.codex("both")                       # P だけ起こして止まる
+        self.assertEqual(code, 3, out)
+        self.assertIn("role_start.py", out)
+        self.others()
+        code, out = self.codex("both")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([r[r.index("-s") + 1] for r in self.calls("tmux")], ["crest-main-P"])
+        self.assertFalse([r for r in self.calls("tmux") if "codex" in " ".join(r)])
+        self.assertIn("無い\tCodex の起動と復帰（#356）", out)
+        self.assertIn("段 9 起動：済み（無い：", out)
+        self.assertTrue(all(os.path.isfile(p) for p in self.agents()))
+        code, out = self.go("check")
+        self.assertEqual(code, 0, out)
+        self.assertIn("段 9 起動：済み（無い：", out)          # check にも、Codex を起こしていない注
+        n = [len(self.calls(x)) for x in ("apt-get", "tmux")] + [len(self.calls("curl", "-o"))]
+        code, out = self.codex("both")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([len(self.calls(x)) for x in ("apt-get", "tmux")] + [len(self.calls("curl", "-o"))], n)
+
+    def test_claude_only_has_no_codex(self):
+        code, out = self.full()
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.calls("codex"), [])
+        self.assertNotIn("Codex の門", out)
+        self.assertFalse([p for p in (*self.agents(), os.path.join(self.root, "usr/local/bin/codex")) if os.path.lexists(p)])
+
+    def test_codex_login_needs_person(self):
+        code, out = self.codex(person=Person(False))
+        self.assertEqual(code, 3, out)
+        self.assertEqual(self.calls("codex", "--device-auth"), [])
+
+    def test_codex_bad_package_or_replaced_binary(self):
+        with open(os.path.join(self.root, "state", "codex.tgz"), "ab") as f:
+            f.write(b"x")
+        code, out = self.codex()
+        self.assertEqual(code, 1, out)
+        self.assertIn("SHA-256 が固定と違う", out)
+        self.assertFalse(os.path.exists(os.path.join(self.root, "usr/local/bin/codex")))
+        self.pins()
+        code, out = self.codex()
+        self.assertEqual(code, 3, out)
+        with open(os.path.join(self.root, "usr/local/bin/codex"), "a", encoding="utf-8") as f:
+            f.write("# updated\n")
+        code, out = self.go("check")
+        self.assertEqual(code, 1, out)
+        self.assertIn("固定の包みから入れた物と違う", out)
+
+    def test_changed_agents_not_rewritten(self):
+        code, out = self.codex()
+        self.assertEqual(code, 3, out)
+        with open(self.agents()[0], "w", encoding="utf-8") as f:
+            f.write("hand\n")
+        code, out = self.codex()
+        self.assertEqual(code, 1, out)
+        self.assertIn("段 7", out)
+        with open(self.agents()[0], encoding="utf-8") as f:
+            self.assertEqual(f.read(), "hand\n")
+
+    def check_steps(self):
+        code, out = self.go("check", "--json")
+        self.assertEqual(code, 1, out)
+        return json.loads(out.splitlines()[-1])["steps"]
+
+    def test_check_does_not_run_replaced_codex(self):
+        code, out = self.codex()
+        self.assertEqual(code, 3, out)
+        for name in ("codex", "bwrap"):                # どちらが違っても codex は流さない
+            with self.subTest(name):
+                path = os.path.join(self.root, "usr/local/bin", name)
+                with open(path, encoding="utf-8") as f:
+                    good = f.read()
+                self.write(f"usr/local/bin/{name}", good + "# updated\n", 0o755)
+                n = len(self.calls("codex"))
+                steps = self.check_steps()
+                self.assertEqual(len(self.calls("codex")), n)
+                self.assertIn("流していない：codex", steps[3]["note"])
+                self.write(f"usr/local/bin/{name}", good, 0o755)
+
+    def test_check_does_not_run_replaced_claude(self):
+        code, out = self.full()
+        self.assertEqual(code, 0, out)
+        with open(os.path.join(self.root, "usr/local/bin/claude"), "a", encoding="utf-8") as f:
+            f.write("# updated\n")
+        n = len(self.calls("claude"))
+        steps = self.check_steps()
+        self.assertEqual(len(self.calls("claude")), n)
+        self.assertIn("流していない：claude", steps[3]["note"])
+        self.assertIn("claude を流していない", steps[9]["note"])
+
+    def test_codex_only_different_row_is_not_exit_3(self):
+        code, out = self.codex()
+        self.assertEqual(code, 3, out)
+        self.write("root/team/session-p/repo/.git/hooks/pre-push", f"#!{sys.executable} -I\nraise SystemExit(1)\n", 0o755)
+        code, out = self.codex()
+        self.assertEqual(code, 1, out)
+        self.assertIn("違う\tP の push の前の門", out)
+        self.assertIn("段 9 起動：違う", out)
+
+    def test_codex_half_write_leaves_nothing_and_resumes(self):
+        real, body = os.fdopen, self.fake.encode()     # 偽の包みの中の codex の中身
+
+        def fdopen(fd, mode="r", *args, **kw):
+            f = real(fd, mode, *args, **kw)
+            if mode == "wb":
+                write = f.write
+
+                def half(data):
+                    if data != body:
+                        return write(data)
+                    write(data[:len(data) // 2])
+                    raise OSError("落ちた形")
+
+                f.write = half
+            return f
+
+        with mock.patch.object(rebuild.os, "fdopen", fdopen):
+            code, out = self.codex()
+        self.assertEqual(code, 1, out)
+        paths = [os.path.join(self.root, "usr/local/bin", n) for n in ("codex", "bwrap")]
+        self.assertFalse([p for p in paths if os.path.lexists(p)])
+        code, out = self.codex()
+        self.assertEqual(code, 3, out)
+        self.assertEqual([rebuild.sha(p) for p in paths], [hashlib.sha256(body).hexdigest()] * 2)
+        self.assertTrue(all(os.access(p, os.X_OK) for p in paths))
+
+    def test_codex_appearing_during_fetch_is_kept(self):
+        real = rebuild.fetch
+
+        def fetch(c, name):
+            tmp = real(c, name)
+            self.write("usr/local/bin/codex", "intruder", 0o755)
+            return tmp
+
+        with mock.patch.object(rebuild, "fetch", fetch):
+            code, out = self.codex()
+        self.assertEqual(code, 1, out)
+        self.assertIn("上書きしない", out)
+        with open(os.path.join(self.root, "usr/local/bin/codex"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "intruder")
+        self.assertEqual(self.calls("codex"), [])
+
+    def test_step7_text_says_no_codex_settings(self):
+        code, out = self.go("plan")
+        self.assertEqual(code, 0, out)
+        self.assertIn("Codex が読む設定は置かない", out)
+        self.assertNotIn("AGENTS.md と設定", out)
+
+    def test_engine_change_stops_at_step0(self):
+        code, out = self.up("--until", "p")
+        self.assertEqual(code, 0, out)
+        code, out = self.codex("both")
+        self.assertEqual(code, 1, out)
+        self.assertIn("指定が違う", out)
+
+    def test_real_engine_profile_makes_role_agents(self):
+        import engine_profile
+        import roles
+        dest = os.path.join(self.root, "engine")
+        # 全部の試験では old_team が roles.PROFILE を前の形に替える：ここは本物の profile で作る
+        real = os.path.join(os.path.dirname(os.path.dirname(OPS)), "profiles", "basilisk-cupy", "project.toml")
+        with mock.patch.object(roles, "PROFILE", real):
+            engine_profile.build(engine_profile.Path(dest))
+        for r in "PTNVK":
+            self.assertTrue(os.path.isfile(os.path.join(dest, "codex", r, "AGENTS.md")), r)
+
+    def real_views_then_writer_check(self, engine):
+        """本物の engine_profile.py の出力が在る体制で、担当の確かめ（role_start.guard・writer_guard）が効く。"""
+        import engine_profile
+        import roles
+        import writer_guard
+        real = os.path.join(os.path.dirname(os.path.dirname(OPS)), "profiles", "basilisk-cupy", "project.toml")
+        run, must = rebuild.Ctx.run, rebuild.Ctx.must
+
+        def build(c, dest):
+            with mock.patch.object(roles, "PROFILE", real):
+                engine_profile.build(engine_profile.Path(c.inside(dest)))
+
+        def real_run(c, *cmd, **kw):
+            if any(x.endswith("engine_profile.py") for x in cmd):
+                build(c, cmd[-1])
+                return 0, ""
+            return run(c, *cmd, **kw)
+
+        def real_must(c, *cmd, **kw):
+            if any(x.endswith("engine_profile.py") for x in cmd):
+                build(c, cmd[-1])
+                return ""
+            return must(c, *cmd, **kw)
+
+        with mock.patch.object(rebuild.Ctx, "run", real_run), mock.patch.object(rebuild.Ctx, "must", real_must):
             code, out = self.go("up", "--engine", engine)
-            self.assertEqual(code, 2, out)
-            self.assertIn("まだ無い", out)
-        self.assertEqual(self.calls("apt-get"), [])
+        self.assertEqual(code, 3, out)                         # 起こす段まで進む（体制は出来ている）
+        place = os.path.join(self.root, "root", "team")
+        self.assertTrue(os.path.isdir(os.path.join(place, "session-p")))
+        start = types.SimpleNamespace(place=place, mark_work=None)
+        role = writer_guard.role
+        mark = {"env": "env-a", "gen": 1}
+        with mock.patch.object(role, "env_name", lambda work: "env-a"), mock.patch.object(role, "read_mark", lambda run: (mark, None)), \
+                mock.patch.object(role, "released", lambda m: False), mock.patch.object(role, "procs", lambda *a, **k: []), \
+                mock.patch.object(role, "writer_state", lambda work, run: ("this", "")):
+            rebuild.role_start.guard(start)                    # 担当の記録が無い体制は、記録が在る扱いにしない
+            for bound in ("claude", "codex"):
+                self.write("root/team/.arh-engine", json.dumps({"engine": bound, "env": "env-a", "generation": 1}))
+                other = "codex" if bound == "claude" else "claude"
+                writer_guard.Writer(place, bound)
+                self.assertRaises(writer_guard.Denied, writer_guard.Writer, place, other)
+                if bound == "claude":
+                    rebuild.role_start.guard(start)
+                else:
+                    self.assertRaises(rebuild.role_start.Refuse, rebuild.role_start.guard, start)
+            for wrong in ({"env": "env-b"}, {"generation": 2}):
+                with self.subTest(wrong):
+                    self.write("root/team/.arh-engine", json.dumps({"engine": "claude", "env": "env-a", "generation": 1, **wrong}))
+                    self.assertRaises(rebuild.role_start.Refuse, rebuild.role_start.guard, start)
+        # 確かめが本物の出力の在る体制で行われた事
+        self.assertEqual(os.path.isfile(os.path.join(place, ".arh-engine-view", "profile.json")), engine != "claude")
+
+    def test_writer_check_with_claude_team(self):
+        self.real_views_then_writer_check("claude")
+
+    def test_writer_check_with_codex_team(self):
+        self.real_views_then_writer_check("codex")
+
+    def test_writer_check_with_both_team(self):
+        self.real_views_then_writer_check("both")
+
+    def test_codex_pin_is_the_lab_pin(self):
+        c = rebuild.Ctx(rebuild.parse(["check", "--root", self.root]), Person())
+        p = rebuild.pin(c, "codex")
+        with open(os.path.join(OPS, "..", "..", "experiments", "codex-lab", "install"), encoding="utf-8") as f:
+            self.assertIn(f"fetch {p['url']} cli.tar.gz {p['sha256']}\n", f.read())
+        self.assertIn("公式の SHA-256 の値は確かめていない", p["source"])
 
     def test_outside_root_refused(self):
         code, out = self.up("--place", "/nonexistent-rebuild-test")

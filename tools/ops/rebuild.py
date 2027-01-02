@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""空のサーバから体制を作り直す（#375 の版 1：Claude、段 0〜10）。入口は rebuild.sh。
+"""空のサーバから体制を作り直す（#375：Claude は段 0〜10、Codex は起動の前まで）。入口は rebuild.sh。
 
-    rebuild.sh up --engine claude [--until p] [--answers <ファイル>] [--with gpu,lean] [--json]
+    rebuild.sh up --engine claude|codex|both [--until p] [--answers <ファイル>] [--with gpu,lean] [--json]
     rebuild.sh plan | check [--json]
 
 終了の値：0 済み／1 違う・失敗／2 まだ無い・使い方の誤り／3 未（人の手が要る・残りが在る）。
@@ -36,6 +36,8 @@ sys.path.insert(0, HERE)
 import role_start  # noqa: E402
 
 DONE, TODO, DIFF = "済み", "未", "違う"
+MISSING = "無い"         # この版に道具が無い（在るように書かない）
+NO_LAUNCH = "Codex の起動と復帰の道具（#356）が無い。Codex の役は起こしていない"
 ORDER = "pkvtn"          # 起こす順（#375 の段 9）。役の一覧そのものは project.toml
 MARK = ".rebuild-test-root"   # --root の直下に要る印（試験が作る）
 LOST = "戻らない物：push していない変更、会話の履歴、走りの生の状態（研究の 8141322690：計算し直し）、役の私的な控え、認証。"
@@ -86,6 +88,9 @@ class Ctx:
                 self.journal = json.load(f)
         except FileNotFoundError:
             self.journal = {}
+        # 指定が無い時（plan・check）は、始めた時の指定
+        self.engine = a.engine or self.journal.get("started", {}).get("engine") or "claude"
+        self.engines = ("claude", "codex") if self.engine == "both" else (self.engine,)
 
     # ---- 道と書き込み ----
     def inside(self, path: str) -> str:
@@ -285,11 +290,12 @@ def watched(c: Ctx) -> list[tuple[str, str]]:
         found = c.which(name)
         if found:
             out.append((name, found))
+    out.append(("bwrap", j(c.bin, "bwrap")))      # Codex の包みと一緒に置く物。OS の /usr/bin の bwrap は見ない
     return out
 
 
 def here(c: Ctx) -> dict:
-    return {"place": c.place, "common": c.common, "engine": "claude"}
+    return {"place": c.place, "common": c.common, "engine": c.engine}
 
 
 def check0(c: Ctx):
@@ -314,7 +320,7 @@ def do0(c: Ctx):
         raise Stop("GPU のドライバが見えない（--with gpu）")
     if c.which("curl") and c.run("curl", "-fsSI", c.repo("harness")[0], timeout=30)[0]:
         raise Stop("GitHub に届かない")
-    for name in ("claude_code", "elan"):
+    for name in (*(PIN_NAMES[e] for e in c.engines), "elan"):
         p = pin(c, name)
         print(f"== 固定：{name} {p['version']}（写した日 {p['copied']}）" if p else f"== 固定：{name} は無いか読めない", file=sys.stderr)
     lean = "lean" in c.a.extras
@@ -350,7 +356,12 @@ def do1(c: Ctx):
 
 
 # ---- 段 2 AI の道具 ----
-def check2(c: Ctx):
+PIN_NAMES = {"claude": "claude_code", "codex": "codex"}
+# 配布の包みの中の道（experiments/codex-lab/install と同じ 2 つ。同じ場所に並べて置く）
+CODEX_FILES = {n: f"package/vendor/x86_64-unknown-linux-musl/{d}/{n}" for n, d in (("codex", "bin"), ("bwrap", "codex-resources"))}
+
+
+def check2_claude(c: Ctx):
     p, dst = pin(c, "claude_code"), os.path.join(c.bin, "claude")
     if not p:
         return TODO, "Claude Code の固定が rebuild-pins.toml に無いか読めない"
@@ -359,7 +370,33 @@ def check2(c: Ctx):
     return (DONE, "") if sha(dst) == p["sha256"] else (DIFF, "claude が固定の SHA-256 と違う（自動の更新でも替わり得る）")
 
 
-def do2(c: Ctx):
+def check2_codex(c: Ctx):
+    p, got = pin(c, "codex"), c.journal.get("codex")
+    if not p:
+        return TODO, "Codex の固定が rebuild-pins.toml に無いか読めない"
+    found = [n for n in CODEX_FILES if there(os.path.join(c.bin, n))]      # 見られない時は例外
+    if not got:
+        return (DIFF, "codex か bwrap が在るが、この台本の記録が無い") if found else (TODO, "")
+    if got["package"] != p["sha256"]:
+        return DIFF, "Codex の固定が、入れた時の物と違う"
+    if any(sha(os.path.join(c.bin, n)) != got[n] for n in found):
+        return DIFF, "codex か bwrap が、固定の包みから入れた物と違う"
+    return (DONE, "") if len(found) == len(CODEX_FILES) else (TODO, "")
+
+
+CHECK2 = {"claude": check2_claude, "codex": check2_codex}
+
+
+def check2(c: Ctx):
+    got = [CHECK2[e](c) for e in c.engines]
+    for state in (DIFF, TODO):
+        notes = [n for s, n in got if s == state]
+        if notes:
+            return state, "・".join(n for n in notes if n)
+    return DONE, ""
+
+
+def install_claude(c: Ctx):
     c.claim(os.path.join(c.home, ".claude"))                      # claude を 1 度でも流すと出来る
     c.claim(os.path.join(c.bin, "claude"))
     c.mkdir(c.bin)
@@ -376,13 +413,68 @@ def do2(c: Ctx):
         raise Stop("claude が、取る間に出来た（上書きしない。人が見る）") from None
 
 
+def place(c: Ctx, dst: str, body: bytes) -> None:
+    """一時の名に書いて照らしてから置く（途中で落ちても dst に半分の物は残らない）。在る物は上書きしない。"""
+    c.inside(dst)
+    name, want = os.path.basename(dst), hashlib.sha256(body).hexdigest()
+    if not os.path.lexists(dst):
+        fd, new = tempfile.mkstemp(prefix=f"{name}.new-", dir=c.mkdir(os.path.dirname(dst)))
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+            f.flush()
+            os.fsync(f.fileno())
+        if sha(new) != want:
+            raise Stop(f"書いた {name} が、包みの中身と違う（置いていない）")
+        os.chmod(new, 0o755)
+        print(f"== 残した一時の物：bin の {os.path.basename(new)}", file=sys.stderr)
+        try:
+            os.link(new, dst)
+            return
+        except FileExistsError:
+            pass                                          # 下で中身を照らす
+    if os.path.islink(dst) or sha(dst) != want:
+        raise Stop(f"{name} が在り、中身が違う（上書きしない）")
+
+
+def install_codex(c: Ctx):
+    c.claim(os.path.join(c.home, ".codex"))                       # codex を流すと出来る
+    for name in CODEX_FILES:
+        c.claim(os.path.join(c.bin, name))
+    tmp = fetch(c, "codex")
+    data = {}
+    with tarfile.open(tmp, "r:gz") as tar:            # 名指しの 2 つだけを読む（展開しない）
+        for name, member in CODEX_FILES.items():
+            try:
+                found = tar.getmember(member)
+            except KeyError:
+                found = None
+            if not found or not found.isfile():
+                raise Stop(f"Codex の包みに {name} が無い。{NEW_PIN}")
+            data[name] = tar.extractfile(found).read()
+    c.note(codex={"package": pin(c, "codex")["sha256"], **{n: hashlib.sha256(d).hexdigest() for n, d in data.items()}})
+    for name, body in data.items():
+        place(c, os.path.join(c.bin, name), body)
+    print(f"== 残した一時の物（状態の置き場）：{os.path.basename(tmp)}", file=sys.stderr)
+
+
+def do2(c: Ctx):
+    for e in c.engines:
+        if CHECK2[e](c)[0] != DONE:
+            {"claude": install_claude, "codex": install_codex}[e](c)
+
+
 # ---- 段 3 ログイン ----
-LOGINS = (("gh", ("auth", "status"), ("auth", "login")), ("claude", ("auth", "status"), ("auth", "login")))
+LOGINS = {"gh": (("auth", "status"), ("auth", "login")), "claude": (("auth", "status"), ("auth", "login")),
+          "codex": (("login", "status"), ("login", "--device-auth"))}
+
+
+def logins(c: Ctx) -> list[tuple]:
+    return [(n, *LOGINS[n]) for n in ("gh", *c.engines)]
 
 
 def program(c: Ctx, name: str) -> str:
-    """claude は、段 2 で照らした場所の物だけを流す。"""
-    return os.path.join(c.bin, "claude") if name == "claude" else name
+    """claude と codex は、段 2 で照らした場所の物だけを流す。"""
+    return os.path.join(c.bin, name) if name in ("claude", "codex") else name
 
 
 def logged(c: Ctx, name: str, status: tuple) -> bool:
@@ -391,8 +483,16 @@ def logged(c: Ctx, name: str, status: tuple) -> bool:
     return bool(have) and c.run(p, *status, timeout=60)[0] == 0
 
 
+def distrusted(c: Ctx, name: str) -> bool:
+    """段 2 が「違う」とした道具。照らすだけの回でも流さない。"""
+    return name in PIN_NAMES and CHECK2[name](c)[0] == DIFF
+
+
 def check3(c: Ctx):
-    lack = [n for n, s, _ in LOGINS if not logged(c, n, s)]
+    skip = [n for n, _, _ in logins(c) if distrusted(c, n)]
+    lack = [n for n, s, _ in logins(c) if n not in skip and not logged(c, n, s)]
+    if skip:
+        return TODO, "・".join((["ログインが未：" + "・".join(lack)] if lack else []) + ["段 2 が違うので流していない：" + "・".join(skip)])
     if lack:
         return TODO, "ログインが未：" + "・".join(lack)
     return (DONE, "") if c.journal.get("old_server_stopped") else (TODO, "前のサーバが止まったかの確認が未")
@@ -401,7 +501,7 @@ def check3(c: Ctx):
 def do3(c: Ctx):
     if not c.human.present():
         raise Stop("ログインと確認は人が要る。端末で、同じ命令を流す", 3)
-    for name, status, login in LOGINS:
+    for name, status, login in logins(c):
         if not logged(c, name, status):
             if subprocess.run([c.tool(program(c, name)), *login], env=c.env()).returncode or not logged(c, name, status):
                 raise Stop(f"{name} のログインが済んでいない", 3)
@@ -571,7 +671,8 @@ def do5(c: Ctx):
                     f"- コア {os.cpu_count()}、メモリ {meminfo(c, 'MemTotal') >> 20} GB\n")
             c.put(host, base + more.encode())
         if not os.path.lexists(leak_path(c)):
-            words = [c.place, c.common, c.tool_dir, os.path.join(c.home, ".claude"), v["real_name"], v["private_email"],
+            words = [c.place, c.common, c.tool_dir, *(os.path.join(c.home, "." + e) for e in c.engines),
+                     v["real_name"], v["private_email"],
                      *names, *map(str, v.get("forbidden", []))]
             body = ", ".join(json.dumps(w, ensure_ascii=False) for w in dict.fromkeys(words) if w.strip())
             c.put(leak_path(c), f"forbidden = [{body}]\n".encode())
@@ -660,16 +761,50 @@ def team(c: Ctx, *args: str) -> tuple[str, ...]:
     return (c.python(), "-I", "-B", os.path.join(c.tool_dir, "tools", "ops", "team.py"), *args)   # -I は PYTHONDONTWRITEBYTECODE を読まない
 
 
+def engine_dir(c: Ctx) -> str:
+    """同じ正本（project.toml・engines.toml・CLAUDE.md・rules.md・役の札）から engine_profile.py が作る写し。版と深さは profile.json。
+    名は担当の記録（.arh-engine、writer_guard.py が読むファイル）と重ねない。"""
+    return os.path.join(c.place, ".arh-engine-view")
+
+
+def engine_build(c: Ctx) -> tuple[str, ...]:
+    return (c.python(), "-I", "-B", os.path.join(c.tool_dir, "tools", "ops", "engine_profile.py"), engine_dir(c))
+
+
+def agents(c: Ctx) -> list[tuple[str, str]]:
+    """役ごとの (写しの元, 役の場所の AGENTS.md)。"""
+    return [(os.path.join(engine_dir(c), "codex", r.upper(), "AGENTS.md"), os.path.join(c.place, f"session-{r}", "AGENTS.md"))
+            for r in sorted(c.project()["roles"])]
+
+
+def check_agents(c: Ctx) -> tuple[str, str]:
+    pairs = [(read(src), read(dst)) for src, dst in agents(c)]
+    if any(a is not None and b is not None and a != b for a, b in pairs):
+        return DIFF, "AGENTS.md が、正本から作った物と違う（上書きしない）"
+    return (TODO, "役の AGENTS.md が未") if any(a is None or b is None for a, b in pairs) else (DONE, "")
+
+
 def check7(c: Ctx):
     if not os.path.lexists(c.place):
         return TODO, ""
-    return (DONE, "") if c.run(*team(c, "check", c.place))[0] == 0 else (DIFF, "team.py check が通らない")
+    if c.run(*team(c, "check", c.place))[0]:
+        return DIFF, "team.py check が通らない"
+    return check_agents(c) if "codex" in c.engines else (DONE, "")
 
 
 def do7(c: Ctx):
     c.mkdir(os.path.dirname(c.place))
-    c.claim(c.place)
-    c.must(*team(c, "build", c.inside(c.place), "--host-file", os.path.join(c.statedir, "HOST.md"), "--clones", "--opt", c.opt))
+    c.claim(c.place)                                 # 控える前から在る体制には、何も書かない
+    if not there(c.place):                           # 在るのは、この台本の体制に AGENTS.md が欠けた時
+        c.must(*team(c, "build", c.inside(c.place), "--host-file", os.path.join(c.statedir, "HOST.md"), "--clones", "--opt", c.opt))
+    if "codex" in c.engines:
+        c.inside(engine_dir(c))
+        c.must(*engine_build(c))                     # 在って正本と違えば、engine_profile.py が断る
+        for src, dst in agents(c):
+            data = read(src)
+            if data is None:
+                raise Stop("engine_profile.py の出力に、役の AGENTS.md が無い")
+            c.put(dst, data, 0o644)
 
 
 # ---- 段 8 台帳 ----
@@ -738,8 +873,12 @@ def seen(c: Ctx, session: str) -> set[str]:
 
 
 def check9(c: Ctx):
+    if "claude" not in c.engines:
+        return TODO, f"{MISSING}：{NO_LAUNCH}"
     if not os.path.isfile(program(c, "claude")) or not os.path.isdir(c.place):
         return TODO, ""
+    if distrusted(c, "claude"):
+        return TODO, "段 2 が違うので claude を流していない"
     now, sessions = listed(c), c.journal.get("sessions", {})
     for r in c.roles():
         if now.count(r) > 1:
@@ -749,13 +888,21 @@ def check9(c: Ctx):
         if r in now and r in sessions and seen(c, sessions[r]) != {c.project()["roles"][r]["model"]}:
             return DIFF, f"{r.upper()} の版が違うか読めない（人が見て止める）"
     lack = [r.upper() for r in c.roles() if r not in now]
-    return (TODO, "起きていない役：" + " ".join(lack)) if lack else (DONE, "")
+    if lack:
+        return TODO, "起きていない役：" + " ".join(lack)
+    return DONE, f"{MISSING}：{NO_LAUNCH}" if "codex" in c.engines else ""   # both の check にも残す
 
 
 def again(c: Ctx, until: str | None = None) -> str:
     extra = f" --with {','.join(sorted(c.a.extras))}" if c.a.extras else ""
     extra += "".join(f" --{k.replace('_', '-')} <同じ場所>" for k in ("place", "common", "role_state") if getattr(c.a, k))
-    return "tools/ops/rebuild.sh up --engine claude" + (f" --until {until}" if until else "") + extra
+    return f"tools/ops/rebuild.sh up --engine {c.engine}" + (f" --until {until}" if until else "") + extra
+
+
+def show(c: Ctx, rows: list[tuple[str, str]]) -> None:
+    if not c.a.json:
+        print("\n".join(f"{s}\t{n}" for n, s in rows))
+    c.rows = [{"name": n, "state": s} for n, s in rows]
 
 
 # role_start.py が記録の置き場に書く物の名の形（used/・lock・<役>.json・<役>.hold と、その途中の名）
@@ -766,9 +913,13 @@ def p_may_start(c: Ctx) -> None:
     """止めた印（<記録の置き場>/P.hold）が在れば止まる。無くても、毎回人に聞く（置き場は正本に決まりが無い）。"""
     state = c.inside(c.a.role_state or os.path.join(c.statedir, "roles"))
     try:
-        held, names = there(os.path.join(state, "P.hold")), os.listdir(state)
+        held = there(os.path.join(state, "P.hold"))
+    except OSError as e:                             # 見られない印は、無いと数えない
+        raise Stop(f"P の止めた印を見られない（{type(e).__name__}）。起こさない", 3) from None
+    try:
+        names = os.listdir(state)                    # 一覧が読めなくても、上で見た印は効く
     except OSError:
-        held, names = False, []
+        names = []
     if held:
         raise Stop("P は、わざと止めた役（止めた印が在る）。起こさない", 3)
     if not c.a.role_state:
@@ -803,6 +954,12 @@ def start_p(c: Ctx) -> None:
 
 
 def do9(c: Ctx):
+    if "claude" not in c.engines:                    # Codex だけ：起こさない。段 10 の表をここで出して止まる
+        rows = table(c, False)
+        show(c, rows)
+        if any(s == DIFF for _, s in rows):          # Claude の時の「違う」と同じ終了の値（1）
+            raise Stop("確かめに通らない行が在る（表）")
+        raise Stop(f"{MISSING}：{NO_LAUNCH}", 3)
     if "p" not in listed(c):
         if not c.human.present():
             raise Stop(f"P の起動は人が流す。端末に貼る 1 行：{again(c, c.a.until)}", 3)
@@ -830,9 +987,19 @@ def table(c: Ctx, readonly: bool) -> list[tuple[str, str]]:
         else:
             state = TODO if not gates else DONE if all(c.run(h, "origin", "x", cwd=d)[0] == 0 for d, h in gates) else DIFF
         rows.append((f"{r.upper()} の push の前の門" + ("（在るかだけ）" if readonly else ""), state))
-    rows.append(("会話と副のモデルの版", DONE if built and c.run(*team(c, "models", c.place, "--opt", c.opt, "--home", c.home))[0] == 0 else TODO))
-    claude, p = os.path.join(c.bin, "claude"), pin(c, "claude_code")
-    rows.append(("claude の SHA-256 が固定と同じ", TODO if not os.path.isfile(claude) else DONE if p and sha(claude) == p["sha256"] else DIFF))
+    if "claude" in c.engines:
+        rows.append(("会話と副のモデルの版", DONE if built and c.run(*team(c, "models", c.place, "--opt", c.opt, "--home", c.home))[0] == 0 else TODO))
+        claude, p = os.path.join(c.bin, "claude"), pin(c, "claude_code")
+        rows.append(("claude の SHA-256 が固定と同じ", TODO if not os.path.isfile(claude) else DONE if p and sha(claude) == p["sha256"] else DIFF))
+    if "codex" in c.engines:
+        state = check_agents(c)[0] if built else TODO
+        if state == DONE and not readonly:           # 在る写しが今の正本と同じか（在れば書かない）
+            state = DONE if c.run(*engine_build(c))[0] == 0 else DIFF
+        rows.append(("役の AGENTS.md が正本と同じ" + ("（写しの間だけ）" if readonly else ""), state))
+        rows.append(("codex と bwrap が固定の包みから入れた物と同じ", check2_codex(c)[0]))
+        rows.append(("Codex の門の対応（#354）", MISSING))
+        rows.append(("Codex の起動と復帰（#356）", MISSING))
+        rows.append(("Codex の会話のモデルの版の照らし", MISSING))
     rows.append(("台帳の計器 1 本", check8(c)[0]))
     if not readonly:                                              # show は状態を書く
         rows.append(("台帳の show", DONE if c.run(ledger(c), "show", timeout=60)[0] == 0 else DIFF))
@@ -843,32 +1010,35 @@ def table(c: Ctx, readonly: bool) -> list[tuple[str, str]]:
 def check10(c: Ctx):
     if not c.journal.get("started"):
         return TODO, ""
-    bad = [f"{n}：{s}" for n, s in table(c, True) if s not in (DONE, "人が見る")]
-    state = DIFF if any(b.endswith(DIFF) for b in bad) else TODO if bad else DONE
-    return state, "・".join(bad)
+    rows = table(c, True)
+    bad = [f"{n}：{s}" for n, s in rows if s not in (DONE, "人が見る", MISSING)]
+    gone = [f"{n}：{s}" for n, s in rows if s == MISSING]
+    state = DIFF if any(b.endswith(DIFF) for b in bad) else TODO if bad or "claude" not in c.engines else DONE
+    return state, "・".join(bad + gone)
 
 
 def do10(c: Ctx):
-    print("== 注：Claude Code の自動の更新で、版が後から替わり得る（rebuild.sh check で固定と照らす）", file=sys.stderr)
+    if "claude" in c.engines:
+        print("== 注：Claude Code の自動の更新で、版が後から替わり得る（rebuild.sh check で固定と照らす）", file=sys.stderr)
     rows = table(c, False)
-    if not c.a.json:
-        print("\n".join(f"{s}\t{n}" for n, s in rows))
-    c.rows = [{"name": n, "state": s} for n, s in rows]
-    if any(s not in (DONE, "人が見る") for _, s in rows):
+    show(c, rows)
+    if any(s not in (DONE, "人が見る", MISSING) for _, s in rows):
         raise Stop("確かめに通らない行が在る（表）")
 
 
 STEPS = (
     ("照らし", check0, do0, "OS・空き・GPU・網と、空のサーバかを照らす", "空の別のサーバで流す"),
     ("包み", check1, do1, "apt で git・gh・python・venv・tmux・curl ほかを入れる", "root と網を確かめて、同じ命令"),
-    ("AI の道具", check2, do2, "Claude Code を固定の版と SHA-256 で入れる", "出た訳のとおり（固定の替えは PR）か、log を見て同じ命令"),
-    ("ログイン", check3, do3, "gh と Claude の公式のログイン（人）、前のサーバの確認（人）", "端末で人が同じ命令"),
+    ("AI の道具", check2, do2, "--engine の道具（Claude Code・Codex CLI）を固定の版と SHA-256 で入れる",
+     "出た訳のとおり（固定の替えは PR）か、log を見て同じ命令"),
+    ("ログイン", check3, do3, "gh と --engine の道具の公式のログイン（人）、前のサーバの確認（人）", "端末で人が同じ命令"),
     ("共有の道具", check4, do4, "承認済みの最新のリリースを /opt に置き、pin・hook・git のひな型を書く", "log と、言われた物を人が見て、同じ命令"),
     ("非公開の設定", check5, do5, "HOST.md・leak-local.toml・ledger.conf を作る（人が数問）", "端末で人が答えて、同じ命令"),
     ("研究", check6, do6, "研究のクローンとハッシュつきの venv", "log を見て、同じ命令"),
-    ("体制", check7, do7, "team.py build --clones と check", "team.py check を見て、人が直す"),
+    ("体制", check7, do7, "team.py build --clones と check。Codex は同じ正本から役の AGENTS.md（Codex が読む設定は置かない）", "team.py check を見て、人が直す"),
     ("台帳", check8, do8, "計器を 1 本起こして show（前の走りは続けない）", "台帳の置き場の meter.out を見て、同じ命令"),
-    ("起動", check9, do9, "P 統括だけを tmux で起こし、版を照らす（人が流す）。ほかの役は role_start.py の道（この版は起こさない）", "出た訳を人が見てから、同じ命令"),
+    ("起動", check9, do9, "P 統括だけを tmux で起こし、版を照らす（人が流す）。ほかの役は role_start.py の道（この版は起こさない）。Codex の起動は無い（#356）",
+     "出た訳を人が見てから、同じ命令"),
     ("確かめ", check10, do10, "確かめを機械で流し、表にする", "表の違う行を直して、同じ命令"),
 )
 
@@ -906,8 +1076,6 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
     os.umask(0o022)
     result, code = [], 0
     try:
-        if a.engine in ("codex", "both"):
-            raise Stop("Codex の段は、まだ無い（版 2）", 2)
         c = Ctx(a, human or Human())
         if a.verb == "plan":
             result = [{"step": i, "name": s[0], "do": s[3]} for i, s in enumerate(STEPS)]
@@ -936,14 +1104,17 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
                             state, note = check(c)
                             if state != DONE:
                                 raise Stop(note or "済みにならない", 1)
-                    row.update(state=DONE, note="")
+                    # both の時は、Codex を起こしていない事を行に残す
+                    row.update(state=DONE, note=f"{MISSING}：{NO_LAUNCH}" if i == 9 and "codex" in c.engines else "")
                 except Exception as e:             # noqa: BLE001  道を出さず、型の名だけ
                     why = str(e) if isinstance(e, (Stop, role_start.Refuse)) else type(e).__name__
                     code = e.code if isinstance(e, Stop) else 1
                     row.update(state=TODO if code == 3 else DIFF, note=why, next=hint)
+                    if why.startswith(MISSING):
+                        row["next"] = "#356 の道具が入るまで、Codex の役は起こせない"
                     break
                 finally:
-                    if i == 10 and c.rows:
+                    if i >= 9 and c.rows:
                         row["table"] = c.rows
     except Exception as e:                       # noqa: BLE001
         why = str(e) if isinstance(e, Stop) else type(e).__name__

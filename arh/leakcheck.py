@@ -365,8 +365,9 @@ def _git(args: list[str], cwd: str) -> str:
 
 
 def _git_bytes(args: list[str], cwd: str) -> bytes:
+    env = dict(os.environ, GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE=os.devnull)  # 送る実物の中身を読む
     try:
-        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=300)
+        p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=300, env=env)
     except (OSError, subprocess.TimeoutExpired):
         raise CheckError("git を実行できない") from None
     if p.returncode != 0:

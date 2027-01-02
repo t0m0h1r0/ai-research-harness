@@ -173,7 +173,7 @@ class Supervision(unittest.TestCase):
             self.watch.tick("P",self.lab)
         self.assertEqual(self.watch.status()["P"]["pending"],"1")
         self.watch.halt("P",True,self.lab.ids["P"])
-        self.watch.close_unstarted("P","1","operator confirmed absence")
+        self.assertEqual(self.close(),"closed")
         self.assertEqual(self.watch.journal("P").state("1"),"cancelled")
         self.watch.halt("P",False,self.lab.ids["P"])
         self.launch("P")
@@ -189,3 +189,74 @@ class Supervision(unittest.TestCase):
         with patch("sys.stderr") as err, self.assertRaises(sqlite3.Error):
             self.watch.run("P",self.lab,Mock(is_set=lambda:False))
         self.assertIn("ALERT",str(err.write.call_args_list))
+
+    def close(self,verifier="V",number="501",role="P"):
+        review=Mock(verifier=verifier)
+        review.disposition.return_value=("501",role,"1",self.lab.ids["P"],verifier,"absent")
+        return self.watch.close_unstarted("P","1","absent",number=number,review=review)
+
+    def pending(self):
+        with patch.object(self.lab,"start_one",side_effect=TimeoutError),self.assertRaises(TimeoutError):
+            self.watch.tick("P",self.lab)
+
+    def test_independent_numbered_disposition(self):
+        self.pending()
+        with self.assertRaises(Hold):
+            self.close()
+        self.watch.halt("P",True,self.lab.ids["P"])
+        for change in (dict(verifier="N"),dict(verifier=None),dict(number=""),
+                       dict(number="502"),dict(role="T")):
+            with self.subTest(change=change),self.assertRaises(Hold):
+                self.close(**change)
+        self.close()
+        with self.watch.db() as db:
+            self.assertEqual(db.execute("SELECT number,role,token,verifier FROM dispositions").fetchall(),
+                             [("501","P","1","V")])
+        ticket=self.lab.tickets["1"]
+        witness=self.lab.independent()
+        witness.evidence=lambda t:Journal.freeze(t)
+        with self.assertRaises(Hold):
+            self.watch.journal("P").confirm(ticket,witness)
+        self.assertEqual(self.watch.journal("P").state("1"),"cancelled")
+
+    def test_late_conversation(self):
+        self.pending()
+        self.watch.halt("P",True,self.lab.ids["P"])
+        self.close()
+        self.watch.halt("P",False,self.lab.ids["P"])
+        self.lab.running["P"]=[dict(token="1")]
+        with patch("sys.stderr") as err,self.assertRaises(Hold):
+            self.watch.tick("P",self.lab)
+        self.assertIn("ALERT",str(err.write.call_args_list))
+        self.assertTrue(self.watch.status()["P"]["halted"])
+        self.assertEqual(len(self.lab.running["P"]),1)
+
+    def test_atomic_disposition_retry(self):
+        self.pending()
+        self.watch.halt("P",True,self.lab.ids["P"])
+        with self.watch.db() as db:
+            db.execute("""CREATE TRIGGER interrupt BEFORE UPDATE ON roles BEGIN
+                          SELECT RAISE(ABORT,'interrupt'); END""")
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.close()
+        self.assertEqual(self.watch.journal("P").state("1"),"pending")
+        with self.watch.db() as db:
+            db.execute("DROP TRIGGER interrupt")
+        self.assertEqual(self.close(),"closed")
+        self.assertEqual(self.close(),"unchanged")
+
+    def test_halt_during_ready(self):
+        def ready_check(role):
+            self.watch.halt(role,True,self.lab.ids[role])
+            return []
+        with patch.object(self.lab,"list_role") as listing:
+            listing.side_effect=lambda role: [] if listing.call_count==1 else ready_check(role)
+            with self.assertRaises(Hold):
+                self.watch.tick("P",self.lab)
+        self.assertTrue(self.watch.status()["P"]["halted"])
+        self.assertFalse(self.lab.history)
+
+    def test_last_owner_check(self):
+        with patch.object(self.lab,"check",side_effect=[1,1,1,2]),self.assertRaises(Hold):
+            self.watch.tick("P",self.lab)
+        self.assertFalse(self.lab.history)

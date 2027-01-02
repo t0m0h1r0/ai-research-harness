@@ -152,7 +152,11 @@ class MergeCheckTests(Base):
         ok = [{"body": f"【{w}】{head} **判定：OK**", "created_at": "t", "updated_at": "t", "author_association": "OWNER"} for w in "CE"]
         pr = {"state": "open", "base": {"ref": "main"}, "labels": [], "head": {"sha": head, "ref": "g/9-x"}, "body": ""}
 
+        green = {"total_count": 1, "check_runs": [{"name": "unit", "status": "completed", "conclusion": "success", "head_sha": head, "app": {"slug": "github-actions"}}]}
+
         def gh(path):
+            if "/check-runs" in path:
+                return green
             if "/files" in path:
                 return [{"filename": "new.py", "previous_filename": "tools/a.py"}]                # 改名は元の道も見る
             return pr if path.endswith("/pulls/5") else ok if "/issues/5/comments" in path else self.get(path)

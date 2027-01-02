@@ -5,6 +5,7 @@ import fcntl
 import json
 from pathlib import Path
 import sqlite3
+import re
 import sys
 
 sys.path.insert(0,str(Path(__file__).resolve().parent))
@@ -78,14 +79,27 @@ class Watch:
         return rows
 
     def halt(self,role,value,identity):
-        require(type(value) is bool and self.journal(role).identity==identity)
+        # Halt must not wait for a slow ready() holding BEGIN IMMEDIATE.
+        require(type(value) is bool and role in tuple("PTNVK"))
+        path=self.root/(role+".sqlite")
+        require(path.resolve()==path and path.is_file() and path.stat().st_nlink==1)
+        with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True)) as reader:
+            require(reader.execute("SELECT id,path FROM identity").fetchall()==[(identity,str(path))])
         with self.db() as db:
+            require(db.execute("SELECT identity FROM binding WHERE role=?",(role,)).fetchone()==(identity,))
             require(db.execute("UPDATE roles SET halted=? WHERE role=?",(value,role)).rowcount==1)
 
     def tick(self, role, host):
         # One approval for one named start. No approval means no restart.
         with self.lock(role):
             state=self.status(role)[role]
+            active=host.list_role(role)
+            require(isinstance(active,list))
+            for item in active:
+                if self.journal(role).state(item["token"])=="cancelled":
+                    self.halt(role,True,self.journal(role).identity)
+                    print("ALERT",role,"closed start reappeared",file=sys.stderr,flush=True)
+                    raise Hold("closed start reappeared")
             if state["halted"]:
                 return "halted"
             team=engine_profile.compile_team()
@@ -101,7 +115,7 @@ class Watch:
                 def finish(token):
                     db.execute("UPDATE roles SET pending=NULL,last=?,state='running' WHERE role=?",
                                (token,role))
-                active=host.list_role(role)  # both engines, includes old generations
+                # Inventory covers both engines and previous generations.
                 require(isinstance(active,list) and len(active)<=1)
                 if active:
                     item=active[0]
@@ -109,9 +123,9 @@ class Watch:
                     require(token and item==dict(token=token,role=role,env=writer.env,epoch=epoch,
                                                  engine=engine,model=row[engine],ready=True))
                     require(writer.check()==epoch)
-                    if state["pending"]:
-                        if self.journal(role).state(token)!="verified":
-                            return "verify"
+                    if self.journal(role).state(token)!="verified":
+                        require(state["pending"]==token)
+                        return "verify"
                     finish(token)
                     return "running"
             require(not state["pending"])
@@ -141,6 +155,7 @@ class Watch:
                 def ready(self,t):
                     return host.boot_id==boot and host.list_role(role)==[] and host.handoff(role)==handoff
                 def start_one(self,t):
+                    require(writer.check()==epoch)
                     with self_watch.db() as db:
                         db.execute("BEGIN IMMEDIATE")
                         require(db.execute("SELECT halted FROM roles WHERE role=?",(role,)).fetchone()==(0,))
@@ -167,19 +182,41 @@ class Watch:
                 db.execute("UPDATE roles SET pending=?,state='pending' WHERE role=?",(token,role))
             return result
 
-    def close_unstarted(self,role,token,note):
-        # Operator only, after external review. Retain the consumed number.
-        require(isinstance(note,str) and note.strip())
+    def close_unstarted(self,role,token,note,*,number,review):
+        """Caller supplies an independent V reader of the numbered disposition."""
+        require(isinstance(note,str) and note.strip() and isinstance(number,str)
+                and re.fullmatch("[1-9][0-9]*",number) and number!=token)
+        require(review.verifier=="V" and review.verifier!="N")
         with self.lock(role):
-            state=self.status(role)[role]
-            require(state["halted"] and token and state["pending"]==token)
-            with self.journal(role).db() as db:
-                db.execute("CREATE TABLE IF NOT EXISTS closures(number TEXT PRIMARY KEY,note TEXT)")
-                require(db.execute("UPDATE operations SET status='cancelled' WHERE number=? AND status='pending'",
-                                   (token,)).rowcount==1)
-                db.execute("INSERT INTO closures VALUES(?,?)",(token,note))
+            journal=self.journal(role)
+            disposition=(number,role,token,journal.identity,review.verifier,note)
+            require(review.disposition(number)==disposition)
+            # One rollback journal transaction across both files. Neither may use WAL.
             with self.db() as db:
-                db.execute("UPDATE roles SET pending=NULL,last=?,state='stopped' WHERE role=?",(token,role))
+                db.execute("ATTACH DATABASE ? AS ledger",(journal.path.as_uri()+"?mode=rw",))
+                for name in ("main","ledger"):
+                    require(db.execute("PRAGMA "+name+".journal_mode").fetchone()==("delete",))
+                db.execute("BEGIN IMMEDIATE")
+                require(db.execute("SELECT id,path FROM ledger.identity").fetchall()
+                        ==[(journal.identity,str(journal.path))])
+                require(db.execute("SELECT halted FROM roles WHERE role=?",(role,)).fetchone()==(1,))
+                db.execute("""CREATE TABLE IF NOT EXISTS dispositions(
+                    number TEXT PRIMARY KEY, role TEXT, token TEXT, journal TEXT,
+                    verifier TEXT, note TEXT, UNIQUE(role,token))""")
+                previous=db.execute("SELECT * FROM dispositions WHERE number=?",(number,)).fetchone()
+                row=db.execute("SELECT frozen,status FROM ledger.operations WHERE number=?",(token,)).fetchone()
+                require(row and json.loads(row[0])["role"]==role)
+                if previous:
+                    require(previous==disposition and row[1]=="cancelled")
+                    return "unchanged"
+                require(row[1]=="pending")
+                db.execute("INSERT INTO dispositions VALUES(?,?,?,?,?,?)",disposition)
+                require(db.execute("UPDATE ledger.operations SET status='cancelled' WHERE number=? AND status='pending'",
+                                   (token,)).rowcount==1)
+                require(db.execute("UPDATE roles SET pending=NULL,last=?,state='stopped' "
+                                   "WHERE role=? AND (pending IS NULL OR pending=?)",
+                                   (token,role,token)).rowcount==1)
+            return "closed"
 
     def run(self,role,host,stop,interval=10):
         failures=0
