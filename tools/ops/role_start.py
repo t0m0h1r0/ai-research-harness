@@ -47,6 +47,10 @@ class Refuse(Exception):
     pass
 
 
+class Unreadable(Refuse):
+    """承認の表に、読めない字が在る。"""
+
+
 def listing(claude: str, place: str) -> list[tuple[str, int]]:
     """(役, pid) の一覧。場所の中の、役の分からない会話が 1 つでも在れば止まる。場所の外でも、役の頭の名は数える。"""
     try:
@@ -93,15 +97,14 @@ def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
     注が触れた行と、囲みと判定した行は読まない。everything は番号を「使った」にする側で、行そのものと注を除いた行の両方から拾う。
     """
     try:
-        with open(decisions, encoding="utf-8") as f:
-            text = f.read()
         with open(decisions, encoding="utf-8", newline="") as f:
-            as_written = f.read()
+            as_written = f.read()                       # 1 度だけ読む：断りと行の読みが、同じ中身を見る
     except (OSError, ValueError):
         raise Refuse("decisions.md が読めない") from None
+    text = as_written.replace("\r\n", "\n").replace("\r", "\n")
     bad = None if everything else UNREADABLE.search(as_written)   # 「使った」にする側は、止めずに全部拾う
     if bad:
-        raise Refuse(f"表に読めない字が在る（decisions.md の {as_written.count(chr(10), 0, bad.start()) + 1} 行め）")
+        raise Unreadable(f"表に読めない字が在る（decisions.md の {as_written.count(chr(10), 0, bad.start()) + 1} 行め）")
     # main と同じ注の除去・囲みの読みを上限とし、元の行でも確かめる。
     raw = text
     # 注の在った行には、消さずに印を残す
@@ -271,6 +274,17 @@ def hold_role(a, role: str) -> int:
     return 0
 
 
+def retire(a, role: str) -> None:
+    """止める前の起動と戻しの番号を、全部「使った」扱いにする。できなければ戻さない。"""
+    start_word = f"役の起動：{role}"
+    for w, number in table(a.decisions, everything=True):
+        if (w == start_word or w.startswith(f"役を戻す：{role}")) and not used(a.state, number):
+            try:
+                use_number(a.state, number)
+            except OSError:
+                raise Refuse(f"番号 {number} を使った扱いにできないので、戻さない") from None
+
+
 def release_role(a, role: str) -> int:
     path = os.path.join(a.state, f"{role}.hold")
     if not os.path.lexists(path):
@@ -279,13 +293,14 @@ def release_role(a, role: str) -> int:
     if not re.fullmatch(r"[0-9a-f]{8}", word):
         raise Refuse(f"{role} の止めの合図が読めない（hold を打ち直す）")
     words = f"役を戻す：{role}（止め {word}）"
-    approved(a.decisions, a.approval, words)
+    try:
+        approved(a.decisions, a.approval, words)
+    except Unreadable:                                   # 断る時も、今拾える番号は後で使えないようにする
+        retire(a, role)
+        raise
     if used(a.state, a.approval):
         raise Refuse(f"承認の番号 {a.approval} は使った物")
-    start_word = f"役の起動：{role}"
-    for w, number in table(a.decisions, everything=True):  # 止める前の起動の番号は、ここで全部使った扱いにする
-        if (w == start_word or w.startswith(f"役を戻す：{role}")) and not used(a.state, number):
-            use_number(a.state, number)
+    retire(a, role)
     released = f"{path}.released-{a.approval}"
     os.rename(path, released)
     if held_word(released) != word:                       # 戻している間に hold が打たれた

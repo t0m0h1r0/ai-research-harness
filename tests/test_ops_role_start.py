@@ -290,6 +290,30 @@ class RoleStartTests(unittest.TestCase):
         Path(self.decisions).write_text(clean + "普通の `字` と ~~ は読める\n", encoding="utf-8")
         self.assertEqual(self.call("plan")[0], 0)
 
+    def test_release_uses_up_hidden_rows_too(self):
+        from pathlib import Path
+        self.record("K", dead_pid())
+        word = self.hold()
+        clean = Path(self.decisions).read_text(encoding="utf-8")
+        Path(self.decisions).write_text(clean + "| 2027-01-01 | 役の起動：K | 400010 |<!-- 保留 -->\n", encoding="utf-8")
+        self.assertIn(GATE, self.refused("release", approval="200003"))
+        Path(self.decisions).write_text(clean, encoding="utf-8")         # 隠れた行を消して、戻し直す
+        self.rows((f"役を戻す：K（止め {word}）", "200003"))
+        self.assertEqual(self.call("release", approval="200003")[0], 0)
+        self.rows(("役の起動：K", "400010"))                              # 後で同じ行が素で戻っても通らない
+        self.assertIn("使った物", self.refused(approval="400010"))
+
+    def test_release_stays_held_when_numbers_cannot_be_retired(self):
+        self.record("K", dead_pid())
+        word = self.hold()
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("<\n")
+        with open(os.path.join(self.state, "used"), "w") as f:            # 置き場がファイルなので、番号を書けない
+            f.write("")
+        code, out = self.call("release", approval="200004")
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(os.path.lexists(os.path.join(self.state, "K.hold")))
+
     def test_release_is_refused_while_the_table_is_unreadable(self):
         self.record("K", dead_pid())
         word = self.hold()
