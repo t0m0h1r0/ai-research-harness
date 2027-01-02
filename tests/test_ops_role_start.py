@@ -95,7 +95,7 @@ class RoleStartTests(unittest.TestCase):
         self.listing([])
         self.decisions = os.path.join(self.d, "decisions.md")
         with open(self.decisions, "w", encoding="utf-8") as f:
-            f.write("# 決め\n\n地の文。\n\n| 日付 | 決め | 元 |\n|---|---|---|\n")
+            f.write("# 決め\n\n地の文。\n\n| 日付 | 決め | 元 |\n| --- | --- | --- |\n")
         self.rows(("役の起動：K", "100001"), ("役の起動：K", "100002"), ("役の起動：V", "100003"), ("ほかの承認", "100004"))
 
     def rows(self, *rows):
@@ -327,7 +327,7 @@ class RoleStartTests(unittest.TestCase):
         rows = "\n| 日付" + rows
         self.assertEqual(self.call("plan")[0], 0)
         cases = [clean + "地の文\n", clean + "\n後ろの地の文\n", clean + "| a | b |\n", clean + "| a | b | c | \n", clean + rows,
-                 rows, clean.replace("|---|---|---|", "|---|---|"), head.rstrip("\n") + rows]
+                 rows, clean.replace("| --- | --- | --- |", "| --- | --- |"), head.rstrip("\n") + rows]
         cases += [head + mark + "\n" + rows for mark in ("---", "$$", "[a]: b", "- 箇条", "1. 箇条", "=== ", "## 二つめ$")]
         for i, body in enumerate(cases):
             with self.subTest(i):
