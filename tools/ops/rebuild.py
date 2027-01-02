@@ -3,7 +3,8 @@
 
     rebuild.sh up --engine claude|codex|both [--until p] [--answers <ファイル>] [--with gpu,lean] [--json]
     rebuild.sh plan | check [--json]
-    rebuild.sh up --engine claude --until p --trial   # 本物のログインの試し：読むだけ。trial_guard が全部通る時だけ P を起こす
+    rebuild.sh up --engine claude --until p --trial   # 本物のログインの試し。trial_guard の見る条件が全部通る時だけ P を起こす
+                                                     # 「書けない」を見るのは、TRIAL_POSTS の 3 つの口と 3 つのリポジトリだけ
 
 終了の値：0 済み／1 違う・失敗／2 まだ無い・使い方の誤り／3 未（人の手が要る・残りが在る）。
 在る物は消さず、上書きしない。認証の中身は読まない。画面には道・氏名・宛先を出さない（命令の出力は状態の置き場の log）。
@@ -500,7 +501,7 @@ def check3(c: Ctx):
     if lack:
         return TODO, "ログインが未：" + "・".join(lack)
     if c.a.trial:                                    # 試し：old_server_stopped は見ないし、立てない
-        return (DONE, "") if c.journal.get("trial_confirmed") else (TODO, "読むだけの試しの確認が未")
+        return (DONE, "") if c.journal.get("trial_confirmed") else (TODO, "試しの確認が未")
     return (DONE, "") if c.journal.get("old_server_stopped") else (TODO, "前のサーバが止まったかの確認が未")
 
 
@@ -514,8 +515,8 @@ def do3(c: Ctx):
     if c.a.trial:
         trial_read_only(c)
         if not c.journal.get("trial_confirmed"):
-            if c.human.ask("読むだけの試しです。今の体制は動いたままです（進むなら trial と打つ）") != "trial":
-                raise Stop("読むだけの試しの確認が無い", 3)
+            if c.human.ask(f"試しです。{TRIAL_SEEN}。今の体制は動いたままです（進むなら trial と打つ）") != "trial":
+                raise Stop("試しの確認が無い", 3)
             c.note(trial=True, trial_confirmed=True)
         return
     if not c.journal.get("old_server_stopped"):
@@ -1006,7 +1007,7 @@ def same_checks_as_roles(c: Ctx):
 
         body = trial_mark(c)
         try:
-            role_start.guard(types.SimpleNamespace(place=c.place, mark_work=None), stack, mark_from(body) if body else run, c.proc)
+            role_start.guard(types.SimpleNamespace(place=c.place, mark_work=None), stack, run if body is None else mark_from(body), c.proc)
         except role_start.Refuse:
             raise Stop("P の担当の確かめが通らないので、起こさない。理由は role_start.py check P --place <体制の場所> で見る"
                        "（別の環境の印なら、出来た体制の場所で envmark.py claim が先。check が起動可と言うなら、書き込みの錠が使用中）", 3) from None
@@ -1032,8 +1033,8 @@ def p_may_start(c: Ctx) -> None:
     if "p" in c.journal.get("sessions", {}):
         why += "。この台本が前に P を起こした記録が在る"
     if c.a.trial:                                    # 今の P は動いているので、「動いていない」とは聞かない
-        if c.human.ask(f"見た結果：{why}。読むだけの試しの P を、もう 1 つ起こします。今の P は動いたままです（起こすなら trial と打つ）") != "trial":
-            raise Stop("読むだけの試しの P を起こす確認が無いので、起こさない", 3)
+        if c.human.ask(f"見た結果：{why}。試しの P を、もう 1 つ起こします。今の P は動いたままです（起こすなら trial と打つ）") != "trial":
+            raise Stop("試しの P を起こす確認が無いので、起こさない", 3)
         return
     if c.human.ask(f"見た結果：{why}。P を止めた印は無く、P の会話はどこでも動いていませんか（起こすなら yes。ほかは起こさない）") != "yes":
         raise Stop("P が止まっている事を確かめられないので、起こさない", 3)
@@ -1043,7 +1044,8 @@ def p_may_start(c: Ctx) -> None:
 TRIAL_SETTINGS = {"disableRemoteControl": True, "disableClaudeAiConnectors": True,
                   "permissions": {"deny": ["SendMessage", "ListAgents", "mcp__*", "RemoteTrigger", "CronCreate"]}}
 TRIAL_CAPS = {"sys_module": 16, "sys_rawio": 17, "sys_chroot": 18, "sys_admin": 21, "sys_boot": 22, "mknod": 27}
-TRIAL_POSTS = ("issues/1/comments", "git/refs", "pulls")
+TRIAL_POSTS = ("issues/1/comments", "git/refs", "pulls")   # 権限の種類では issues・contents・pulls。ほかの種類は見ない
+TRIAL_SEEN = "見たのは、研究・基盤・担当の印の置き先の 3 つのリポジトリで、issues・contents・pulls の書き込みの口が 1 つずつ、拒まれるか届かない事だけ"
 
 
 def refuse(why: str) -> Stop:
@@ -1058,7 +1060,7 @@ def names_in(path: str) -> list[str]:
 
 
 def trial_isolated(c: Ctx) -> None:
-    """根の外が見えない形か。"""
+    """見るのは、TRIAL_CAPS の 6 つの権限が落ちている事、/dev に GPU の名が無い事、/sys が空な事だけ（ほかの隔離は見ない）。"""
     m = re.search(rb"^CapBnd:\s*([0-9a-fA-F]+)\s*$", read(os.path.join(c.proc, "self", "status")) or b"", re.M)
     if not m:
         raise refuse("CapBnd が読めない")
@@ -1082,7 +1084,7 @@ def trial_no_tmux(c: Ctx) -> None:
 
 
 def trial_no_credentials(c: Ctx) -> None:
-    """GitHub の字の認証が、環境の変数と ssh に無い事。"""
+    """見るのは、環境の変数 GH_TOKEN・GITHUB_TOKEN が無い事と、利用者の .ssh が無いか空な事だけ。"""
     if any(k in os.environ for k in ("GH_TOKEN", "GITHUB_TOKEN")):
         raise refuse("環境に GitHub のトークンの変数が在る")
     ssh = os.path.join(c.home, ".ssh")
@@ -1094,17 +1096,10 @@ def trial_no_credentials(c: Ctx) -> None:
         raise refuse("利用者の .ssh に物が在る")
 
 
-def trial_entry(c: Ctx) -> None:
-    """何かを変える段より前に見る物（gh の要らない分）。"""
-    trial_isolated(c)
-    trial_no_tmux(c)
-    trial_no_credentials(c)
-    if os.path.lexists(c.at("/etc/pve")):
-        raise refuse("物理のホストの跡が在る")
-
-
 def trial_read_only(c: Ctx) -> None:
-    """GitHub に書けない形か。中身の無い POST だけを出す（書ける認証なら 422 などが返り、何も出来ない）。
+    """3 つのリポジトリ（研究・基盤・担当の印の置き先）で、TRIAL_POSTS の 3 つの口への POST が拒まれるか。
+    ほかのリポジトリ、ほかの種類の権限（actions・workflows・administration など）、同じ種類のほかの口は見ない：
+    通っても「GitHub に書けない」とは言えない。中身の無い POST だけを出す（書ける認証なら 422 などが返り、何も出来ない）。
     403 は「この認証では届かない」の時だけ拒まれたと数える（回数の制限などの 403 は数えない）。"""
     import writer_guard
     trial_no_credentials(c)
@@ -1132,8 +1127,8 @@ def trial_read_only(c: Ctx) -> None:
                 raise refuse(f"{name} の {tail} への書き込みが拒まれない（応答 {got}）")
 
 
-def trial_settings(c: Ctx) -> None:
-    """管理の設定。無ければ書く。在って違えば上書きしない。"""
+def trial_settings(c: Ctx, write: bool) -> None:
+    """管理の設定。在って違えば止まる（上書きしない）。無ければ、write の時だけ書く。"""
     folder = os.path.join(c.etc, "claude-code")
     path, more = os.path.join(folder, "managed-settings.json"), os.path.join(folder, "managed-settings.d")
     try:
@@ -1143,6 +1138,8 @@ def trial_settings(c: Ctx) -> None:
     if has_more and names_in(more):
         raise refuse("managed-settings.d に物が在る")
     if not has_path:
+        if not write:
+            return
         c.put(path, (json.dumps(TRIAL_SETTINGS, indent=2) + "\n").encode(), 0o644)
     try:
         got = json.loads(read(c.inside(path)) or b"")
@@ -1152,13 +1149,21 @@ def trial_settings(c: Ctx) -> None:
         raise refuse("管理の設定が在り、中身が違うか読めない（上書きしない）")
 
 
-def trial_guard(c: Ctx) -> None:
+def trial_guard(c: Ctx, start: bool = True) -> None:
+    """試しの守りは、この 1 か所。2 度見る：どの段よりも前（start=False：何も書かない）と、P を起こす直前。
+    書き込みが拒まれるかは、gh のログインの前には見られない。その時は、ログインの直後（段 3）と段 4 の前に見る。"""
     if c.a.until != "p" or c.engines != ("claude",):
         raise refuse("P だけ（--engine claude --until p）でない")
     trial_isolated(c)
     trial_no_tmux(c)
-    trial_read_only(c)
-    trial_settings(c)                                # 書くのは、ほかが通った後
+    trial_no_credentials(c)
+    if os.path.lexists(c.at("/etc/pve")):
+        raise refuse("物理のホストの跡が在る")
+    trial_settings(c, write=False)
+    if start or logged(c, "gh", LOGINS["gh"][0]):
+        trial_read_only(c)
+    if start:
+        trial_settings(c, write=True)                # 書くのは、ほかが通った後
 
 
 def start_p(c: Ctx) -> None:
@@ -1332,7 +1337,7 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
             if a.trial and not c.journal.get("trial") and (c.journal.get("old_server_stopped") or c.journal.get("sessions")):
                 raise Stop("試しでない、前の記録が在る。--trial では続けない")
             if a.trial:
-                trial_entry(c)                             # 段 0 より前：何かを変える前に断る
+                trial_guard(c, start=False)                # 段 0 より前：何かを変える前に断る
             probed = False
             for i, (name, check, do, _, hint) in enumerate(STEPS):
                 if a.until and i == 10:
@@ -1340,7 +1345,7 @@ def main(argv: list[str] | None = None, human: Human | None = None) -> int:
                 row = {"step": i, "name": name}
                 result.append(row)
                 try:
-                    if a.trial and i > 3 and not probed:   # ログインの先の段へは、書けない事を毎回見てから
+                    if a.trial and i > 3 and not probed:   # ログインの先の段へは、書き込みが拒まれるかを毎回見てから
                         trial_read_only(c)
                         probed = True
                     state, note = status(c, check)
