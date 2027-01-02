@@ -340,7 +340,7 @@ def run(a) -> int:
             return start(a,role)
 
 
-def guard(a,stack=None):
+def guard(a,stack=None,run=None,proc="/proc"):
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import writer_guard
     work = os.path.realpath(a.mark_work or a.place)
@@ -352,7 +352,7 @@ def guard(a,stack=None):
             raise Refuse("起動場所に担当記録があるため別の --mark-work は使用不可")
         if stack is not None:
             stack.enter_context(writer_guard.exclusive(work))
-        writer_guard.check_claude(work)
+        writer_guard.check_claude(work, run or subprocess.run, proc)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
             writer_guard.Denied, writer_guard.role.Stop) as e:
         raise Refuse(f"担当権限が確認できない（--mark-work を確認）：{e}") from e
