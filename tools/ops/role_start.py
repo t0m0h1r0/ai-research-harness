@@ -114,16 +114,18 @@ def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
     text = raw
     # 注と囲みの解釈が食い違っても、注に触れた元の行は採らない。
     marked = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
-    rows, fence, comment = [], "", False
+    rows, fence, comment, indent = [], "", False, 0
     for line, guarded in zip(text.split("\n"), marked.split("\n"), strict=True):
         # 囲みの中の注はただの字。閉じには空白以外を許さない。
         mark = re.match(r" {0,3}(`{3,}|~{3,})(.*)", line)
         if fence:
+            if indent and line.strip(" \t") and len(line) - len(line.lstrip(" ")) < indent:
+                break                     # 字下げした囲みの終わりがあいまい：ここから後は承認にしない（「使った」には下で拾う）
             if mark and mark[1].startswith(fence) and not mark[2].strip(" \t"):
                 fence = ""
             continue
         if not comment and mark and not (mark[1][0] == "`" and "`" in mark[2]):
-            fence = mark[1]
+            fence, indent = mark[1], len(line) - len(line.lstrip(" "))
             continue
         if comment or "<!--" in line:
             pos = 0
