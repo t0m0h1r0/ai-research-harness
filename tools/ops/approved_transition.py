@@ -103,7 +103,7 @@ class Journal:
                 if row==(frozen,"verified"):
                     return "unchanged"
                 raise Hold("consumed or ambiguous approval")
-            if db.execute("SELECT 1 FROM operations WHERE status!='verified'").fetchone():
+            if db.execute("SELECT 1 FROM operations WHERE status NOT IN ('verified','cancelled')").fetchone():
                 raise Hold("reconcile pending operation first")
             history=[Ticket(**json.loads(f)) for f, in db.execute(
                 "SELECT frozen FROM operations ORDER BY rowid")]
@@ -137,7 +137,7 @@ class Journal:
                 or observer.evidence(ticket)!=self.freeze(ticket)):
             raise Hold("independent evidence required")
         with self.db() as db:
-            result=db.execute("UPDATE operations SET status='verified' WHERE number=? AND frozen=?",
+            result=db.execute("UPDATE operations SET status='verified' WHERE number=? AND frozen=? AND status IN ('pending','verified')",
                               (ticket.number,self.freeze(ticket)))
             if result.rowcount!=1:
                 raise Hold("no matching operation")
