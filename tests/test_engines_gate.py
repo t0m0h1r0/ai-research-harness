@@ -8,6 +8,7 @@ import contextlib
 import copy
 import dataclasses
 import hashlib
+import inspect
 from pathlib import Path
 import shutil
 import sys
@@ -514,6 +515,36 @@ class FrontTest(unittest.TestCase):
 
     def test_input_types(self):
         self.refused(FRONT_TYPES)
+
+
+# ---------------------------------------------------------------- 片側に無い物
+
+class MissingTest(unittest.TestCase):
+    """③ の 2：まだ口の無い関数は「無い」を出し、両方の入口が断りに替える。口が出来た時は、この試験を替える。"""
+    ENGINE = "codex"
+
+    def missing(self, name):
+        """接ぎ手の関数を呼び、出た「無い」を返す。要る引数は、数だけ合わせる（中身は見ない決まり）。"""
+        function = getattr(engines.get(self.ENGINE), name, None)
+        self.assertIsNotNone(function, f"接ぎ手に {name} が置かれていない")
+        need = [p for p in inspect.signature(function).parameters.values()
+                if p.default is p.empty and p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+        with self.assertRaises(engines.Missing) as caught:
+            function(*[""] * len(need))
+        return caught.exception
+
+    def test_adapter(self):
+        for name in ("observed", "hook_read", "hook_write"):
+            with self.subTest(function=name):
+                self.assertIn(name, str(self.missing(name)))
+
+    def test_controller_refuses(self):
+        self.assertIsNone(trouble(observe(fail(self.missing("observed"))), self.ENGINE))
+
+    def test_front_refuses(self):
+        for name in ("hook_read", "hook_write"):
+            with self.subTest(function=name):
+                self.assertIsNone(front_trouble(model_fails(self.missing(name))))
 
 
 if __name__ == "__main__":
