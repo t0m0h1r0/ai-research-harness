@@ -12,6 +12,9 @@ import tomllib
 import role
 
 
+ACTIONS = ("start","send","answer","push","post","ledger")     # 操作の名の一覧はここだけ（session_gate も使う）
+
+
 class Denied(RuntimeError):
     pass
 
@@ -78,7 +81,7 @@ class Writer:
         return mark
 
     def apply(self, action, callback, *, actor=None):
-        if action not in ("start","send","answer","push","post","ledger"):
+        if action not in ACTIONS:
             raise Denied("unknown operation")
         if action=="ledger" and actor!="N":
             raise Denied("only N may reserve compute")

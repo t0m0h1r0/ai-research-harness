@@ -67,8 +67,8 @@ def codex_view(profile, role):
     return text.replace("@HOST.md", "HOST.md（現地で確認、未確認なら停止）")
 
 
-def build(dest, create=True):
-    data = compile_team()
+def views(data):
+    """生成の結果の全部（名 → 字）。配置と、決まりの版（session_gate.revision）は、どちらもここから作る。"""
     out = {"profile.json":json.dumps(data,sort_keys=True,ensure_ascii=False,indent=2)+"\n",
            "claude/CLAUDE.md":data["common"]}
     for r, row in data["roles"].items():
@@ -77,6 +77,13 @@ def build(dest, create=True):
             out[f"{engine}/{r}/start.txt"] = row["starts"][engine]+"\n"
     out["SHA256SUMS"] = "".join(hashlib.sha256(s.encode()).hexdigest()+"  "+n+"\n"
                                for n,s in sorted(out.items()))
+    return out
+
+
+def build(dest, create=True, out=None):
+    """out は、呼ぶ側が既に作った views の結果（無ければ、ここで原本から作る）。"""
+    if out is None:
+        out = views(compile_team())
     if dest.exists():
         if dest.is_symlink() or any(p.is_symlink() for p in dest.rglob("*")):
             raise ValueError("symlink")
