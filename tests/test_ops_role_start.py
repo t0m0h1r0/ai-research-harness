@@ -328,7 +328,8 @@ class RoleStartTests(unittest.TestCase):
         self.assertEqual(self.call("plan")[0], 0)
         cases = [clean + "地の文\n", clean + "\n後ろの地の文\n", clean + "| a | b |\n", clean + "| a | b | c | \n", clean + rows,
                  rows, clean.replace("| --- | --- | --- |", "| --- | --- |"), head.rstrip("\n") + rows]
-        cases += [head + mark + "\n" + rows for mark in ("---", "$$", "[a]: b", "- 箇条", "1. 箇条", "=== ", "## 二つめ$")]
+        cases += [head + c + " x\n" + rows for c in "-#|>+*=_:!{[]$"]             # 地の文の頭に使えない字
+        cases += [head + line + "\n" + rows for line in ("\\ x", "1. x", "x $ x", "x [x] x")]
         for i, body in enumerate(cases):
             with self.subTest(i):
                 Path(self.decisions).write_text(body, encoding="utf-8")
