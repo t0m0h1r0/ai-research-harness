@@ -66,6 +66,19 @@ def dead_pid():
     return p.pid
 
 
+def reader(parser_only=False):
+    """道具の table。parser_only は、入口の断りを外した中の読み（入口の後ろの守りを確かめる用）。"""
+    import re
+    import runpy
+    table = runpy.run_path(TOOL)["table"]
+    if parser_only:
+        table.__globals__["UNREADABLE"] = re.compile(r"(?!)")
+    return table
+
+
+GATE = "表に読めない字が在る"
+
+
 class RoleStartTests(unittest.TestCase):
     def setUp(self):
         self.d = tempfile.mkdtemp(prefix="arh-role-start-")
@@ -231,58 +244,79 @@ class RoleStartTests(unittest.TestCase):
             self.hold()
         self.assertIn("わざと止めた", self.refused())
 
+    def numbers(self):
+        return {n for _, n in reader(parser_only=True)(self.decisions)}
+
     def test_rows_inside_fences_and_comments(self):
         self.record("K", dead_pid())
         with open(self.decisions, "a", encoding="utf-8") as f:
             f.write("```\n| 2027-01-01 | 役の起動：K | 400001 |\n```\n<!--\n| 2027-01-01 | 役の起動：K | 400002 |\n-->\n")
-        for n in ("400001", "400002"):
-            self.assertIn("承認の行が無い", self.refused(approval=n))
+        for n in ("400001", "400002", "100001"):                # 読めない字が在れば、外の行も承認にしない
+            self.assertIn(GATE, self.refused(approval=n))
+        self.assertFalse(self.numbers() & {"400001", "400002"})
 
     def test_rows_touched_by_comments_and_nested_fences(self):
-        self.record("K", dead_pid())
         row = "| 2027-01-01 | 役の起動：K | %s |"
         with open(self.decisions, "a", encoding="utf-8") as f:
             f.write("\n".join([row % "400003" + "<!-- 取り消し -->", "| 2027-01-01 | 役の起動：K<!-- 認めない --> | 400004 |",
                                "<!-- 前の", "行 --> " + row % "400005", "````", "```", row % "400006", "````",
                                "~~~", "```", row % "400007", "~~~", "```x``` は行内", row % "400008", "<!-- 閉じない",
                                row % "400009", ""]))
-        for n in ("400003", "400004", "400005", "400006", "400007", "400009"):
-            self.assertIn("承認の行が無い", self.refused(approval=n))
-        self.assertEqual(self.call("plan", approval="400008")[0], 0)        # 行内の字は囲みを開かない
+        self.assertIn("400008", self.numbers())                  # 中の読み：行内の字は囲みを開かない
+        self.assertFalse(self.numbers() & {"400003", "400004", "400005", "400006", "400007", "400009"})
 
     def test_fence_delimiters_are_literal_inside_code(self):
-        self.record("K", dead_pid())
         row = "| 2027-01-01 | 役の起動：K | %s |"
         with open(self.decisions, "a", encoding="utf-8") as f:
             f.write("\n".join(["```", "<!--", "```", "```", "-->", row % "600001", "```",
                                "```", "``` <!-- 注 -->", row % "600002", "```",
                                "    ```", "```", row % "600003", "```",
                                "~~~", "    ~~~", row % "600004", "~~~", row % "600005", ""]))
-        for n in ("600001", "600002", "600003", "600004"):
-            self.assertIn("承認の行が無い", self.refused("plan", approval=n))
-        self.assertIn("承認の行が無い", self.refused("plan", approval="600005"))
+        self.assertFalse(self.numbers() & {"600001", "600002", "600003", "600004", "600005"})
 
-    def test_comment_veto_even_when_fence_parser_disagrees(self):
+    def test_unreadable_characters_refuse_every_row(self):
         from pathlib import Path
         self.record("K", dead_pid())
-        for i, (prefix, close) in enumerate([("- a", "-->"), ("- a", ""),
-                                             ("1. a", "-->"), ("<div>", "-->")]):
-            with self.subTest(prefix=prefix, close=close):
-                def hidden(action):
-                    Path(self.decisions).write_text(
-                        f"{prefix}\n  ```\n<!--\n```\n| 2027-01-01 | {action} | {700001+i} |\n{close}\n")
-                n = str(700001+i)
-                hidden("役の起動：K")
-                self.assertIn("承認の行が無い", self.refused(approval=n))
-                word = self.hold()
-                hidden(f"役を戻す：K（止め {word}）")
-                self.assertIn("承認の行が無い", self.refused("release", approval=n))
-                self.assertIn("わざと止めた", self.refused())
-                Path(self.decisions).write_text("")
-                self.rows((f"役を戻す：K（止め {word}）", str(710001+i)))
-                self.assertEqual(self.call("release", approval=str(710001+i))[0], 0)
+        clean = Path(self.decisions).read_text(encoding="utf-8")
+        self.assertEqual(self.call("plan")[0], 0)
+        table = reader()
+        for bad in ("a < b", "<pre>", "```", "x ~~~", " 字下げ", "\t字下げ", "\u3000字下げ", "a\rb", "a\r", "a\vb", "a\fb",
+                    "a\x1cb", "a\x85b", "a\u2028b", "a\u2029b"):
+            with self.subTest(bad=repr(bad)):
+                Path(self.decisions).write_bytes((clean + bad + "\n").encode())
+                self.assertIn(GATE, self.refused("plan"))
+                self.assertIn("5 行め", self.refused("plan"))
+                self.assertIn(("役の起動：K", "100001"), table(self.decisions, True))   # 「使った」の側は止めずに拾う
+        Path(self.decisions).write_text(clean + "普通の `字` と ~~ は読める\n", encoding="utf-8")
+        self.assertEqual(self.call("plan")[0], 0)
 
-    def test_release_retires_wrapped_and_split_rows(self):
+    def test_release_uses_up_hidden_rows_too(self):
+        from pathlib import Path
+        self.record("K", dead_pid())
+        word = self.hold()
+        self.rows((f"役を戻す：K（止め {word}）", "200003"))
+        clean = Path(self.decisions).read_text(encoding="utf-8")
+        Path(self.decisions).write_text(clean + "| 2027-01-01 | 役の起動：K | 400010 |<!-- 保留 -->\n", encoding="utf-8")
+        self.assertIn(GATE, self.refused("release", approval="200003"))
+        Path(self.decisions).write_text(clean, encoding="utf-8")         # 隠れた行を消して、戻し直す
+        self.assertIn("使った物", self.refused("release", approval="200003"))
+        self.rows((f"役を戻す：K（止め {word}）", "200006"))
+        self.assertEqual(self.call("release", approval="200006")[0], 0)
+        self.rows(("役の起動：K", "400010"))                              # 後で同じ行が素で戻っても通らない
+        self.assertIn("使った物", self.refused(approval="400010"))
+
+    def test_release_stays_held_when_numbers_cannot_be_retired(self):
+        self.record("K", dead_pid())
+        word = self.hold()
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("<\n")
+        with open(os.path.join(self.state, "used"), "w") as f:            # 置き場がファイルなので、番号を書けない
+            f.write("")
+        code, out = self.call("release", approval="200004")
+        self.assertNotEqual(code, 0, out)
+        self.assertTrue(os.path.lexists(os.path.join(self.state, "K.hold")))
+
+    def test_release_is_refused_while_the_table_is_unreadable(self):
         self.record("K", dead_pid())
         word = self.hold()
         row = "| 2027-01-01 | 役の起動：K | %s |"
@@ -292,23 +326,10 @@ class RoleStartTests(unittest.TestCase):
                                "| 2027-01-01 | 役の起動：K<!--", "注 --> | 610004 |",
                                "<!--", "注 --> " + row % "610005" + " <!-- 終 -->",
                                "| 2027-01-01 | 役を戻す：K（止め " + word + "） | 610006 |", ""]))
-        self.assertEqual(self.call("release", approval="610006")[0], 0)
-        for i in range(1,7):
-            n = f"61000{i}"
-            self.assertTrue(os.path.isfile(os.path.join(self.state, "used", n)))
-            self.rows(("役の起動：K", n))
-            self.assertIn("使った物", self.refused("plan", approval=n))
-        self.assertFalse(os.path.exists(os.path.join(self.state, "used", "100003")))
-
-    def test_release_uses_up_hidden_rows_too(self):
-        self.record("K", dead_pid())
-        word = self.hold()
-        with open(self.decisions, "a", encoding="utf-8") as f:
-            f.write("| 2027-01-01 | 役の起動：K | 400010 |<!-- 保留 -->\n")
-        self.rows((f"役を戻す：K（止め {word}）", "200003"))
-        self.assertEqual(self.call("release", approval="200003")[0], 0)
-        self.rows(("役の起動：K", "400010"))                               # 注を外した形で出直しても通らない
-        self.assertIn("使った物", self.refused(approval="400010"))
+        self.assertIn(GATE, self.refused("release", approval="610006"))
+        self.assertIn("わざと止めた", self.refused())
+        seen = {n for _, n in reader()(self.decisions, True)}     # 「使った」の側の拾い方は前と同じ
+        self.assertLessEqual({f"61000{i}" for i in range(1, 7)}, seen)
 
     def test_launch_arguments_and_bad_listing(self):
         self.record("K", dead_pid())
@@ -386,6 +407,7 @@ class ApprovalInvariants(unittest.TestCase):
         import runpy
         from pathlib import Path
         api = runpy.run_path(TOOL)
+        api["table"] = reader(parser_only=True)
         ROW = api["ROW"]
         def baseline(text):
             # 注の在った行には、消さずに印を残す
@@ -422,7 +444,7 @@ class ApprovalInvariants(unittest.TestCase):
     def test_ambiguous_indented_fence_only_removes_approvals(self):
         import runpy
         from pathlib import Path
-        table = runpy.run_path(TOOL)["table"]
+        table = reader(parser_only=True)
         row = "| 2027-01-01 | action | 111111 |"
         before = "| 2027-01-01 | earlier | 222222 |"
         with tempfile.TemporaryDirectory() as d:
