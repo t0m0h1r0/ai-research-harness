@@ -583,7 +583,7 @@ def resume(a: argparse.Namespace, run: Callable[..., Any], out, home: str) -> in
         print("=== 止めた：印が読めない（網・認証を確かめて、もう一度） ===", file=out)
         return 1
     if code == 4:
-        print("=== 止めた：この環境は印を手放している。次の環境で取る（envmark.py の 22 行目の手順） ===", file=out)
+        print("=== 止めた：この環境は印を手放している。次の環境で取る（envmark.py 冒頭の説明の claim の項） ===", file=out)
         return 1
     if code == 2:
         if a.old == "unreachable":
