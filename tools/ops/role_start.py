@@ -91,6 +91,30 @@ def alive(pid: int) -> bool:
 UNREADABLE = re.compile(r"<|```|~~~|(?m:^)[^\S\n]|[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]")
 
 
+# 承認として読んでよいファイルの形：見出し 1 行、地の文と空行、表 1 つ（見出し行・区切り・3 欄の行）、後ろは空行だけ。
+HEADER, SEPARATOR = "| 日付 | 決め | 元 |", "| --- | --- | --- |"
+CELLS = re.compile(r"\|[^|]*\|[^|]*\|[^|]*\|")
+PLAIN = re.compile(r"(?![-#|>+*=_:!\\{\[\]$]|\d+[.)])[^$\[\]]+")   # 地の文：塊を開き得る字で始まらない
+
+
+def misshapen(text: str) -> int:
+    """形を外れた最初の行の番号。外れが無ければ 0。"""
+    lines = text.split("\n")
+    if not lines[0].startswith("# "):
+        return 1
+    i = 1
+    while i < len(lines) and lines[i] != HEADER:
+        if lines[i] and not PLAIN.fullmatch(lines[i]):
+            return i + 1
+        i += 1
+    if lines[i - 1] or lines[i:i + 2] != [HEADER, SEPARATOR]:   # 表の前は空行、後は区切り
+        return i + 1
+    i += 2
+    while i < len(lines) and CELLS.fullmatch(lines[i]):
+        i += 1
+    return next((j + 1 for j in range(i, len(lines)) if lines[j]), 0)
+
+
 def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
     """decisions.md の、3 欄がそろい、元の欄が番号だけの行の (決め, 番号)。
 
@@ -105,6 +129,9 @@ def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
     bad = None if everything else UNREADABLE.search(as_written)   # 「使った」にする側は、止めずに全部拾う
     if bad:
         raise Unreadable(f"表に読めない字が在る（decisions.md の {as_written.count(chr(10), 0, bad.start()) + 1} 行め）")
+    at = 0 if everything else misshapen(text)
+    if at:
+        raise Unreadable(f"表の形が違う（decisions.md の {at} 行め）")
     # main と同じ注の除去・囲みの読みを上限とし、元の行でも確かめる。
     raw = text
     # 注の在った行には、消さずに印を残す
