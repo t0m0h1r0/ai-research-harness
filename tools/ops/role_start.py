@@ -83,6 +83,10 @@ def alive(pid: int) -> bool:
     return True
 
 
+# 承認の表のファイルに在ってはいけない物。読み方を推し量らず、1 つでも在ればどの行も承認にしない。
+UNREADABLE = re.compile(r"<|```|~~~|(?m:^)[^\S\n]|[\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]")
+
+
 def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
     """decisions.md の、3 欄がそろい、元の欄が番号だけの行の (決め, 番号)。
 
@@ -91,8 +95,13 @@ def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
     try:
         with open(decisions, encoding="utf-8") as f:
             text = f.read()
+        with open(decisions, encoding="utf-8", newline="") as f:
+            as_written = f.read()
     except (OSError, ValueError):
         raise Refuse("decisions.md が読めない") from None
+    bad = None if everything else UNREADABLE.search(as_written)   # 「使った」にする側は、止めずに全部拾う
+    if bad:
+        raise Refuse(f"表に読めない字が在る（decisions.md の {as_written.count(chr(10), 0, bad.start()) + 1} 行め）")
     # main と同じ注の除去・囲みの読みを上限とし、元の行でも確かめる。
     raw = text
     # 注の在った行には、消さずに印を残す
