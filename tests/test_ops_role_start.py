@@ -250,6 +250,56 @@ class RoleStartTests(unittest.TestCase):
             self.assertIn("承認の行が無い", self.refused(approval=n))
         self.assertEqual(self.call("plan", approval="400008")[0], 0)        # 行内の字は囲みを開かない
 
+    def test_fence_delimiters_are_literal_inside_code(self):
+        self.record("K", dead_pid())
+        row = "| 2027-01-01 | 役の起動：K | %s |"
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("\n".join(["```", "<!--", "```", "```", "-->", row % "600001", "```",
+                               "```", "``` <!-- 注 -->", row % "600002", "```",
+                               "    ```", "```", row % "600003", "```",
+                               "~~~", "    ~~~", row % "600004", "~~~", row % "600005", ""]))
+        for n in ("600001", "600002", "600003", "600004"):
+            self.assertIn("承認の行が無い", self.refused("plan", approval=n))
+        self.assertIn("承認の行が無い", self.refused("plan", approval="600005"))
+
+    def test_comment_veto_even_when_fence_parser_disagrees(self):
+        from pathlib import Path
+        self.record("K", dead_pid())
+        for i, (prefix, close) in enumerate([("- a", "-->"), ("- a", ""),
+                                             ("1. a", "-->"), ("<div>", "-->")]):
+            with self.subTest(prefix=prefix, close=close):
+                def hidden(action):
+                    Path(self.decisions).write_text(
+                        f"{prefix}\n  ```\n<!--\n```\n| 2027-01-01 | {action} | {700001+i} |\n{close}\n")
+                n = str(700001+i)
+                hidden("役の起動：K")
+                self.assertIn("承認の行が無い", self.refused(approval=n))
+                word = self.hold()
+                hidden(f"役を戻す：K（止め {word}）")
+                self.assertIn("承認の行が無い", self.refused("release", approval=n))
+                self.assertIn("わざと止めた", self.refused())
+                Path(self.decisions).write_text("")
+                self.rows((f"役を戻す：K（止め {word}）", str(710001+i)))
+                self.assertEqual(self.call("release", approval=str(710001+i))[0], 0)
+
+    def test_release_retires_wrapped_and_split_rows(self):
+        self.record("K", dead_pid())
+        word = self.hold()
+        row = "| 2027-01-01 | 役の起動：K | %s |"
+        with open(self.decisions, "a", encoding="utf-8") as f:
+            f.write("\n".join(["<!-- " + row % "610001" + " -->",
+                               "<!-- " + row % "610002", row % "610003" + " -->",
+                               "| 2027-01-01 | 役の起動：K<!--", "注 --> | 610004 |",
+                               "<!--", "注 --> " + row % "610005" + " <!-- 終 -->",
+                               "| 2027-01-01 | 役を戻す：K（止め " + word + "） | 610006 |", ""]))
+        self.assertEqual(self.call("release", approval="610006")[0], 0)
+        for i in range(1,7):
+            n = f"61000{i}"
+            self.assertTrue(os.path.isfile(os.path.join(self.state, "used", n)))
+            self.rows(("役の起動：K", n))
+            self.assertIn("使った物", self.refused("plan", approval=n))
+        self.assertFalse(os.path.exists(os.path.join(self.state, "used", "100003")))
+
     def test_release_uses_up_hidden_rows_too(self):
         self.record("K", dead_pid())
         word = self.hold()
@@ -331,3 +381,43 @@ class RoleStartTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ApprovalInvariants(unittest.TestCase):
+    def test_legacy_and_consumption_bounds(self):
+        import itertools
+        import re
+        import runpy
+        from pathlib import Path
+        api = runpy.run_path(TOOL)
+        ROW = api["ROW"]
+        def baseline(text):
+            # 注の在った行には、消さずに印を残す
+            text = re.sub(r"<!--.*?(-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
+            rows, fence = [], ""
+            for line in text.splitlines():
+                mark = re.match(r"(\s*)(`{3,}|~{3,})(.*)", line)
+                if fence:                                         # 閉じは、同じ字で開き以上の長さ、後ろに字が無い行
+                    if mark and len(mark[1]) <= 3 and mark[2].startswith(fence) and not mark[3].strip("\0 \t"):
+                        fence = ""
+                    continue
+                if mark and not (mark[2][0] == "`" and "`" in mark[3]):
+                    fence = mark[2]
+                    continue
+                m = None if "\0" in line else ROW.fullmatch(line)
+                if m:
+                    rows.append((m[1], m[2]))
+            return set(rows)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"rows"
+            for i, (indent, fence, comment, sep) in enumerate(itertools.product(
+                    ("", "   ", "    ", "\t"), ("", "```", "~~~"), ("", "<!--", "<!-- -->"),
+                    ("\n","\v","\f","\x1c","\x1d","\x1e","\x85","\u2028","\u2029"))):
+                text = "\n".join([indent+fence, comment, fence, "", "| 2027-01-01 | action | %06d |" % i,
+                                 "-->", "| 2027-01-01 | other | 998877 |", ""])
+                text = text.replace("action |", "action |"+sep if sep!="\n" else "action |")
+                path.write_text(text)
+                active = set(api["table"](path))
+                with self.subTest(i=i):
+                    self.assertLessEqual(active, baseline(text))
+                    self.assertLessEqual(active, set(api["table"](path, True)))
