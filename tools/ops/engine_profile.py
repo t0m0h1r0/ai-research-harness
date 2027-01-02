@@ -67,7 +67,7 @@ def codex_view(profile, role):
     return text.replace("@HOST.md", "HOST.md（現地で確認、未確認なら停止）")
 
 
-def build(dest):
+def build(dest, create=True):
     data = compile_team()
     out = {"profile.json":json.dumps(data,sort_keys=True,ensure_ascii=False,indent=2)+"\n",
            "claude/CLAUDE.md":data["common"]}
@@ -84,6 +84,8 @@ def build(dest):
         if actual != {n:s.encode() for n,s in out.items()}:
             raise ValueError("profile drift; refusing overwrite")
         return "unchanged"
+    if not create:
+        raise ValueError("missing deployment")
     import tempfile
     with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
         stage = Path(tmp)/"stage"

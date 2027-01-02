@@ -93,12 +93,38 @@ def records_dir(home: str, place: str) -> str:
 
 
 def _base(source: Source) -> str:
-    """記録の置き場の glob（home なら全部の場所）。"""
-    if source.records:
-        return glob.escape(source.records)
+    """記録の置き場の glob（records が無い時。home の全部の場所）。"""
     if source.home:
         return os.path.join(glob.escape(source.home), ".claude", "projects", "*")
     raise Unknown("会話の記録の置き場が渡されていない")
+
+
+def _names(folder: str, *, optional: bool = False) -> list[str]:
+    """置き場の中の名（隠し名は除く）。開けなければ Unknown。optional は、無い物と置き場でない物を空と数える。"""
+    try:
+        got = os.listdir(folder)
+    except OSError as e:
+        if optional and isinstance(e, (FileNotFoundError, NotADirectoryError)):
+            return []
+        raise Unknown(f"会話の記録の置き場（{type(e).__name__}）") from e
+    return [n for n in got if not n.startswith(".")]
+
+
+def _listings(source: Source) -> list[tuple[str, list[str]]]:
+    """(記録の置き場, 中の名)。home なら全部の場所。"""
+    if source.records:
+        return [(source.records, _names(source.records))]
+    if source.home:
+        root = os.path.join(source.home, ".claude", "projects")
+        places = [os.path.join(root, n) for n in _names(root)]
+        return [(p, _names(p, optional=True)) for p in places]
+    raise Unknown("会話の記録の置き場が渡されていない")
+
+
+def _helper_records(place: str, session: str) -> list[str]:
+    """その会話の副の記録の道。副の置き場が無ければ空。"""
+    folder = os.path.join(place, session, "subagents")
+    return [os.path.join(folder, n) for n in _names(folder, optional=True) if n.endswith(".jsonl")]
 
 
 def transcript(source: Source, session: str) -> str:
@@ -114,12 +140,15 @@ def transcript(source: Source, session: str) -> str:
 
 
 def transcripts(source: Source) -> list[tuple[str, str, str | None]]:
-    """主と副の記録の (道, 会話の識別, 副の名。主は None)。道の順。"""
+    """主と副の記録の (道, 会話の識別, 副の名。主は None)。道の順。置き場が開けなければ Unknown。"""
     stem = lambda p: os.path.basename(p)[:-len(".jsonl")]                                       # noqa: E731
-    main = [(p, stem(p), None) for p in glob.glob(os.path.join(_base(source), "*.jsonl"))]
-    side = [(p, os.path.basename(os.path.dirname(os.path.dirname(p))), stem(p))
-            for p in glob.glob(os.path.join(_base(source), "*", "subagents", "*.jsonl"))]
-    return sorted(main + side, key=lambda x: x[0])
+    out: list[tuple[str, str, str | None]] = []
+    for place, names in _listings(source):
+        for n in names:
+            if n.endswith(".jsonl"):
+                out.append((os.path.join(place, n), stem(n), None))
+            out += [(p, n, stem(p)) for p in _helper_records(place, n)]
+    return sorted(out, key=lambda x: x[0])
 
 
 def records(path: str, *, follow: bool = True) -> Iterator[dict]:
@@ -215,10 +244,11 @@ def turns(source: Source, session: str) -> list[dict[str, Any]]:
 
 def helpers(source: Source, session: str | None = None, since: float | None = None) -> list[dict[str, Any]]:
     """副：path（記録）・session・name・model・kind（定義の名）・finished・unread（副の控えが読めない。ほかの欄は決まらない）。
-    session を省けば全部の会話の分。since より前に止まった記録は除く。深さは、副の記録の answer で読む。"""
+    session を省けば全部の会話の分。since より前に止まった記録は除く。深さは、副の記録の answer で読む。置き場が開けなければ Unknown。"""
     out = []
-    pattern = os.path.join(_base(source), glob.escape(session) if session else "*", "subagents", "*.jsonl")
-    for p in sorted(glob.glob(pattern)):
+    found = [p for place, names in _listings(source)
+             for s in ([session] if session else names) for p in _helper_records(place, s)]
+    for p in sorted(found):
         meta, unread = {}, False
         try:
             if since is not None and os.path.getmtime(p) < since:
@@ -275,33 +305,36 @@ def spent(source: Source, session: str, since: Any = None, until: Any = None, *,
 
 # ---------------------------------------------------------------- 利用枠
 
-def windows(lines: list[str]) -> dict:
-    """短い 1 回の出力から、five_hour・seven_day → used（%。出ていなければ None）・resets_at（秒）。"""
+def _windows(lines: list[str]) -> dict:
+    """短い 1 回の出力から、five_hour・seven_day → used（%。出ていなければ None）・resets_at（秒）。形が違えば Unknown。"""
     out: dict = {}
-    for ln in lines:
-        try:
-            d = json.loads(ln)
-        except ValueError:
-            continue
-        if not isinstance(d, dict) or d.get("type") != "rate_limit_event":
-            continue
-        i = d.get("rate_limit_info") or {}
-        got = dict(i.get("unifiedWindows") or {})
-        if i.get("rateLimitType") and i["rateLimitType"] not in got:
-            got[i["rateLimitType"]] = i
-        for k, w in got.items():
-            if k in ("five_hour", "seven_day") and isinstance(w, dict) and isinstance(w.get("resetsAt"), (int, float)):
-                used = 100.0 if w.get("status") == "rejected" else w.get("utilization") * 100 if isinstance(w.get("utilization"), (int, float)) else None
-                out[k] = dict(used=used, resets_at=w["resetsAt"])
+    try:
+        for ln in lines:
+            try:
+                d = json.loads(ln)
+            except ValueError:
+                continue
+            if not isinstance(d, dict) or d.get("type") != "rate_limit_event":
+                continue
+            i = d.get("rate_limit_info") or {}
+            got = dict(i.get("unifiedWindows") or {})
+            if i.get("rateLimitType") and i["rateLimitType"] not in got:
+                got[i["rateLimitType"]] = i
+            for k, w in got.items():
+                if k in ("five_hour", "seven_day") and isinstance(w, dict) and isinstance(w.get("resetsAt"), (int, float)):
+                    used = 100.0 if w.get("status") == "rejected" else w.get("utilization") * 100 if isinstance(w.get("utilization"), (int, float)) else None
+                    out[k] = dict(used=used, resets_at=w["resetsAt"])
+    except (TypeError, ValueError, AttributeError, RecursionError) as e:
+        raise Unknown("利用枠の行の形", seen=out) from e
     return out
 
 
 def usage(source: Source, cwd: str, *, probe: bool = False, timeout: float = 120, env: dict | None = None) -> dict:
-    """利用枠（windows の形）。小さい問いを 1 回流す。cwd は、決まりの文を読ませない空の場所。probe は設定・hook・道具も読ませない形。
+    """利用枠（_windows の形）。小さい問いを 1 回流す。cwd は、決まりの文を読ませない空の場所。probe は設定・hook・道具も読ませない形。
     枠が 1 つも読めなければ Unknown（枠が余っている事にしない）。"""
     p = _run(source, PROBE_ARGV if probe else USAGE_ARGV, timeout=timeout, cwd=cwd, stdin=subprocess.DEVNULL,
              **({} if env is None else {"env": env}))
-    got = windows((p.stdout or "").splitlines())
+    got = _windows((p.stdout or "").splitlines())
     if not got:
         raise Unknown("利用枠の行が出力に無い")
     return got

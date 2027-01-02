@@ -305,5 +305,57 @@ class OneSideReadableTest(Base):
                     getattr(e, function)(*args)
 
 
+# ---------------------------------------------------------------- 壊れた記録・壊れた相手
+
+class BrokenInputTest(Base):
+    def claude(self):
+        return engines.get("claude")
+
+    def test_records_place_that_cannot_be_opened_stops(self):
+        plain = self.put("plain", "")
+        os.makedirs(os.path.join(self.tmp, "home"))
+        sources = [engines.Source(records=os.path.join(self.tmp, "none")), engines.Source(records=plain),
+                   engines.Source(home=os.path.join(self.tmp, "home"))]
+        e = self.claude()
+        for n, source in enumerate(sources):
+            for function in ("helpers", "transcripts"):
+                with self.subTest(case=n, function=function), self.assertRaises(engines.Unknown):
+                    getattr(e, function)(source)
+
+    def test_records_place_that_cannot_be_read_stops(self):
+        # root で流すと権限の字では止まらないので、一覧の呼び出しを偽にする
+        records = os.path.join(self.tmp, "records")
+        helpers = os.path.join(records, SESSION, "subagents")
+        self.put(f"records/{SESSION}/subagents/a.jsonl", "")
+        real, e = os.listdir, self.claude()
+        for denied in (records, helpers):
+            def listdir(path, denied=denied):
+                if path == denied:
+                    raise PermissionError("fake")
+                return real(path)
+
+            for function in ("helpers", "transcripts"):
+                with self.subTest(denied=denied, function=function), unittest.mock.patch.object(os, "listdir", listdir):
+                    with self.assertRaises(engines.Unknown):
+                        getattr(e, function)(engines.Source(records=records))
+
+    def test_empty_records_place_is_empty(self):
+        records = os.path.join(self.tmp, "records")
+        os.makedirs(records)
+        os.makedirs(os.path.join(self.tmp, "home", ".claude", "projects"))
+        e = self.claude()
+        for source in (engines.Source(records=records), engines.Source(home=os.path.join(self.tmp, "home"))):
+            self.assertEqual(e.helpers(source), [])
+            self.assertEqual(e.helpers(source, SESSION), [])
+            self.assertEqual(e.transcripts(source), [])
+
+    def test_usage_line_of_other_shape_stops(self):
+        e = self.claude()
+        for info in ("x", [1], dict(unifiedWindows="ab"), dict(unifiedWindows=1), dict(rateLimitType=[1])):
+            line = json.dumps(dict(type="rate_limit_event", rate_limit_info=info))
+            with self.subTest(info=info), self.assertRaises(engines.Unknown):
+                e.usage(engines.Source(run=lambda *a, **k: _done(line)), self.tmp)
+
+
 if __name__ == "__main__":
     unittest.main()

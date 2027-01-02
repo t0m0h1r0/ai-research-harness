@@ -42,7 +42,7 @@ class Session:
             root=Path(root)
             if not root.is_dir():
                 raise Refused("missing deployment")
-            profile.build(root)
+            profile.build(root,create=False)
         except (ValueError,OSError) as e:
             raise Refused("invalid deployment") from e
         model,depth=row[self.engine]

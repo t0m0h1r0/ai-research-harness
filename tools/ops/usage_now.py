@@ -20,7 +20,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import engines  # noqa: E402
 
-CMD, windows = engines.first().USAGE_ARGV, engines.first().windows
+CMD, windows = engines.first().USAGE_ARGV, engines.first()._windows
 
 
 def main(run=subprocess.run, out=sys.stdout, now=time.time) -> int:

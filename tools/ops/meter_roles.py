@@ -178,7 +178,7 @@ def main(argv=None, out=None, now=lambda: _dt.datetime.now(_dt.timezone.utc)) ->
     base = a.dir or engines.first().records_dir(home, os.path.join(home, "work"))
     try:
         got = collect(base, since, until)
-    except OSError as e:
+    except (OSError, engines.Trouble) as e:
         print("=== METER STOP：会話の記録を読めない（%s） ===" % type(e).__name__, file=out)
         return 1
     if not got:
