@@ -294,12 +294,14 @@ class RoleStartTests(unittest.TestCase):
         from pathlib import Path
         self.record("K", dead_pid())
         word = self.hold()
+        self.rows((f"役を戻す：K（止め {word}）", "200003"))
         clean = Path(self.decisions).read_text(encoding="utf-8")
         Path(self.decisions).write_text(clean + "| 2027-01-01 | 役の起動：K | 400010 |<!-- 保留 -->\n", encoding="utf-8")
         self.assertIn(GATE, self.refused("release", approval="200003"))
         Path(self.decisions).write_text(clean, encoding="utf-8")         # 隠れた行を消して、戻し直す
-        self.rows((f"役を戻す：K（止め {word}）", "200003"))
-        self.assertEqual(self.call("release", approval="200003")[0], 0)
+        self.assertIn("使った物", self.refused("release", approval="200003"))
+        self.rows((f"役を戻す：K（止め {word}）", "200006"))
+        self.assertEqual(self.call("release", approval="200006")[0], 0)
         self.rows(("役の起動：K", "400010"))                              # 後で同じ行が素で戻っても通らない
         self.assertIn("使った物", self.refused(approval="400010"))
 
