@@ -4,6 +4,8 @@
     python3 -I tools/ops/envmark.py init
     python3 -I tools/ops/envmark.py status
     python3 -I tools/ops/envmark.py claim --from <前の環境の名 | none | vanished> --old-stopped [--note <短い文>]
+    python3 -I tools/ops/envmark.py claim --from <旧環境名> --old-stopped --lost-host --note <理由>
+    python3 -I tools/ops/envmark.py confirm-compute --generation <新世代> --inventory <照合値>
     python3 -I tools/ops/envmark.py release --snapshot <写しの名> [--note <短い文>]
     python3 -I tools/ops/envmark.py release --cancel
 
@@ -14,7 +16,10 @@ status（読むだけ）：「この環境が書いてよい」（終了 0）／
 claim（切り替えの手順の 1 段。人が流す：道具が自分で取らない〔時間切れ・応答なしを理由にしない〕。前の環境の役割を止めた・定期の
   起動を無効にした事を人が確かめた印の引数 --old-stopped が要る〔無ければ止まる〕。印に世代の番号〔claim のたびに 1 増える〕）：印が `--from` と合う時だけ（印が無い時は `--from none`）、この環境の名に替える。書く前と書く直前に
   置き先が非公開である事を読み（保全と同じ門）、書く時は今の印の版（sha）を渡す（その間に替わっていれば GitHub が断る：2 つの環境が
-  同時に取れない）。古い環境が失われた時も、status が出す前の環境の名で `claim --from <その名>` すれば取れる（止めを外す引数は無い）。
+  同時に取れない）。照合中は旧環境の手放し記録と照合値が必要。
+  --lost-host は照合有効な旧環境の印が残り、旧機喪失を人が確認した場合だけ。計算保留を付ける。
+  confirm-compute は喪失後の担当と世代・新しい台帳を再照合して保留を外す。計算は投入しない。
+  印消失・未移行の場合の復旧と承認条件は experiments/codex-lab/HANDOVER.md を参照。
 release（v0.5 の T1、#206 の 5 節。切り替えの手順の 1 段。人が貼る文の中で流す）：印がこの環境を指し、まだ手放していない時だけ、
   印に「手放した」＝{いつ・写しの名〔最後の保全の snapshots/<名>〕・短い文} を条件つきの置き換え（今の版の sha）で足す。世代は
   変えない。手放す前に、このホストで役割が動いていない事（橋・印の生きた役割・窓・作業の場所が合う claude の処理・そのほかの全ての
