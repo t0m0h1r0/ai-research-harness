@@ -230,6 +230,29 @@ class GitTests(unittest.TestCase):
         self.assertEqual(doc["findings_by_field"]["author-email"], 1)
         self.assertNotIn("where", out)
 
+    def test_replaced_commit_is_checked_as_sent(self):
+        self.r.commit("a.txt", "base\n")
+        bad = self.r.commit("a.txt", "base\n" + SYN["github-token"] + "\n")
+        self.r.git("checkout", "-q", "-b", "other", "HEAD~1")
+        good = self.r.commit("a.txt", "base\nclean\n")
+        self.r.git("checkout", "-q", "main")
+        self.r.git("replace", bad, good)
+        code, out, _ = self.run_cli("push", "--range", "main~1..main")
+        self.assertEqual(code, 1, out)
+        self.assertIn("github-token", out)
+
+    def test_grafted_parents_do_not_hide_commits(self):
+        self.r.commit("a.txt", "base\n")
+        base = self.r.git("rev-parse", "HEAD").strip()
+        self.r.commit("a.txt", SYN["github-token"] + "\n")
+        self.r.commit("a.txt", "clean\n")
+        tip = self.r.git("rev-parse", "HEAD").strip()
+        with open(os.path.join(self.r.dir, ".git", "info", "grafts"), "w") as f:
+            f.write(f"{tip} {base}\n")
+        code, out, _ = self.run_cli("push", "--range", f"{base}..{tip}")
+        self.assertEqual(code, 1, out)
+        self.assertIn("github-token", out)
+
     def test_git_failure_is_cannot_check(self):
         code, _, err = self.run_cli("push", "--range", "no-such-ref")
         self.assertEqual(code, 2)
@@ -774,6 +797,20 @@ class HookPinTests(unittest.TestCase):
         p = self.hook()
         self.assertEqual(p.returncode, 2)
         self.assertIn("状態を確かめられない", p.stderr)
+
+    def test_replaced_tool_commit_does_not_look_clean(self):
+        with open(os.path.join(self.tool_repo.dir, "arh", "leakcheck.py"), "a") as f:
+            f.write("# changed\n")
+        self.tool_repo.git("add", "arh/leakcheck.py")
+        tree = self.tool_repo.git("write-tree").strip()
+        who = {"GIT_AUTHOR_NAME": "t", "GIT_COMMITTER_NAME": "t", "GIT_AUTHOR_EMAIL": J(["1+t", AT, "users.noreply.github.com"]),
+               "GIT_COMMITTER_EMAIL": J(["1+t", AT, "users.noreply.github.com"])}
+        other = self.tool_repo.git("commit-tree", tree, "-m", "other", env=who).strip()
+        self.tool_repo.git("replace", self.pin, other)
+        self.assertEqual(self.tool_repo.git("status", "--porcelain"), "")  # 素の git は変更が無いと言う
+        p = self.hook()
+        self.assertEqual(p.returncode, 2, p.stderr)
+        self.assertIn("道具に変更がある", p.stderr)
 
     def _adoption_line(self):
         doc = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(lk.__file__))),

@@ -14,3 +14,10 @@ sha256 = "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4"
 url = "https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz"
 source = "https://api.github.com/repos/leanprover/elan/releases/tags/v4.5.0 の digest"
 copied = "2027-01-01"
+
+[codex]
+version = "0.180.0"
+sha256 = "237ce4730665925c4d49d870daf3a26605a24fdc60987abc939c47085ab44571"
+url = "https://registry.npmjs.org/@openai/codex/-/codex-0.180.0-linux-x64.tgz"
+source = "公式の SHA-256 の値は確かめていない（experiments/codex-lab/install の固定の値）"
+copied = "2027-01-01"

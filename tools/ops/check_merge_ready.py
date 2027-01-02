@@ -7,6 +7,7 @@
 - PR が開いていて、base が main。
 - `needs:` で始まるラベルが残っていない。
 - 開いている「問題」の票の止める範囲に当たらない（problems.py。票が読めない時も止める）。
+- 今の head の CI の検査 `unit`（GitHub Actions の物）が在り、その全部が終わって success（失敗・走行中・読めない・検査が無いは、どれも断る）。
 - C（先頭が【C）と E（先頭が【E）の、持ち主・協力者（OWNER・MEMBER・COLLABORATOR）が書いた**判定のコメント**
   （本文のどこかに「判定」の語か 7 字以上のハッシュがある物。無い物＝引き継ぎの連絡は数えない）のうち、時刻で最新の物が：
   - **1 行目だけ**を読み、1 行目の最初の `判定：` の直後の語（間の太字の印・空白は許す）が `OK` で、その後に閉じの
@@ -45,6 +46,26 @@ def _gh(path: str) -> object:
     return json.loads(p.stdout)                 # gh の --paginate は 1 つの配列にして出す（E の軽微 1：手でつながない）
 
 
+def unit_refusal(gh, repo: str, sha: str) -> str | None:
+    """head の検査 `unit` が success と言えなければ、その理由。言えれば None。読めない形は全て理由にする。"""
+    try:
+        got = gh(f"repos/{repo}/commits/{sha}/check-runs?check_name=unit&filter=latest&per_page=100")
+        runs = got["check_runs"]
+        if not isinstance(runs, list) or got["total_count"] != len(runs):
+            return "unit の結果が読めない（一覧が欠けている）"
+        mine = [r for r in runs if r["name"] == "unit" and r["head_sha"] == sha and r["app"]["slug"] == "github-actions"]
+        states = [(r["status"], r["conclusion"]) for r in mine]
+    except (RuntimeError, ValueError, OSError, subprocess.TimeoutExpired, KeyError, TypeError) as e:
+        return f"unit の結果が読めない（{type(e).__name__}）"
+    if not states:
+        return "head に unit の検査が無い"
+    if any(s != "completed" for s, _ in states):
+        return "unit が走行中（終わっていない）"
+    if any(c != "success" for _, c in states):
+        return "unit が success でない"
+    return None
+
+
 def main(argv: list[str], gh=None, run=None) -> int:
     gh, run = gh or _gh, run or subprocess.run
     if not argv or not argv[0].isdigit():
@@ -81,6 +102,11 @@ def main(argv: list[str], gh=None, run=None) -> int:
     if not re.fullmatch(r"[0-9a-f]{40}", sha):
         ok = False
         lines.append("head の完全な SHA が読めない")
+    else:
+        red = unit_refusal(gh, repo, sha)
+        if red:
+            ok = False
+            lines.append(red)
     names = [l.get("name") for l in pr.get("labels") or [] if isinstance(l, dict)]
     if all(verdict(comments, p, sha)[0] for p in DESK.reviewers.values()) and not (
             any(f"owner:{r}" in names for r in DESK.team.duty("merge")) and "status:decision" in names):     # 判定を書いた役割が、その場で見る（#1 G 7527691127 の 2）

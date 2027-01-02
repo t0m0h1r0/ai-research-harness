@@ -13,9 +13,9 @@
 役の題・モデル・深さは、この道具と同じ写しの profiles/basilisk-cupy/project.toml から読む。
 
 決まり：分からなければ起こさない。全部の役を一度に起こす形は無い。会話を止める命令は持たない。
-承認は、decisions.md の表の 3 欄がそのまま「| 日付 | 役の起動：<役> | 番号 |」の行（囲みの中の行と、注が触れた行は読まない）。
+承認は、decisions.md の表の 3 欄がそのまま「| 日付 | 役の起動：<役> | 番号 |」の行（道具が囲みと判定した行と注に触れた行は除く。Markdown 全体は解釈しない）。
 戻す承認は「役を戻す：<役>（止め <合図>）」。合図は hold が打つたびに新しく作る（打ち直すと、前の合図の承認では戻せない）。
-release は、その時の decisions.md に在るその役の起動と戻しの番号を全部「使った」にする（戻した後は、新しい起動の承認が要る）。
+release は、その時の decisions.md で読み取れたその役の起動と戻しの番号を全部「使った」にする（戻した後は、新しい起動の承認が要る）。
 1 つの番号は 1 回だけ（流す前に使った扱いにする）。
 adopt は承認も版も見ない。記録が「分からない」の役は取り込まない。
 起こした後に、会話の記録の最初の応答の版を指定と照らす。違う・読めないは終了 3（止めていない。人が止める）。深さは照らせない。
@@ -86,24 +86,32 @@ def alive(pid: int) -> bool:
 def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
     """decisions.md の、3 欄がそろい、元の欄が番号だけの行の (決め, 番号)。
 
-    注が触れた行と、コードの囲みの中の行は読まない。everything は番号を「使った」にする側で、行そのものと注を除いた行の両方から拾う。
+    注が触れた行と、囲みと判定した行は読まない。everything は番号を「使った」にする側で、行そのものと注を除いた行の両方から拾う。
     """
     try:
         with open(decisions, encoding="utf-8") as f:
             text = f.read()
     except (OSError, ValueError):
         raise Refuse("decisions.md が読めない") from None
-    if everything:
-        # こちらは使い直しを防ぐための広い読み。承認の可否には絶対に使わない。
-        # 注で丸ごと隠した行・注の始めや終わりと同じ行・欄の途中の複数行の注を含む。
-        seen = set()
-        for source in (text, re.sub(r"<!--.*?(?:-->|\Z)", "", text, flags=re.S)):
-            for line in source.splitlines():
-                # 閉じない注や囲みの例があっても、後続の各行を独立に調べる。
-                for candidate in (line, re.sub(r"<!--.*?(?:-->|$)", "", line)):
-                    for m in ROW.finditer(candidate):
-                        seen.add((m[1], m[2]))
-        return sorted(seen)
+    # main と同じ注の除去・囲みの読みを上限とし、元の行でも確かめる。
+    raw = text
+    # 注の在った行には、消さずに印を残す
+    text = re.sub(r"<!--.*?(-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
+    rows, fence = [], ""
+    for line in text.splitlines():
+        mark = re.match(r"(\s*)(`{3,}|~{3,})(.*)", line)
+        if fence:                                         # 閉じは、同じ字で開き以上の長さ、後ろに字が無い行
+            if mark and len(mark[1]) <= 3 and mark[2].startswith(fence) and not mark[3].strip("\0 \t"):
+                fence = ""
+            continue
+        if mark and not (mark[2][0] == "`" and "`" in mark[3]):
+            fence = mark[2]
+            continue
+        m = None if "\0" in line else ROW.fullmatch(line)
+        if m:
+            rows.append((m[1], m[2]))
+    eligible = set(rows)
+    text = raw
     # 注と囲みの解釈が食い違っても、注に触れた元の行は採らない。
     marked = re.sub(r"<!--.*?(?:-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
     rows, fence, comment = [], "", False
@@ -128,9 +136,19 @@ def table(decisions: str, everything: bool = False) -> list[tuple[str, str]]:
                 pos = i + len(token)
             continue
         m = None if "\0" in guarded else ROW.fullmatch(line)
-        if m:
+        if (m and (m[1],m[2]) in eligible and line.splitlines()==[line]):
             rows.append((m[1], m[2]))
-    return rows
+    if not everything:
+        return rows
+    # 受理した全行を必ず含め、隠された番号も消費する。
+    seen = set(rows)
+    cuts = (r"<!--.*?(-->|$)", r"^.*?-->")
+    for source in (raw, re.sub(r"<!--.*?(?:-->|\Z)", "", raw, flags=re.S)):
+        for line in source.splitlines():
+            for candidate in (line, *(re.sub(c, "", line) for c in cuts)):
+                for match in ROW.finditer(candidate):
+                    seen.add((match[1], match[2]))
+    return sorted(seen)
 
 
 def approved(decisions: str, number: str, words: str) -> None:

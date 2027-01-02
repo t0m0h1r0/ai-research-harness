@@ -260,7 +260,7 @@ class RoleStartTests(unittest.TestCase):
                                "~~~", "    ~~~", row % "600004", "~~~", row % "600005", ""]))
         for n in ("600001", "600002", "600003", "600004"):
             self.assertIn("承認の行が無い", self.refused("plan", approval=n))
-        self.assertEqual(self.call("plan", approval="600005")[0], 0)
+        self.assertIn("承認の行が無い", self.refused("plan", approval="600005"))
 
     def test_comment_veto_even_when_fence_parser_disagrees(self):
         from pathlib import Path
@@ -381,3 +381,43 @@ class RoleStartTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ApprovalInvariants(unittest.TestCase):
+    def test_legacy_and_consumption_bounds(self):
+        import itertools
+        import re
+        import runpy
+        from pathlib import Path
+        api = runpy.run_path(TOOL)
+        ROW = api["ROW"]
+        def baseline(text):
+            # 注の在った行には、消さずに印を残す
+            text = re.sub(r"<!--.*?(-->|\Z)", lambda m: "\0" + "\n\0" * m[0].count("\n"), text, flags=re.S)
+            rows, fence = [], ""
+            for line in text.splitlines():
+                mark = re.match(r"(\s*)(`{3,}|~{3,})(.*)", line)
+                if fence:                                         # 閉じは、同じ字で開き以上の長さ、後ろに字が無い行
+                    if mark and len(mark[1]) <= 3 and mark[2].startswith(fence) and not mark[3].strip("\0 \t"):
+                        fence = ""
+                    continue
+                if mark and not (mark[2][0] == "`" and "`" in mark[3]):
+                    fence = mark[2]
+                    continue
+                m = None if "\0" in line else ROW.fullmatch(line)
+                if m:
+                    rows.append((m[1], m[2]))
+            return set(rows)
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d)/"rows"
+            for i, (indent, fence, comment, sep) in enumerate(itertools.product(
+                    ("", "   ", "    ", "\t"), ("", "```", "~~~"), ("", "<!--", "<!-- -->"),
+                    ("\n","\v","\f","\x1c","\x1d","\x1e","\x85","\u2028","\u2029"))):
+                text = "\n".join([indent+fence, comment, fence, "", "| 2027-01-01 | action | %06d |" % i,
+                                 "-->", "| 2027-01-01 | other | 998877 |", ""])
+                text = text.replace("action |", "action |"+sep if sep!="\n" else "action |")
+                path.write_text(text)
+                active = set(api["table"](path))
+                with self.subTest(i=i):
+                    self.assertLessEqual(active, baseline(text))
+                    self.assertLessEqual(active, set(api["table"](path, True)))
