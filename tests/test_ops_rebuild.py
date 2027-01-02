@@ -1080,6 +1080,67 @@ class Rebuild(unittest.TestCase):
         self.write("state/mark", json.dumps({"env": "env-0000000a", "gen": 1}))
         self.refused("担当の確かめが通らない")
 
+    PROD = "repos/t0m0h1r0/ai-research-preserve/contents/active/writer.json"
+
+    def trial_root_built(self, marker=True, mark={"env": "env-0000000b", "gen": 1}):
+        """今の体制の印が在るまま、使い捨ての根を 1 回作り（P は起きない）、試し用の置き物を足す。"""
+        self.isolated()
+        self.write("state/mark", json.dumps({"env": "env-0000000a", "gen": 1}))
+        self.refused("担当の確かめが通らない")
+        self.write("root/team/.arh-env", "env-0000000b\n")
+        if marker:
+            self.write("etc/arh-trial-root", "trial\n")
+        if mark is not None:
+            self.write("etc/arh-trial-mark.json", json.dumps(mark))
+
+    def test_trial_root_uses_its_own_mark(self):
+        self.trial_root_built()
+        before = len(self.calls("gh", self.PROD))
+        code, out = self.trial()
+        self.assertEqual((code, len(self.calls("tmux"))), (0, 1), out)
+        self.assertEqual(len(self.calls("gh", self.PROD)), before)           # 本番の印は読まない
+
+    def test_trial_mark_place_has_no_effect_without_the_root_marker(self):
+        self.trial_root_built(marker=False)
+        before = len(self.calls("gh", self.PROD))
+        self.refused("担当の確かめが通らない")
+        self.assertGreater(len(self.calls("gh", self.PROD)), before)
+
+    def test_trial_mark_place_has_no_effect_without_trial(self):
+        self.write("state/mark", json.dumps({"env": "env-0000000a", "gen": 1}))
+        code, out = self.up("--until", "p")
+        self.assertEqual(code, 3, out)
+        for path, body in (("root/team/.arh-env", "env-0000000b\n"), ("etc/arh-trial-root", "trial\n"),
+                           ("etc/arh-trial-mark.json", json.dumps({"env": "env-0000000b", "gen": 1}))):
+            self.write(path, body)
+        code, out = self.up("--until", "p")
+        self.assertEqual(code, 3, out)
+        self.assertIn("担当の確かめが通らない", out)
+        self.assertEqual(self.calls("tmux"), [])
+
+    def test_trial_root_stops_when_a_condition_is_missing(self):
+        self.trial_root_built(mark=None)
+        self.refused("arh-trial-mark.json が無いか読めない")
+        self.write("etc/arh-trial-mark.json", json.dumps({"env": "env-0000000c", "gen": 1}))
+        self.refused("担当の確かめが通らない")                                  # 試し用の印でも、判じは同じ
+        self.write("etc/arh-trial-mark.json", json.dumps({"env": "env-0000000b", "gen": 1}), 0o666)
+        os.chmod(os.path.join(self.root, "etc", "arh-trial-mark.json"), 0o666)
+        self.refused("権限が違う")
+        os.chmod(os.path.join(self.root, "etc", "arh-trial-mark.json"), 0o644)
+        os.makedirs(os.path.join(self.root, "etc", "pve"))
+        self.refused("物理のホストの跡")
+        os.rmdir(os.path.join(self.root, "etc", "pve"))
+        self.write("proc/self/status", "Name:\tx\nCapBnd:\t000001ffffffffff\n")
+        self.refused("落としていない権限")
+        self.isolated()
+        journal = self.journal()
+        for missing in (os.path.join(self.root, "root", "team"), os.path.join(self.root, "opt", "arh-tool-local")):
+            with self.subTest(os.path.basename(missing)):
+                self.write("var/lib/arh-rebuild/journal.json", json.dumps({**journal, "made": [m for m in journal["made"] if m != missing]}))
+                code, out = self.trial()
+                self.assertNotEqual(code, 0, out)
+                self.assertEqual(self.calls("tmux"), [])
+
     def test_trial_starts_p_without_remote_control(self):
         self.isolated()
         person = Person()

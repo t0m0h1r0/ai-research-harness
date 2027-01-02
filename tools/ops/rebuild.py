@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import fcntl
 import hashlib
@@ -23,6 +24,7 @@ import platform
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -930,6 +932,50 @@ def held_p(c: Ctx, state: str) -> bool:
         raise Stop(f"P の止めた印を見られない（{type(e).__name__}）。起こさない", 3) from None
 
 
+# ---- 試し用の印（使い捨ての根だけ。本番の印とは別の置き場） ----
+TRIAL_ROOT, TRIAL_MARK = "/etc/arh-trial-root", "/etc/arh-trial-mark.json"   # 使い捨ての根を作る台本が置く
+
+
+def trial_mark(c: Ctx) -> bytes | None:
+    """試し用の印を使ってよい時だけ、その中身。--trial で目印の在る根の他は None（本番の印を読む）。
+    目印が在るのに条件が欠ければ、本番の印にも回さず止める。"""
+    if not c.a.trial or not os.path.lexists(c.at(TRIAL_ROOT)):
+        return None
+    trial_guard(c)
+    if os.path.lexists(c.at("/etc/pve")):
+        raise refuse("物理のホストの跡が在る")
+    made = c.journal.get("made", [])
+    if c.place not in made or c.local not in made:
+        raise refuse("体制と非公開の設定が、この台本の作った物でない")
+    for p in (TRIAL_ROOT, TRIAL_MARK):
+        try:
+            st = os.lstat(c.at(p))
+        except OSError:
+            raise refuse(f"{os.path.basename(p)} が無いか読めない") from None
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o022:
+            raise refuse(f"{os.path.basename(p)} の形か持ち主か権限が違う")
+    body = read(c.inside(c.at(TRIAL_MARK)))
+    if not body:
+        raise refuse("試し用の印が空か読めない")
+    return body
+
+
+def mark_from(body: bytes):
+    """印の読み（role.read_mark）が出す gh の呼び出しに、試し用の印で答える。判じは本番と同じ物を通る。"""
+    import writer_guard
+    dest, path = writer_guard.role.MARK_DEST, writer_guard.role.MARK
+
+    def run(cmd, **kw):
+        asked = cmd[2] if cmd[:2] == ["gh", "api"] else ""
+        if asked == f"repos/{dest}":
+            return subprocess.CompletedProcess(cmd, 0, dest, "")
+        if asked == f"repos/{dest}/contents/{path}":
+            return subprocess.CompletedProcess(cmd, 0, json.dumps({"content": base64.b64encode(body).decode(), "sha": "trial"}), "")
+        return subprocess.CompletedProcess(cmd, 1, "", "")
+
+    return run
+
+
 @contextlib.contextmanager
 def same_checks_as_roles(c: Ctx):
     """P の起動も、ほかの役（role_start.py）と同じ確かめを通す：起こしの錠・止めた印・前の処理・担当の記録と書き込みの錠。
@@ -957,8 +1003,9 @@ def same_checks_as_roles(c: Ctx):
         def run(cmd, **kw):                          # 印の読み（gh）も、この台本の道と環境で流す
             return subprocess.run([c.tool(cmd[0]), *cmd[1:]], env=c.env(), **kw)
 
+        body = trial_mark(c)
         try:
-            role_start.guard(types.SimpleNamespace(place=c.place, mark_work=None), stack, run, c.proc)
+            role_start.guard(types.SimpleNamespace(place=c.place, mark_work=None), stack, mark_from(body) if body else run, c.proc)
         except role_start.Refuse:
             raise Stop("P の担当の確かめが通らないので、起こさない。理由は role_start.py check P --place <体制の場所> で見る"
                        "（別の環境の印なら、出来た体制の場所で envmark.py claim が先。check が起動可と言うなら、書き込みの錠が使用中）", 3) from None
