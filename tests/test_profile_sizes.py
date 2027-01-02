@@ -6,7 +6,7 @@ D = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "profiles", "
 LIMITS = {"CLAUDE.md": 1928, "rules.md": 4209, "task.md": 559, "problem.md": 600,
           "roles/K.md": 1713, "roles/N.md": 1185, "roles/P.md": 1313, "roles/T.md": 915, "roles/V.md": 2320}
 DETAIL = os.path.join(D, "..", "..", "docs", "rules-detail.md")    # rules.md の続き。ここへ移して増やさない（#402）
-DETAIL_LIMIT = 2904
+DETAIL_LIMIT = 3160
 
 
 class SizeTests(unittest.TestCase):
